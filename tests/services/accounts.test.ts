@@ -80,4 +80,18 @@ describe("accounts", () => {
     expect((await signIn("chg_user", base.password)).status).toBeGreaterThanOrEqual(400);
     expect((await signIn("chg_user", "new-password-1")).status).toBe(200);
   });
+
+  it("changeOwnPassword caps length at 128 and revokes the user's other sessions", async () => {
+    const r = await createActiveUser(db, auth, { ...base, username: "chg_sess" });
+    await expect(changeOwnPassword(db, auth, r.userId, base.password, "x".repeat(129))).rejects.toMatchObject({
+      code: "VALIDATION",
+    });
+    const cookieOf = (res: Response) => res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    const mine = new Headers({ cookie: cookieOf(await signIn("chg_sess", base.password)) });
+    const other = new Headers({ cookie: cookieOf(await signIn("chg_sess", base.password)) });
+    const current = await auth.api.getSession({ headers: mine });
+    await changeOwnPassword(db, auth, r.userId, base.password, "y".repeat(128), current!.session.id);
+    expect(await getSessionUserWith(auth, mine)).not.toBeNull();
+    expect(await getSessionUserWith(auth, other)).toBeNull();
+  });
 });

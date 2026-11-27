@@ -9,7 +9,7 @@ import { map } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import type { Auth } from "@/server/auth/auth";
 import type { CollabHandle } from "@/server/runtime";
-import { onAccessChanged, onUserBanned } from "@/server/events";
+import { onAccessChanged, onUserBanned, onUserRevoked } from "@/server/events";
 import { recordMapEdited } from "@/server/services/maps";
 import { AUTO_VERSION_LABEL, insertVersion } from "@/server/services/versions";
 import { authenticateCollab, parseDocumentName } from "./auth";
@@ -42,7 +42,7 @@ interface DocState {
   editStart: number | null;
 }
 
-const MAX_PAYLOAD = 16 * 1024 * 1024;
+const MAX_PAYLOAD = 4 * 1024 * 1024;
 const PING_MS = 30_000;
 const RESET = { code: 4205, reason: "access-changed" };
 
@@ -209,6 +209,7 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
 
   const unsubscribe = [
     onUserBanned((userId) => disconnectUser(userId)),
+    onUserRevoked((userId) => disconnectUser(userId)),
     onAccessChanged((change) => disconnectUser(change.userId, { mapId: change.mapId, projectId: change.projectId })),
   ];
 

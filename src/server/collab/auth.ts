@@ -78,11 +78,13 @@ export async function authenticateCollab(
   if (!userId) throw new AppError("UNAUTHORIZED", "토큰이 유효하지 않습니다");
 
   const [u] = await db
-    .select({ name: user.name, status: user.status, banned: user.banned })
+    .select({ name: user.name, status: user.status, banned: user.banned, mustChangePassword: user.mustChangePassword })
     .from(user)
     .where(eq(user.id, userId))
     .limit(1);
   if (!u || u.status !== "active" || u.banned) throw new AppError("UNAUTHORIZED", "사용할 수 없는 계정입니다");
+  // After an admin password reset the user must set a new password before editing again.
+  if (u.mustChangePassword) throw new AppError("PASSWORD_CHANGE_REQUIRED", "비밀번호를 먼저 변경하세요");
 
   const access = await getMapAccess(db, userId, mapId);
   if (!access || !can(access, "view")) throw new AppError("FORBIDDEN", "권한이 없습니다");

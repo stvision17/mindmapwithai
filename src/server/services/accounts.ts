@@ -3,7 +3,7 @@ import { and, count, desc, eq, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import { account, session, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
-import { emitUserBanned } from "@/server/events";
+import { emitUserBanned, emitUserRevoked } from "@/server/events";
 import { ensurePersonalProject } from "@/server/services/projects";
 import { consumeSignupInvite, isSignupInviteValid } from "@/server/services/invites";
 import { internalEmail, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, USERNAME_RE, type Auth } from "@/server/auth/auth";
@@ -148,6 +148,8 @@ export async function changeOwnPassword(
   userId: string,
   current: string,
   next: string,
+  /** The session making the change; every other session of the user is signed out. */
+  keepSessionId?: string,
 ): Promise<void> {
   validNewPassword(next);
   const ctx = await auth.$context;
@@ -162,6 +164,9 @@ export async function changeOwnPassword(
   const hash = await ctx.password.hash(next);
   await db.update(account).set({ password: hash }).where(eq(account.id, acc.id));
   await db.update(user).set({ mustChangePassword: false }).where(eq(user.id, userId));
+  await db
+    .delete(session)
+    .where(keepSessionId ? and(eq(session.userId, userId), ne(session.id, keepSessionId)) : eq(session.userId, userId));
 }
 
 // ---- admin ----------------------------------------------------------------
@@ -259,6 +264,7 @@ export async function resetPassword(
   if (!res.length) throw new AppError("NOT_FOUND", "비밀번호 계정을 찾을 수 없습니다");
   await db.update(user).set({ mustChangePassword: true }).where(eq(user.id, userId));
   await db.delete(session).where(eq(session.userId, userId));
+  emitUserRevoked(userId);
   return { tempPassword };
 }
 

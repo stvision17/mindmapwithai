@@ -10,7 +10,15 @@ export async function POST(req: Request) {
   try {
     const me = await requireUser(req.headers);
     const b = await readJson(req);
-    await changeOwnPassword(getRuntime().db, getAuth(), me.id, String(b.current ?? ""), String(b.next ?? ""));
+    const current = await getAuth().api.getSession({ headers: req.headers });
+    await changeOwnPassword(
+      getRuntime().db,
+      getAuth(),
+      me.id,
+      String(b.current ?? ""),
+      String(b.next ?? ""),
+      current?.session.id,
+    );
     return Response.json({ ok: true });
   } catch (e) {
     return errorResponse(e);

@@ -6,6 +6,7 @@ import { createAuth, type Auth } from "@/server/auth/auth";
 import { authenticateCollab, signCollabToken } from "@/server/collab/auth";
 import { emitUserBanned } from "@/server/events";
 import { createMap } from "@/server/services/maps";
+import { createActiveUser, resetPassword } from "@/server/services/accounts";
 import { removeMember, setMemberRole, softDeleteProject } from "@/server/services/projects";
 import { addChild } from "@/lib/mindmap/doc";
 import { createTestDb } from "../helpers/testDb";
@@ -121,6 +122,20 @@ describe("collab server", () => {
     await waitFor(() => c.authFailed, 8000, "authenticationFailed on reconnect");
     const again = env.connect(token, mapId);
     await waitFor(() => again.authFailed, 8000, "fresh connection rejected");
+    expect(o.disconnects).toBe(0);
+  }, 30_000);
+
+  it("admin password reset disconnects the user's live sockets and refuses reconnects", async () => {
+    const r = await createActiveUser(db, auth, { username: `rp_${Math.random().toString(36).slice(2, 7)}`, nickname: "r", password: "password-1234" });
+    await db.insert(projectMember).values({ projectId, userId: r.userId, role: "editor" });
+    const c = env.connect(tokenFor(r.userId), mapId);
+    const o = env.connect(tokenFor(owner.id), mapId);
+    await synced(c);
+    await synced(o);
+    await resetPassword(db, auth, owner.id, r.userId);
+    await waitFor(() => c.disconnects > 0, 8000, "socket disconnect");
+    const again = env.connect(tokenFor(r.userId), mapId);
+    await waitFor(() => again.authFailed, 8000, "reconnect rejected until the password is changed");
     expect(o.disconnects).toBe(0);
   }, 30_000);
 
