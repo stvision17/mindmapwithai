@@ -6,3 +6,7 @@ runtime/
 .superpowers/
 test-results/
 playwright-report/
+
+.next-e2e/
+*.tsbuildinfo
+next-env.d.ts

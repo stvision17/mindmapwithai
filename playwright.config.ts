@@ -1,0 +1,39 @@
+import { defineConfig, devices } from "@playwright/test";
+
+const E2E_PORT = 9194;
+
+export default defineConfig({
+  testDir: "tests/e2e",
+  testMatch: "**/*.spec.ts",
+  fullyParallel: true,
+  reporter: "list",
+  globalSetup: "./tests/e2e/global-setup.ts",
+  globalTeardown: "./tests/e2e/global-teardown.ts",
+  use: { baseURL: `http://localhost:${E2E_PORT}`, trace: "retain-on-failure" },
+  projects: [
+    {
+      name: "desktop",
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } },
+    },
+    {
+      name: "tablet-landscape",
+      use: { ...devices["Desktop Chrome"], viewport: { width: 1280, height: 800 }, hasTouch: true },
+    },
+    {
+      name: "tablet-portrait",
+      use: { ...devices["Desktop Chrome"], viewport: { width: 800, height: 1280 }, hasTouch: true },
+    },
+  ],
+  webServer: {
+    command: "npx next build && npx tsx server.ts",
+    url: `http://localhost:${E2E_PORT}/api/health`,
+    reuseExistingServer: false,
+    timeout: 300_000,
+    env: {
+      ENV_FILE: ".env.e2e",
+      PORT: String(E2E_PORT),
+      NODE_ENV: "production",
+      NEXT_DIST_DIR: ".next-e2e",
+    },
+  },
+});
