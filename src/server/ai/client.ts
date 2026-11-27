@@ -41,13 +41,20 @@ const FALLBACK_MODELS = new Set(["claude-sonnet-5-5", "claude-opus-5-5"]);
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
 /**
- * The one error that means "the API account is out of credit": HTTP 402 with error type
- * `billing_error` (claude-api skill, shared/error-codes.md, "402 billing_error — Billing or
- * payment problem"). Rate limits (429, including spend caps), auth errors, 5xx and network
- * failures are deliberately not treated as exhaustion.
+ * Errors that mean "the API account is out of credit". Nothing else flips the exhausted
+ * state: rate limits (429, including spend caps), auth errors, other 400s, 5xx/529 and
+ * network failures never do.
+ * - HTTP 402 with error type `billing_error`: claude-api skill shared/error-codes.md
+ *   ("402 billing_error — Billing or payment problem") and the live errors page.
+ * - HTTP 400 `invalid_request_error` whose message names the credit balance: the
+ *   historical shape of a low balance ("Your credit balance is too low to access the
+ *   Anthropic API…"). Accepted by controller ruling (2026-11-27), since the user wants the
+ *   master-only CLI fallback whenever credits run out.
  */
 export function isCreditExhaustedError(e: unknown): boolean {
-  return e instanceof Anthropic.APIError && e.status === 402 && e.type === "billing_error";
+  if (!(e instanceof Anthropic.APIError)) return false;
+  if (e.status === 402 && e.type === "billing_error") return true;
+  return e.status === 400 && e.type === "invalid_request_error" && /credit balance/i.test(e.apiMessage ?? "");
 }
 
 type ParseFn = (params: Record<string, unknown>, options?: Record<string, unknown>) => Promise<unknown>;

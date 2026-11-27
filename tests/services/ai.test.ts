@@ -67,6 +67,14 @@ const creditError = () =>
     new Headers(),
   );
 
+const legacyCreditError = () =>
+  Anthropic.APIError.generate(
+    400,
+    { type: "error", error: { type: "invalid_request_error", message: "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits." } },
+    undefined,
+    new Headers(),
+  );
+
 async function mapWith(outline: string, ownerName: string) {
   const owner = await createUser(db, { username: ownerName });
   const p = await createProjectFor(db, owner.id, `p-${ownerName}`);
@@ -251,7 +259,7 @@ describe("runAi (routing, permissions, logging)", () => {
         new Headers(),
       ),
       Anthropic.APIError.generate(401, { type: "error", error: { type: "authentication_error", message: "bad key" } }, undefined, new Headers()),
-      Anthropic.APIError.generate(400, { type: "error", error: { type: "invalid_request_error", message: "credit balance is too low" } }, undefined, new Headers()),
+      Anthropic.APIError.generate(400, { type: "error", error: { type: "invalid_request_error", message: "max_tokens: must be at most 128000" } }, undefined, new Headers()),
       Anthropic.APIError.generate(500, { type: "error", error: { type: "api_error", message: "boom" } }, undefined, new Headers()),
       Anthropic.APIError.generate(529, { type: "error", error: { type: "overloaded_error", message: "busy" } }, undefined, new Headers()),
       new Anthropic.APIConnectionError({ message: "network down" }),
@@ -262,9 +270,24 @@ describe("runAi (routing, permissions, logging)", () => {
       expect(await getSetting(db, AI_KEYS.exhausted, null)).toBeNull();
     }
     expect(isCreditExhaustedError(creditError())).toBe(true);
+    // Historical shape of a low balance (controller ruling): 400 invalid_request_error naming the credit balance.
+    expect(isCreditExhaustedError(legacyCreditError())).toBe(true);
     // Failed calls don't use up the monthly quota.
     const [row] = await db.select().from(aiUsage).where(eq(aiUsage.userId, owner.id));
     expect(row?.count ?? 0).toBe(0);
+  });
+
+  it("the legacy 400 credit-balance error also flips the state", async () => {
+    const { owner, map: m, rootId } = await mapWith(OUTLINE, "legacy_owner");
+    await expect(
+      runAi({ db, api: throwing(legacyCreditError()), cli: forbiddenClient() }, owner.id, { feature: "expand", mapId: m.id, nodeId: rootId }),
+    ).rejects.toMatchObject({ code: "AI_EXHAUSTED" });
+    expect(await getSetting(db, AI_KEYS.exhausted, null)).not.toBeNull();
+    // A 400 that only mentions credit in another context, or a 429 naming it, does not.
+    const other400 = Anthropic.APIError.generate(400, { type: "error", error: { type: "invalid_request_error", message: "messages: credit field is not allowed" } }, undefined, new Headers());
+    const credit429 = Anthropic.APIError.generate(429, { type: "error", error: { type: "rate_limit_error", message: "credit balance rate limit" } }, undefined, new Headers());
+    expect(isCreditExhaustedError(other400)).toBe(false);
+    expect(isCreditExhaustedError(credit429)).toBe(false);
   });
 
   it("master request goes to CLI client when exhausted", async () => {

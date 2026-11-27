@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
@@ -22,7 +22,7 @@ import { isSelectableModel } from "./usage";
  *   --json-schema               structured output, validated again with zod here
  *   --output-format json        one JSON result object on stdout
  * The child gets an allowlisted environment (no API keys: it must use the CLI's own login),
- * runs in an empty folder (runtime/ai-cli), one at a time, and is killed after 120 s.
+ * runs in an empty folder (runtime/ai-cli), one at a time, and after 120 s its whole process tree is killed (plus an outer watchdog).
  */
 
 export type CliExecResult = { stdout: string; stderr: string; code: number | null; timedOut: boolean };
@@ -35,33 +35,70 @@ export type CliExec = (
 
 type Env = Record<string, string | undefined>;
 const TIMEOUT_MS = 120_000;
-const MAX_OUTPUT = 4 * 1024 * 1024;
+/** Extra time the outer watchdog in runOne allows on top of the exec timeout. */
+const WATCHDOG_MARGIN_MS = 10_000;
+const MAX_STDOUT = 4 * 1024 * 1024;
+const MAX_STDERR = 64 * 1024;
+
+/**
+ * Kills the child and everything it started. On Windows `child.kill()` ends only the
+ * process itself, so the tree goes through `taskkill /T /F` (no shell); elsewhere the
+ * child leads its own process group (spawned detached) and the group is killed.
+ */
+function killTree(child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid) return;
+  try {
+    if (process.platform === "win32") {
+      const taskkill = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+      const k = spawn(taskkill, ["/PID", String(pid), "/T", "/F"], { shell: false, windowsHide: true, stdio: "ignore" });
+      k.on("error", () => child.kill("SIGKILL"));
+    } else {
+      process.kill(-pid, "SIGKILL");
+    }
+  } catch {
+    child.kill("SIGKILL");
+  }
+}
 
 /** Default runner: no shell, args as an array, prompt on stdin, hard timeout. */
 export const spawnExec: CliExec = (exe, args, input, o) =>
   new Promise((resolve, reject) => {
-    const child = spawn(exe, args, { cwd: o.cwd, env: o.env as NodeJS.ProcessEnv, shell: false, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(exe, args, {
+      cwd: o.cwd,
+      env: o.env as NodeJS.ProcessEnv,
+      shell: false,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+      // Own process group (POSIX) so a timeout can kill the whole tree.
+      detached: process.platform !== "win32",
+    });
     let stdout = "";
     let stderr = "";
-    let timedOut = false;
+    let settled = false;
+    const finish = (r: CliExecResult | Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (r instanceof Error) reject(r);
+      else resolve(r);
+    };
     const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill();
+      // Settle now: 'close' waits for every stdio pipe, and a grandchild that inherited
+      // them could keep it from ever firing (and with it the whole CLI queue).
+      killTree(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      finish({ stdout, stderr, code: null, timedOut: true });
     }, o.timeoutMs);
     child.stdout.setEncoding("utf8").on("data", (d: string) => {
-      if (stdout.length < MAX_OUTPUT) stdout += d;
+      if (stdout.length < MAX_STDOUT) stdout += d.slice(0, MAX_STDOUT - stdout.length);
     });
     child.stderr.setEncoding("utf8").on("data", (d: string) => {
-      if (stderr.length < 64 * 1024) stderr += d;
+      if (stderr.length < MAX_STDERR) stderr += d.slice(0, MAX_STDERR - stderr.length);
     });
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ stdout, stderr, code, timedOut });
-    });
+    child.on("error", (e) => finish(e));
+    child.on("close", (code) => finish({ stdout, stderr, code, timedOut: false }));
     child.stdin.on("error", () => {});
     child.stdin.end(input, "utf8");
   });
@@ -138,8 +175,12 @@ const CliResult = z.object({
     .optional(),
 });
 
-export function createClaudeCliClient(o: { exec?: CliExec; exePath?: string; workDir?: string } = {}): AiClient {
+export function createClaudeCliClient(
+  o: { exec?: CliExec; exePath?: string; workDir?: string; timeoutMs?: number; watchdogMarginMs?: number } = {},
+): AiClient {
   const exec = o.exec ?? spawnExec;
+  const timeoutMs = o.timeoutMs ?? TIMEOUT_MS;
+  const watchdogMs = timeoutMs + (o.watchdogMarginMs ?? WATCHDOG_MARGIN_MS);
   const workDir = o.workDir ? path.resolve(/*turbopackIgnore: true*/ o.workDir) : path.join(process.cwd(), "runtime", "ai-cli");
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -148,7 +189,14 @@ export function createClaudeCliClient(o: { exec?: CliExec; exePath?: string; wor
     if (!exe) throw new Error("claude CLI not found");
     const args = buildCliArgs(req);
     fs.mkdirSync(workDir, { recursive: true });
-    const r = await exec(exe, args, req.prompt, { cwd: workDir, env: cliEnv(), timeoutMs: TIMEOUT_MS });
+    // Outer watchdog: even an exec that never settles can't hold the queue forever.
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    const r = await Promise.race([
+      exec(exe, args, req.prompt, { cwd: workDir, env: cliEnv(), timeoutMs }),
+      new Promise<never>((_, reject) => {
+        watchdog = setTimeout(() => reject(new Error("claude CLI watchdog timeout")), watchdogMs);
+      }),
+    ]).finally(() => clearTimeout(watchdog));
     if (r.timedOut) throw new Error("claude CLI timed out");
     if (r.code !== 0) throw new Error(`claude CLI exited with ${r.code}: ${r.stderr.slice(0, 500)}`);
     const parsed = CliResult.parse(JSON.parse(r.stdout));
