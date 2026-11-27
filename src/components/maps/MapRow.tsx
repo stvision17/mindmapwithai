@@ -27,8 +27,6 @@ export function MapRow({ m, showProject = true }: { m: MapListItem; showProject?
     <li>
       <Link
         href={`/maps/${m.id}`}
-        // The map page doesn't exist yet and a 404 prefetch never settles; revisit with the editor (Task 11).
-        prefetch={false}
         data-testid="map-row"
         className="flex min-h-14 items-center gap-3 rounded-lg px-2 py-2 transition-colors duration-150 hover:bg-accent"
       >

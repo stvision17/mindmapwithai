@@ -117,6 +117,23 @@ async function accessUserIds(db: DB, mapId: string, projectId: string): Promise<
 
 const likeEscape = (s: string) => s.replace(/[\\%_]/g, "\\$&");
 
+/** What the editor page needs about one map; null when the user may not view it. */
+export async function getMapSummary(
+  db: DB,
+  userId: string,
+  mapId: string,
+): Promise<{ id: string; title: string; projectId: string; projectName: string; isPersonal: boolean; access: MapAccess } | null> {
+  const access = await getMapAccess(db, userId, mapId);
+  if (!access || !can(access, "view")) return null;
+  const [m] = await db
+    .select({ id: map.id, title: map.title, projectId: map.projectId, projectName: project.name, isPersonal: project.isPersonal })
+    .from(map)
+    .innerJoin(project, eq(project.id, map.projectId))
+    .where(eq(map.id, mapId))
+    .limit(1);
+  return m ? { ...m, access } : null;
+}
+
 // ---------------------------------------------------------------- create
 
 export async function createMap(

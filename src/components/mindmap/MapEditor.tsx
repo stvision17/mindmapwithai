@@ -1,0 +1,998 @@
+"use client";
+
+import "@xyflow/react/dist/base.css";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import * as Y from "yjs";
+import {
+  Background,
+  BackgroundVariant,
+  NodeToolbar as FlowNodeToolbar,
+  Panel,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type Edge,
+  type NodeTypes,
+} from "@xyflow/react";
+import {
+  ArrowLeft,
+  CloudCheck,
+  CloudOff,
+  Eye,
+  LoaderCircle,
+  Maximize,
+  Plus,
+  Redo2,
+  Undo2,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { AppError } from "@/server/errors";
+import {
+  addChild,
+  addSibling,
+  deleteSubtree,
+  getTree,
+  moveNode,
+  updateNode,
+  type NodeData,
+  type TreeNode,
+} from "@/lib/mindmap/doc";
+import { layoutTree, type Position as LayoutPosition } from "@/lib/mindmap/layout";
+import { resolveKey, type EditorCommand } from "@/lib/mindmap/keyboard";
+import { useCollabDoc, type CollabDoc, type CollabStatus } from "./useCollabDoc";
+import { MindNode, type MindFlowNode } from "./MindNode";
+import { NodeToolbar } from "./NodeToolbar";
+import { NodeMenu, type NodeMenuAction } from "./NodeMenu";
+import { PresenceAvatars, RemoteCursors, usePresence, type RemotePeer } from "./Presence";
+import { EditorActionsContext, type EditorActions, type RemoteMark } from "./editorContext";
+import { BASE, colorVar, nodeWidth } from "./nodeVisuals";
+import { NoAccess } from "./NoAccess";
+
+/** Transaction origin of this user's edits; the undo manager tracks only these. */
+const LOCAL = "mindmap-local-edit";
+const LONG_PRESS_MS = 480;
+const DOUBLE_TAP_MS = 350;
+const NODE_TYPES: NodeTypes = { mind: MindNode };
+const noop = () => {};
+const FIT = { padding: 0.15, maxZoom: 1, minZoom: 0.35 };
+
+export interface MapEditorProps {
+  mapId: string;
+  title: string;
+  projectName: string;
+  backHref: string;
+  initialReadOnly: boolean;
+  me: { nickname: string; username: string };
+}
+
+export function MapEditor(props: MapEditorProps) {
+  const collab = useCollabDoc(props.mapId, props.initialReadOnly);
+  if (collab.status === "noAccess") return <NoAccess />;
+  return (
+    <ReactFlowProvider>
+      <Editor {...props} collab={collab} />
+    </ReactFlowProvider>
+  );
+}
+
+// ---------------------------------------------------------------- model helpers
+
+type Info = {
+  node: TreeNode;
+  parentId: string | null;
+  depth: number;
+  hue: string;
+  /** All descendants (shown on a collapsed node). */
+  descendants: number;
+};
+
+function readTree(doc: Y.Doc): TreeNode | null {
+  try {
+    return getTree(doc); // throws until the first sync brings meta.rootId
+  } catch {
+    return null;
+  }
+}
+
+function buildIndex(tree: TreeNode | null): Map<string, Info> {
+  const index = new Map<string, Info>();
+  if (!tree) return index;
+  const walk = (n: TreeNode, parentId: string | null, depth: number, hue: string): number => {
+    const info: Info = { node: n, parentId, depth, hue, descendants: 0 };
+    index.set(n.id, info);
+    n.children.forEach((c, i) => {
+      const own = colorVar(c.color);
+      const h = own ?? (depth === 0 ? `var(--branch-${(i % 6) + 1})` : hue);
+      info.descendants += 1 + walk(c, n.id, depth + 1, h);
+    });
+    return info.descendants;
+  };
+  walk(tree, null, 0, colorVar(tree.color) ?? "var(--primary)");
+  return index;
+}
+
+/** Re-renders whenever the shared document changes (local or remote). */
+function useDocVersion(doc: Y.Doc): number {
+  const [v, setV] = useState(0);
+  useEffect(() => {
+    const nodes = doc.getMap("nodes");
+    const meta = doc.getMap("meta");
+    const bump = () => setV((x) => x + 1);
+    nodes.observeDeep(bump);
+    meta.observe(bump);
+    bump();
+    return () => {
+      nodes.unobserveDeep(bump);
+      meta.unobserve(bump);
+    };
+  }, [doc]);
+  return v;
+}
+
+/** Root font size relative to 16px (the kids theme is larger), re-read once web fonts load. */
+function readTypeScale(): number {
+  if (typeof document === "undefined") return 1;
+  return (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16;
+}
+
+function useTypeScale(): { scale: number; fontsTick: number } {
+  const [s, setS] = useState(() => ({ scale: readTypeScale(), fontsTick: 0 }));
+  useEffect(() => {
+    let alive = true;
+    const bump = () => alive && setS((p) => ({ scale: readTypeScale(), fontsTick: p.fontsTick + 1 }));
+    // Web fonts load lazily per glyph range; re-measure whenever more of them arrive.
+    void document.fonts?.ready.then(bump);
+    document.fonts?.addEventListener("loadingdone", bump);
+    const mo = new MutationObserver(bump);
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => {
+      alive = false;
+      document.fonts?.removeEventListener("loadingdone", bump);
+      mo.disconnect();
+    };
+  }, []);
+  return s;
+}
+
+type Gesture = {
+  kind: "mouse" | "touch";
+  id: string;
+  pointerId: number;
+  x0: number;
+  y0: number;
+  armed: boolean;
+  active: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+type DragState = { id: string; subtree: Set<string>; dx: number; dy: number; target: string | null };
+
+// ---------------------------------------------------------------- editor
+
+function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorProps & { collab: CollabDoc }) {
+  const { doc, status, readOnly, awareness, unsynced } = collab;
+  const editable = !readOnly;
+  const rf = useReactFlow<MindFlowNode>();
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  const version = useDocVersion(doc);
+  const { scale, fontsTick } = useTypeScale();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const tree = useMemo(() => readTree(doc), [doc, version]);
+  const index = useMemo(() => buildIndex(tree), [tree]);
+  const rootId = tree?.id ?? null;
+
+  const widths = useMemo(() => {
+    void fontsTick;
+    const w = new Map<string, number>();
+    for (const [id, info] of index) w.set(id, nodeWidth(info.node, info.depth, scale));
+    return w;
+  }, [index, scale, fontsTick]);
+
+  const positions = useMemo<Record<string, LayoutPosition>>(() => {
+    if (!tree) return {};
+    return layoutTree(tree, {
+      nodeWidth: (n) => widths.get(n.id) ?? BASE.minWidth * scale,
+      nodeHeight: BASE.height * scale,
+      hGap: BASE.hGap * scale,
+      vGap: BASE.vGap * scale,
+    }).positions;
+  }, [tree, widths, scale]);
+
+  // ---- selection, editing, menus
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; fresh: boolean } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  // Bumped by the menu's 꾸미기: reopens the toolbar with the colour section showing.
+  const [decor, setDecor] = useState<{ id: string; nonce: number } | null>(null);
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const [pressing, setPressing] = useState<string | null>(null);
+  const [pointerKind, setPointerKind] = useState<"mouse" | "touch">("mouse");
+
+  const sel = selectedId && positions[selectedId] ? selectedId : null;
+  const edit = editable && editing && positions[editing.id] ? editing : null;
+  const menuFor = editable && menu && index.has(menu.id) ? menu : null;
+
+  // ---- undo (only my own edits)
+  // Lives as long as the document (one per page); not destroyed on effect cleanup so a
+  // StrictMode remount keeps working.
+  const [um] = useState(
+    () => new Y.UndoManager(doc.getMap("nodes"), { trackedOrigins: new Set([LOCAL]), captureTimeout: 2 ** 31 }),
+  );
+  const [stacks, setStacks] = useState({ undo: false, redo: false });
+  useEffect(() => {
+    const sync = () => setStacks({ undo: um.undoStack.length > 0, redo: um.redoStack.length > 0 });
+    um.on("stack-item-added", sync);
+    um.on("stack-item-popped", sync);
+    um.on("stack-cleared", sync);
+    return () => {
+      um.off("stack-item-added", sync);
+      um.off("stack-item-popped", sync);
+      um.off("stack-cleared", sync);
+    };
+  }, [um]);
+
+  // ---- presence
+  const peers = usePresence(awareness, { name: me.nickname, seed: me.username });
+  useEffect(() => {
+    awareness?.setLocalStateField("selectedNodeId", sel);
+  }, [awareness, sel]);
+  const remoteByNode = useMemo(() => {
+    const m = new Map<string, RemoteMark[]>();
+    for (const p of peers) {
+      if (!p.selectedNodeId) continue;
+      const list = m.get(p.selectedNodeId) ?? [];
+      list.push({ clientId: p.clientId, name: p.name, color: p.color });
+      m.set(p.selectedNodeId, list);
+    }
+    return m;
+  }, [peers]);
+
+  // Latest values for event handlers registered once.
+  const live = useRef({ sel, edit, index, positions, editable, um, rootId, drag, widths, scale, menuFor });
+  useLayoutEffect(() => {
+    live.current = { sel, edit, index, positions, editable, um, rootId, drag, widths, scale, menuFor };
+  });
+
+  const focusCanvas = useCallback(() => wrapRef.current?.focus({ preventScroll: true }), []);
+
+  /** Runs one undoable edit as this user. `merge` folds it into the previous undo step. */
+  const run = useCallback(
+    (fn: () => void, merge = false): boolean => {
+      if (!live.current.editable) return false;
+      if (!merge) live.current.um.stopCapturing();
+      try {
+        doc.transact(fn, LOCAL);
+        return true;
+      } catch (e) {
+        if (!(e instanceof AppError)) console.error(e);
+        return false;
+      }
+    },
+    [doc],
+  );
+
+  const addChildTo = useCallback(
+    (id: string) => {
+      let created: string | null = null;
+      run(() => {
+        if (live.current.index.get(id)?.node.collapsed) updateNode(doc, id, { collapsed: false });
+        created = addChild(doc, id, "");
+      });
+      if (created) {
+        setSelectedId(created);
+        setEditing({ id: created, fresh: true });
+      }
+    },
+    [doc, run],
+  );
+
+  const addSiblingOf = useCallback(
+    (id: string) => {
+      if (id === live.current.rootId) return addChildTo(id);
+      let created: string | null = null;
+      run(() => {
+        created = addSibling(doc, id, "");
+      });
+      if (created) {
+        setSelectedId(created);
+        setEditing({ id: created, fresh: true });
+      }
+    },
+    [addChildTo, doc, run],
+  );
+
+  const removeNode = useCallback(
+    (id: string) => {
+      const { index: idx, rootId: root } = live.current;
+      const info = idx.get(id);
+      if (!info || id === root || !info.parentId) return;
+      const siblings = idx.get(info.parentId)!.node.children;
+      const i = siblings.findIndex((s) => s.id === id);
+      const next = siblings[i + 1]?.id ?? siblings[i - 1]?.id ?? info.parentId;
+      if (run(() => deleteSubtree(doc, id))) {
+        live.current.um.stopCapturing();
+        setSelectedId(next);
+      }
+    },
+    [doc, run],
+  );
+
+  const patchNode = useCallback(
+    (id: string, patch: Partial<Omit<NodeData, "id" | "parentId">>) => {
+      run(() => updateNode(doc, id, patch));
+      live.current.um.stopCapturing();
+    },
+    [doc, run],
+  );
+
+  const undo = useCallback(() => {
+    if (!live.current.editable) return;
+    live.current.um.stopCapturing();
+    live.current.um.undo();
+  }, []);
+  const redo = useCallback(() => {
+    if (!live.current.editable) return;
+    live.current.um.stopCapturing();
+    live.current.um.redo();
+  }, []);
+
+  const startEdit = useCallback((id: string) => {
+    if (!live.current.editable) return;
+    setSelectedId(id);
+    setMenu(null);
+    setEditing({ id, fresh: false });
+  }, []);
+
+  const navigate = useCallback((cmd: EditorCommand) => {
+    const { sel: cur, positions: pos, widths: w, rootId: root } = live.current;
+    if (!cur) return root && setSelectedId(root);
+    const center = (id: string) => ({ x: pos[id].x + (w.get(id) ?? 0) / 2, y: pos[id].y });
+    const c = center(cur);
+    let best: string | null = null;
+    let bestScore = Infinity;
+    for (const id of Object.keys(pos)) {
+      if (id === cur) continue;
+      const q = center(id);
+      const dx = q.x - c.x;
+      const dy = q.y - c.y;
+      let score: number | null = null;
+      if (cmd === "navRight" && dx > 1) score = dx + 2.5 * Math.abs(dy);
+      if (cmd === "navLeft" && dx < -1) score = -dx + 2.5 * Math.abs(dy);
+      if (cmd === "navDown" && dy > 1) score = dy + 2 * Math.abs(dx);
+      if (cmd === "navUp" && dy < -1) score = -dy + 2 * Math.abs(dx);
+      if (score !== null && score < bestScore) {
+        bestScore = score;
+        best = id;
+      }
+    }
+    if (best) setSelectedId(best);
+  }, []);
+
+  const exec = useCallback(
+    (cmd: EditorCommand) => {
+      const { sel: cur, rootId: root } = live.current;
+      const target = cur ?? root;
+      if (!target) return;
+      switch (cmd) {
+        case "addChild":
+          return addChildTo(target);
+        case "addSibling":
+          return addSiblingOf(target);
+        case "delete":
+          return cur && removeNode(cur);
+        case "startEdit":
+          return startEdit(target);
+        case "undo":
+          return undo();
+        case "redo":
+          return redo();
+        case "navUp":
+        case "navDown":
+        case "navLeft":
+        case "navRight":
+          return navigate(cmd);
+        default:
+          return;
+      }
+    },
+    [addChildTo, addSiblingOf, navigate, redo, removeNode, startEdit, undo],
+  );
+
+  // ---- keyboard (select mode; the node text field handles edit mode itself)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || live.current.menuFor) return;
+      const t = e.target as HTMLElement | null;
+      if (t && t !== document.body && !wrapRef.current?.contains(t)) return;
+      if (t?.closest("input, textarea, select, button, a, [contenteditable='true'], [role=menu]")) return;
+      const cmd = resolveKey(
+        { key: e.key, isComposing: e.isComposing || e.keyCode === 229, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey },
+        "select",
+      );
+      if (!cmd) {
+        if (e.key === "Escape") setSelectedId(null);
+        return;
+      }
+      e.preventDefault();
+      exec(cmd);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [exec]);
+
+  // ---- pointer gestures on nodes: tap/click select, double tap edit, long-press menu, drag to reparent
+  const gesture = useRef<Gesture | null>(null);
+  const lastPointer = useRef<"mouse" | "touch">("mouse");
+  const suppressClickUntil = useRef(0);
+  const lastTap = useRef<{ id: string; t: number } | null>(null);
+
+  const subtreeOf = useCallback((id: string): Set<string> => {
+    const out = new Set<string>();
+    const walk = (n: TreeNode) => {
+      out.add(n.id);
+      n.children.forEach(walk);
+    };
+    const info = live.current.index.get(id);
+    if (info) walk(info.node);
+    return out;
+  }, []);
+
+  const hitTest = useCallback((x: number, y: number, skip: Set<string>): string | null => {
+    for (const el of document.elementsFromPoint(x, y)) {
+      const n = (el as HTMLElement).closest?.<HTMLElement>('[data-testid="mind-node"]');
+      const id = n?.dataset.nodeId;
+      if (id && !skip.has(id)) return id;
+    }
+    return null;
+  }, []);
+
+  const cancelGesture = useCallback(() => {
+    const g = gesture.current;
+    if (g?.timer) clearTimeout(g.timer);
+    gesture.current = null;
+    setPressing(null);
+    setDrag(null);
+  }, []);
+
+  const tapNode = useCallback(
+    (id: string) => {
+      const now = Date.now();
+      const prev = lastTap.current;
+      lastTap.current = { id, t: now };
+      if (prev && prev.id === id && now - prev.t < DOUBLE_TAP_MS) {
+        lastTap.current = null;
+        startEdit(id);
+        return;
+      }
+      setSelectedId(id);
+      setMenu(null);
+      focusCanvas(); // also ends an edit in progress elsewhere
+    },
+    [focusCanvas, startEdit],
+  );
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const move = (e: PointerEvent) => {
+      const g = gesture.current;
+      if (!g || e.pointerId !== g.pointerId) return;
+      const dist = Math.hypot(e.clientX - g.x0, e.clientY - g.y0);
+      const canDrag = live.current.editable && g.id !== live.current.rootId;
+      if (g.kind === "touch" && !g.armed) {
+        if (dist > 10) {
+          // It's a pan (React Flow handles it); this is no longer a press on the node.
+          if (g.timer) clearTimeout(g.timer);
+          gesture.current = null;
+        }
+        return;
+      }
+      if (!g.active) {
+        if (dist < (g.kind === "mouse" ? 5 : 8) || !canDrag) return;
+        g.active = true;
+        setMenu(null);
+        setPressing(null);
+      }
+      const zoom = rf.getViewport().zoom;
+      const subtree = live.current.drag?.subtree ?? subtreeOf(g.id);
+      setDrag({
+        id: g.id,
+        subtree,
+        dx: (e.clientX - g.x0) / zoom,
+        dy: (e.clientY - g.y0) / zoom,
+        target: hitTest(e.clientX, e.clientY, subtree),
+      });
+    };
+    const up = (e: PointerEvent) => {
+      const g = gesture.current;
+      if (!g || e.pointerId !== g.pointerId) return;
+      if (g.timer) clearTimeout(g.timer);
+      gesture.current = null;
+      setPressing(null);
+      if (g.active) {
+        const d = live.current.drag;
+        const target = d ? hitTest(e.clientX, e.clientY, d.subtree) : null;
+        setDrag(null);
+        suppressClickUntil.current = Date.now() + 300;
+        if (target && target !== live.current.index.get(g.id)?.parentId) {
+          run(() => {
+            if (live.current.index.get(target)?.node.collapsed) updateNode(doc, target, { collapsed: false });
+            moveNode(doc, g.id, target, Number.MAX_SAFE_INTEGER);
+          });
+          live.current.um.stopCapturing();
+        }
+        setSelectedId(g.id);
+        return;
+      }
+      if (g.kind === "touch") {
+        suppressClickUntil.current = Date.now() + 400;
+        if (g.armed) {
+          if (live.current.editable) setMenu({ id: g.id, x: e.clientX, y: e.clientY });
+        } else {
+          tapNode(g.id);
+        }
+      }
+    };
+    const down = (e: PointerEvent) => {
+      // A second finger means pinch: whatever the first finger was doing on a node is off.
+      const g = gesture.current;
+      if (g && e.pointerId !== g.pointerId) cancelGesture();
+    };
+    // While a long-press is armed, the finger moves the node, not the canvas.
+    const blockPan = (e: TouchEvent) => {
+      const g = gesture.current;
+      if (g?.kind === "touch" && g.armed && e.touches.length === 1) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancelGesture);
+    window.addEventListener("pointerdown", down, true);
+    wrap?.addEventListener("touchmove", blockPan, { capture: true, passive: false });
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancelGesture);
+      window.removeEventListener("pointerdown", down, true);
+      wrap?.removeEventListener("touchmove", blockPan, { capture: true });
+    };
+  }, [cancelGesture, doc, hitTest, rf, run, subtreeOf, tapNode]);
+
+  const actions = useMemo<EditorActions>(
+    () => ({
+      nodePointerDown(e, id) {
+        const kind = e.pointerType === "touch" ? "touch" : "mouse";
+        lastPointer.current = kind;
+        setPointerKind(kind);
+        if ((e.target as HTMLElement).closest("button, a, textarea, input")) return;
+        if (live.current.edit?.id === id) return;
+        if (kind === "mouse") {
+          if (e.button !== 0) return;
+          e.preventDefault(); // no canvas pan and no text selection: this press belongs to the node
+          gesture.current = { kind, id, pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, armed: true, active: false, timer: null };
+          return;
+        }
+        if (gesture.current) return;
+        const g: Gesture = { kind, id, pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, armed: false, active: false, timer: null };
+        g.timer = setTimeout(() => {
+          if (gesture.current !== g) return;
+          g.armed = true;
+          g.timer = null;
+          setPressing(id);
+          setSelectedId(id);
+          navigator.vibrate?.(12);
+        }, LONG_PRESS_MS);
+        gesture.current = g;
+      },
+      nodeClick(e, id) {
+        e.stopPropagation();
+        if (lastPointer.current === "touch" || Date.now() < suppressClickUntil.current) return;
+        setSelectedId(id);
+        setMenu(null);
+        focusCanvas();
+      },
+      nodeDoubleClick(e, id) {
+        e.stopPropagation();
+        if (lastPointer.current === "touch") return;
+        startEdit(id);
+      },
+      nodeContextMenu(e, id) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (lastPointer.current !== "mouse" || !live.current.editable) return;
+        setSelectedId(id);
+        setMenu({ id, x: e.clientX, y: e.clientY });
+      },
+      commitEdit(id, text) {
+        const e = live.current.edit;
+        setEditing(null);
+        const info = live.current.index.get(id);
+        const value = text.replace(/\s+$/, "");
+        if (info && value !== info.node.text) run(() => updateNode(doc, id, { text: value }), !!e?.fresh && e.id === id);
+        live.current.um.stopCapturing();
+        focusCanvas();
+      },
+      cancelEdit(id) {
+        const e = live.current.edit;
+        setEditing(null);
+        const info = live.current.index.get(id);
+        if (e?.fresh && e.id === id && info && !info.node.text) {
+          // Escape on a brand-new empty node takes the node back, leaving no undo step.
+          const u = live.current.um;
+          if (u.undoStack.length) {
+            u.undo();
+            u.redoStack.pop();
+            setStacks({ undo: u.undoStack.length > 0, redo: u.redoStack.length > 0 });
+          }
+          setSelectedId(info.parentId);
+        }
+        focusCanvas();
+      },
+      toggleChecked(id) {
+        const n = live.current.index.get(id)?.node;
+        if (n && n.checked !== null) patchNode(id, { checked: !n.checked });
+      },
+      toggleCollapse(id) {
+        const n = live.current.index.get(id)?.node;
+        if (n) patchNode(id, { collapsed: !n.collapsed });
+      },
+    }),
+    [doc, focusCanvas, patchNode, run, startEdit],
+  );
+
+  // ---- cursor presence (mouse/pen only; a finger isn't a cursor)
+  const lastCursor = useRef(0);
+  const onPointerMove = (e: React.PointerEvent) => {
+    if (!awareness || e.pointerType === "touch") return;
+    const now = performance.now();
+    if (now - lastCursor.current < 40) return;
+    lastCursor.current = now;
+    awareness.setLocalStateField("cursor", rf.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
+  };
+  const onPointerLeave = () => awareness?.setLocalStateField("cursor", null);
+
+  // ---- React Flow nodes & edges
+  const flowNodes = useMemo<MindFlowNode[]>(() => {
+    const out: MindFlowNode[] = [];
+    for (const [id, p] of Object.entries(positions)) {
+      const info = index.get(id);
+      if (!info) continue;
+      const width = widths.get(id) ?? BASE.minWidth * scale;
+      const height = (info.depth === 0 ? BASE.rootHeight : BASE.height) * scale;
+      const dragging = !!drag?.subtree.has(id);
+      out.push({
+        id,
+        type: "mind",
+        position: { x: p.x + (dragging ? drag!.dx : 0), y: p.y - height / 2 + (dragging ? drag!.dy : 0) },
+        width,
+        height,
+        draggable: false,
+        selectable: false,
+        connectable: false,
+        focusable: false,
+        zIndex: dragging ? 20 : id === sel ? 5 : 0,
+        data: {
+          n: info.node,
+          depth: info.depth,
+          side: p.side,
+          hue: info.hue,
+          width,
+          height,
+          selected: id === sel,
+          editing: edit?.id === id,
+          editable,
+          childCount: info.descendants,
+          remote: remoteByNode.get(id) ?? [],
+          dropTarget: drag?.target === id,
+          dragging,
+          pressing: pressing === id,
+        },
+      });
+    }
+    return out;
+  }, [positions, index, widths, scale, drag, sel, edit, editable, remoteByNode, pressing]);
+
+  const edges = useMemo<Edge[]>(() => {
+    const out: Edge[] = [];
+    for (const [id, p] of Object.entries(positions)) {
+      const info = index.get(id);
+      if (!info?.parentId) continue;
+      const left = p.side === "left";
+      out.push({
+        id: `e-${id}`,
+        source: info.parentId,
+        target: id,
+        sourceHandle: left ? "l-src" : "r-src",
+        targetHandle: left ? "r-tgt" : "l-tgt",
+        selectable: false,
+        focusable: false,
+        interactionWidth: 0,
+        style: {
+          stroke: info.hue,
+          strokeWidth: (info.depth === 1 ? 3 : 2) * scale,
+          strokeLinecap: "round",
+          opacity: drag?.subtree.has(id) ? 0.45 : 1,
+        },
+      });
+    }
+    return out;
+  }, [positions, index, scale, drag]);
+
+  // ---- viewport: fit once on load, keep the selection in view
+  useEffect(() => {
+    if (!sel) return;
+    const raf = requestAnimationFrame(() => {
+      const wrap = wrapRef.current;
+      const el = wrap?.querySelector(`[data-node-id="${CSS.escape(sel)}"]`);
+      if (!wrap || !el) return;
+      const r = el.getBoundingClientRect();
+      const w = wrap.getBoundingClientRect();
+      const m = 64;
+      if (r.left < w.left + m || r.right > w.right - m || r.top < w.top + m || r.bottom > w.bottom - m) {
+        const p = live.current.positions[sel];
+        if (p) void rf.setCenter(p.x + (live.current.widths.get(sel) ?? 0) / 2, p.y, { zoom: rf.getZoom(), duration: 220 });
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [sel, edit?.id, rf]);
+
+  const selInfo = sel ? index.get(sel) : undefined;
+  const showTools = editable && !!sel && !edit && !drag && !menuFor;
+  const plusSide = positions[sel ?? ""]?.side === "left" ? Position.Left : Position.Right;
+
+  const onMenuAction = (a: NodeMenuAction) => {
+    const id = menuFor?.id;
+    setMenu(null);
+    if (!id) return;
+    if (a === "addChild") addChildTo(id);
+    else if (a === "addSibling") addSiblingOf(id);
+    else if (a === "delete") removeNode(id);
+    else if (a === "decorate") {
+      setSelectedId(id);
+      setDecor((d) => ({ id, nonce: (d?.nonce ?? 0) + 1 }));
+    }
+  };
+
+  return (
+    <EditorActionsContext.Provider value={actions}>
+      <header className="z-30 flex h-16 shrink-0 items-center gap-2 border-b border-border bg-background/90 px-2 backdrop-blur-md sm:gap-3 sm:px-4">
+        <Link
+          href={backHref}
+          aria-label="목록으로"
+          className="grid size-11 shrink-0 place-items-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <ArrowLeft aria-hidden className="size-5" />
+        </Link>
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-base leading-tight sm:text-lg">{title}</h1>
+          <p className="truncate text-xs text-muted-foreground">{projectName}</p>
+        </div>
+        <PresenceAvatars peers={peers} />
+        <StatusBadge status={status} unsynced={unsynced} readOnly={readOnly} />
+        {readOnly && (
+          <span className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-secondary px-3 text-sm font-semibold text-secondary-foreground">
+            <Eye aria-hidden className="size-4" />
+            보기 전용
+          </span>
+        )}
+        {editable && (
+          <div className="flex shrink-0 items-center">
+            <IconButton label="실행 취소" onClick={undo} disabled={!stacks.undo}>
+              <Undo2 aria-hidden className="size-5" />
+            </IconButton>
+            <IconButton label="다시 실행" onClick={redo} disabled={!stacks.redo}>
+              <Redo2 aria-hidden className="size-5" />
+            </IconButton>
+          </div>
+        )}
+      </header>
+
+      <div
+        ref={wrapRef}
+        tabIndex={-1}
+        aria-label="마인드맵 캔버스"
+        role="application"
+        onPointerMove={onPointerMove}
+        onPointerLeave={onPointerLeave}
+        className="mind-canvas relative min-h-0 flex-1 bg-background outline-none"
+      >
+        {!tree ? (
+          <div className="grid h-full place-items-center text-muted-foreground">
+            <span className="inline-flex items-center gap-2 text-sm">
+              <LoaderCircle aria-hidden className="size-5 animate-spin" />
+              {status === "offline" ? "연결을 기다리는 중…" : "맵을 불러오는 중…"}
+            </span>
+          </div>
+        ) : (
+          <ReactFlow<MindFlowNode>
+            nodes={flowNodes}
+            edges={edges}
+            nodeTypes={NODE_TYPES}
+            nodesDraggable={false}
+            nodesConnectable={false}
+            nodesFocusable={false}
+            edgesFocusable={false}
+            elementsSelectable={false}
+            zoomOnDoubleClick={false}
+            zoomOnPinch
+            zoomOnScroll
+            panOnDrag
+            deleteKeyCode={null}
+            selectionKeyCode={null}
+            multiSelectionKeyCode={null}
+            zoomActivationKeyCode={null}
+            panActivationKeyCode={null}
+            disableKeyboardA11y
+            minZoom={0.2}
+            maxZoom={2.5}
+            attributionPosition="bottom-left"
+            fitView
+            fitViewOptions={FIT}
+            // Any node handler makes React Flow give nodes pointer events; ours live in MindNode.
+            onNodeClick={noop}
+            onPaneClick={() => {
+              setSelectedId(null);
+              setMenu(null);
+              focusCanvas();
+            }}
+          >
+            <Background variant={BackgroundVariant.Dots} gap={22} size={1.6} color="var(--input)" />
+            <RemoteCursors peers={peers} />
+
+            {showTools && sel && (
+              <FlowNodeToolbar
+                nodeId={sel}
+                isVisible
+                position={plusSide}
+                offset={selInfo && selInfo.descendants > 0 && sel !== rootId ? 30 : 14}
+                className="nodrag nopan"
+              >
+                <button
+                  type="button"
+                  aria-label="자식 추가"
+                  title="자식 추가 (Tab)"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => addChildTo(sel)}
+                  className="grid size-12 cursor-pointer place-items-center rounded-full bg-primary text-primary-foreground shadow-raised transition-transform duration-150 hover:scale-105 active:scale-95"
+                >
+                  <Plus aria-hidden className="size-6" strokeWidth={2.6} />
+                </button>
+              </FlowNodeToolbar>
+            )}
+
+            <Panel position="bottom-right" className="!m-3 sm:!m-4">
+              <ZoomControls />
+            </Panel>
+            {showTools && sel && selInfo ? (
+              <Panel position="bottom-center" className="!mb-3 sm:!mb-4">
+                <NodeToolbar
+                  key={`${sel}:${decor?.id === sel ? decor.nonce : 0}`}
+                  node={selInfo.node}
+                  mapId={mapId}
+                  isRoot={sel === rootId}
+                  initialSection={decor?.id === sel ? "color" : null}
+                  onPatch={(p) => patchNode(sel, p)}
+                  onDelete={() => removeNode(sel)}
+                />
+              </Panel>
+            ) : (
+              editable &&
+              pointerKind === "mouse" && (
+                <Panel position="bottom-center" className="!mb-4 max-md:hidden">
+                  <p className="rounded-full border border-border bg-card/90 px-3 py-1.5 text-xs text-muted-foreground shadow-card backdrop-blur">
+                    <Kbd>Tab</Kbd> 자식 · <Kbd>Enter</Kbd> 형제 · <Kbd>F2</Kbd> 고치기 · <Kbd>Del</Kbd> 지우기 · 끌어서 옮기기
+                  </p>
+                </Panel>
+              )
+            )}
+          </ReactFlow>
+        )}
+      </div>
+
+      {menuFor && (
+        <NodeMenu
+          x={menuFor.x}
+          y={menuFor.y}
+          isRoot={menuFor.id === rootId}
+          onAction={onMenuAction}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </EditorActionsContext.Provider>
+  );
+}
+
+// ---------------------------------------------------------------- chrome
+
+function Kbd({ children }: { children: React.ReactNode }) {
+  return (
+    <kbd className="rounded border border-border bg-muted px-1 py-px font-sans text-[0.6875rem] font-semibold text-foreground">
+      {children}
+    </kbd>
+  );
+}
+
+function IconButton({
+  label,
+  onClick,
+  disabled,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  disabled?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+      disabled={disabled}
+      className="grid size-11 cursor-pointer place-items-center rounded-control text-foreground transition-colors hover:bg-accent disabled:cursor-default disabled:text-muted-foreground disabled:opacity-50 disabled:hover:bg-transparent"
+    >
+      {children}
+    </button>
+  );
+}
+
+function ZoomControls() {
+  const rf = useReactFlow();
+  const btn =
+    "grid size-11 cursor-pointer place-items-center text-foreground transition-colors hover:bg-accent first:rounded-t-[inherit] last:rounded-b-[inherit]";
+  return (
+    <div role="group" aria-label="화면 크기" className="flex flex-col divide-y divide-border rounded-xl border border-border bg-card shadow-card">
+      <button type="button" aria-label="확대" title="확대" className={btn} onClick={() => void rf.zoomIn({ duration: 150 })}>
+        <ZoomIn aria-hidden className="size-5" />
+      </button>
+      <button type="button" aria-label="축소" title="축소" className={btn} onClick={() => void rf.zoomOut({ duration: 150 })}>
+        <ZoomOut aria-hidden className="size-5" />
+      </button>
+      <button
+        type="button"
+        aria-label="화면에 맞추기"
+        title="화면에 맞추기"
+        className={btn}
+        onClick={() => void rf.fitView({ ...FIT, duration: 250 })}
+      >
+        <Maximize aria-hidden className="size-5" />
+      </button>
+    </div>
+  );
+}
+
+function StatusBadge({ status, unsynced, readOnly }: { status: CollabStatus; unsynced: number; readOnly: boolean }) {
+  const saving = status === "connected" && unsynced > 0;
+  const view =
+    status === "connected"
+      ? readOnly
+        ? { label: "실시간 보는 중", Icon: CloudCheck, cls: "text-success", spin: false }
+        : saving
+        ? { label: "저장 중…", Icon: LoaderCircle, cls: "text-muted-foreground", spin: true }
+        : { label: "저장됨", Icon: CloudCheck, cls: "text-success", spin: false }
+      : status === "offline"
+        ? { label: "오프라인", Icon: CloudOff, cls: "bg-destructive-soft text-destructive", spin: false }
+        : { label: "연결 중", Icon: LoaderCircle, cls: "text-muted-foreground", spin: true };
+  return (
+    <span
+      data-testid="collab-status"
+      data-status={status}
+      role="status"
+      title={status === "offline" ? "오프라인 — 다시 연결되면 자동 반영돼요" : view.label}
+      className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-sm font-semibold", view.cls)}
+    >
+      <view.Icon aria-hidden className={cn("size-4", view.spin && "animate-spin")} />
+      <span>{view.label}</span>
+      {status === "offline" && <span className="hidden font-medium lg:inline">· 다시 연결되면 자동 반영</span>}
+    </span>
+  );
+}
+
+export type { RemotePeer };

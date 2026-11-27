@@ -79,6 +79,9 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
+  // The map editor is a full-screen canvas with its own top bar.
+  if (under(pathname, "/maps")) return <div className="flex h-dvh flex-col overflow-hidden">{children}</div>;
+
   return (
     <div className="flex min-h-dvh">
       {open && (
