@@ -1,0 +1,56 @@
+# Mindmap service — dedicated PostgreSQL (separate from kitco-* projects)
+name: mindmap-db
+
+services:
+  db:
+    image: postgres:18.6-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mindmap
+      POSTGRES_USER: mindmap
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: Asia/Seoul
+    ports:
+      # LAN interface only; pg_hba below further limits to the app PC
+      - "192.168.0.38:5433:5432"
+    volumes:
+      - mindmap-db-data:/var/lib/postgresql
+      - ./pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mindmap -d mindmap"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backup:
+    image: postgres:18.6-bookworm
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: mindmap
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: mindmap
+      TZ: Asia/Seoul
+    volumes:
+      - ./backups:/backups
+    # daily dump at ~03:00 KST, keep 14 days
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          now=$$(date +%H%M)
+          if [ "$$now" = "0300" ]; then
+            f=/backups/mindmap-$$(date +%Y%m%d).dump
+            pg_dump -Fc -f "$$f.tmp" && mv "$$f.tmp" "$$f"
+            find /backups -name 'mindmap-*.dump' -mtime +14 -delete
+            sleep 61
+          fi
+          sleep 30
+        done
+
+volumes:
+  mindmap-db-data:

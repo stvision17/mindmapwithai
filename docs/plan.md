@@ -435,7 +435,7 @@ StvisionMindmap/
 - Consumes: `doc.ts` 함수 전부, `layoutTree`, `/api/collab-token`, Hocuspocus provider, `getMapAccess`(페이지에서 읽기 전용 여부).
 - Produces:
   - `useCollabDoc(mapId): { doc: Y.Doc; status: 'connecting' | 'connected' | 'offline' | 'noAccess'; readOnly: boolean; awareness }` — provider의 `token`을 **함수**로 넘겨 연결·재연결 때마다 `/api/collab-token`에서 새 토큰을 받는다 (와이파이가 5분 넘게 끊겼다 돌아와도 다시 연결됨). 인증 실패면 `noAccess` → "이 맵에 접근할 수 없습니다" 화면.
-  - `resolveKey(e: { key: string; isComposing: boolean; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }, mode: 'select' | 'edit'): EditorCommand | null` — `EditorCommand = 'addChild' | 'addSibling' | 'delete' | 'startEdit' | 'commitEdit' | 'cancelEdit' | 'undo' | 'redo' | 'navUp' | 'navDown' | 'navLeft' | 'navRight'`. 규칙: `isComposing`이면 항상 `null`; select 모드 Tab=addChild, Enter=addSibling, Delete/Backspace=delete, F2·Space=startEdit, Ctrl/⌘+Z=undo, Ctrl/⌘+Shift+Z·Ctrl+Y=redo, 화살표=nav; edit 모드 Enter=commitEdit, Escape=cancelEdit, Shift+Enter=null(줄바꿈 허용).
+  - `resolveKey(e: { key: string; isComposing: boolean; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }, mode: 'select' | 'edit'): EditorCommand | null` — `EditorCommand = 'addChild' | 'addSibling' | 'delete' | 'startEdit' | 'commitEdit' | 'cancelEdit' | 'undo' | 'redo' | 'navUp' | 'navDown' | 'navLeft' | 'navRight'`. 규칙: `isComposing`이면 항상 `null`; select 모드 **(사용자 결정 2026-11-27로 변경)** Space=addChild+즉시 편집, Tab=addSibling+즉시 편집(루트는 addChild), Enter·F2=startEdit, Delete/Backspace=delete, Ctrl/⌘+Z=undo, Ctrl/⌘+Shift+Z·Ctrl+Y=redo, 화살표=nav; edit 모드 Enter=commitEdit, Escape=cancelEdit, Shift+Enter=null(줄바꿈 허용).
   - 실행 취소: `Y.UndoManager`(내 변경만 되돌림).
   - 터치: 한 손가락 끌기=캔버스 이동(빈 곳)·노드 옮기기(노드를 길게 누른 뒤), 두 손가락=확대·축소, 노드 탭=선택, 두 번 탭=편집, 길게 누르기=노드 메뉴(자식 추가·형제 추가·삭제·꾸미기·댓글). 선택된 노드 옆에 `+` 큰 버튼(터치용 자식 추가).
   - 다른 사용자 커서·선택은 awareness로 닉네임 색 표시.
@@ -561,6 +561,14 @@ StvisionMindmap/
 - [ ] **Step 5: 실제 API 한 번 확인** — 사용자가 `.env`에 키를 넣은 뒤, 사용자 동의를 받고 가지 확장 1회를 실제로 호출해 결과를 보여준다 (비용 발생 안내).
 - [ ] **Step 6:** 커밋 `feat(ai): branch expand/organize, summary, document with preview`
 
+**Amendments (사용자 결정 2026-11-27, 위 내용보다 우선):**
+- **모델은 기능별**: `expandBranch`·`summarizeMap` = `claude-haiku-5-5` (effort `low`), `organizeBranch` = `claude-sonnet-5-5` (effort `low`), `mapToDocument` = `claude-sonnet-5-5` (effort `medium`). `AiClient.generate` 요청에 `model`을 받는다. 기능별 모델은 `app_setting` 키 `ai.model.expand|summarize|organize|document`로 관리자 화면에서 바꿀 수 있다(기본값 위). Sonnet 호출만 `fallbacks: "default"` 베타를 붙이고, Haiku는 서버 측 fallback이 없으므로 `refusal`을 직접 처리. 고정 system 프롬프트에 프롬프트 캐싱.
+- **사용량 기록**: 호출마다 `ai_call_log`(userId, feature, model, inputTokens, outputTokens, cacheReadTokens, via 'api'|'cli', costUsdEstimate, createdAt) 저장 (새 마이그레이션). 단가표는 코드 상수(Opus 5.5 $4/$20, Sonnet 5.5 $2/$10, Haiku 5.5 $0.10/$0.50 per MTok; 캐시 읽기는 해당 모델 문서값). `/admin/ai`: 이번 달 총 예상 비용, `ai.creditBudgetUsd`(기본 100) 대비 비율, 사용자별·기능별 표.
+- **크레딧 소진**: Anthropic API가 크레딧 부족(잔액 부족) 오류를 내면 `app_setting` `ai.creditExhausted = { since }`로 전환. 1시간마다(서버 타이머) 또는 `/admin/ai`의 「충전 완료」 버튼으로 가벼운 Haiku 호출을 시도해 성공하면 해제. 소진 중 일반 사용자 → `AppError('AI_EXHAUSTED')`, UI 문구 "AI 사용량이 모두 소진되었습니다. 관리자에게 문의해 주세요"; 관리자 화면 경고 배너.
+- **마스터 전용 CLI 대체**: 소진 중이고 요청자가 `ai.cliFallbackUserId`(관리자 화면에서 지정, 기본 없음)와 같으면 `createClaudeCliClient()`로 처리: 이 PC의 `claude` CLI를 `-p` 헤드리스로, **모든 도구 비활성화**(`--tools ""` 등 현재 CLI 문서로 확인), 빈 전용 작업 폴더(`runtime/ai-cli/`), JSON 출력 → zod 검증, 동시 1건 큐, 120초 시간 제한, 로그 `via='cli'`. 다른 사용자의 요청은 절대 CLI로 보내지 않는다(약관). 테스트에서는 CLI 실행 함수를 주입해 가짜로 대체.
+- 추가 테스트: `exhausted error flips state and non-master gets AI_EXHAUSTED`, `master request goes to CLI client when exhausted`, `non-master never reaches CLI client`, `recheck clears exhausted state`, `usage log records tokens and estimated cost`, `per-feature model setting is used`.
+- 실제 API 호출 확인(Step 5)과 실제 CLI 호출 확인은 사용자 동의 후에만.
+
 ---
 
 ### Task 16: 내보내기 — Markdown·PNG
@@ -578,6 +586,14 @@ StvisionMindmap/
 - [ ] **Step 3:** 구현.
 - [ ] **Step 4:** → PASS.
 - [ ] **Step 5:** 커밋 `feat(export): markdown and png export`
+
+**Amendments (사용자 결정 2026-11-27):** Word·PowerPoint·한글 내보내기 추가.
+- `src/server/export/` 에 `mapToDocx(title, tree): Promise<Buffer>` (npm `docx`: 제목 + 단계별 제목/글머리 목록, 메모는 본문 단락, 체크박스는 ☐/☑), `mapToPptx(title, tree): Promise<Buffer>` (npm `pptxgenjs`: 표지 1장 + 1단계 가지마다 슬라이드 1장, 하위는 글머리; 테마 색 반영), `mapToHwpx(title, tree): Promise<Buffer>` (우선 kordoc의 Markdown→HWPX 생성 라이브러리/CLI를 검토 — 라이선스(MIT)·Windows 런타임 확인; 불가하면 최소 OWPML 템플릿을 저장소에 두고 내용을 채우는 방식).
+- 라우트 `GET /api/maps/[mapId]/export?format=md|docx|pptx|hwpx` (view 이상), 올바른 Content-Type·한글 파일명(`Content-Disposition` RFC 5987).
+- 내보내기 메뉴: Markdown / PNG / Word / PowerPoint / 한글.
+- 검증 테스트: 생성 파일을 다시 읽어 모든 노드 텍스트가 들어 있는지 확인 — docx·pptx는 zip 안 XML 파싱(또는 MarkItDown), hwpx는 kordoc 파싱. e2e: 세 형식 다운로드가 비어 있지 않은 유효한 zip.
+- 한글 프로그램에서 실제로 열리는지는 사용자 확인 항목(✋)으로 남긴다.
+- 커밋 `feat(export): word, powerpoint and hwpx export`
 
 ---
 
@@ -598,4 +614,9 @@ StvisionMindmap/
 - [ ] **Step 5:** 전체 테스트 `npm test && npm run e2e` → 모두 PASS.
 - [ ] **Step 6:** 커밋 `docs: runbook and production setup`
 
-> Cloudflare Tunnel 연결은 도메인 확정 후 진행한다 (스펙 §8.4, §11). 1단계에서는 사내망 접속까지.
+**Amendments (사용자 결정 2026-11-27, Step 1·3 대체):**
+- DB는 이미 준비됨: 내부 서버 192.168.0.38 `~/mindmap-db/` Docker Compose(PostgreSQL 18, 포트 5433, 앱 PC만 허용, 매일 백업). 설정은 저장소 `deploy/db/`. `.env`의 `DATABASE_URL` 설정 완료, 마이그레이션 적용 완료(테이블 17개). `npm run db:migrate` 스크립트만 추가.
+- 외부 접속은 스펙 §8.4: `https://stvision.synology.me:9094` (NAS 역방향 프록시 → 192.168.0.51:9094). `.env`에 `APP_URL=https://stvision.synology.me:9094`, Better Auth `trustedOrigins`/`baseURL`, 프록시 헤더 신뢰(쿠키 Secure). 확인: 외부(LTE)에서 로그인·실시간 편집, 사내에서도 같은 주소로 접속.
+- 서버 종료 시 실시간 편집 미저장분을 먼저 저장(SIGINT/SIGTERM → `collab.destroy()` 후 종료) — Task 9 보류 항목.
+- `BETTER_AUTH_SECRET`(운영용 무작위값)은 `.env`에 생성해 넣되 출력하지 않는다.
+- ServerTray 등록과 운영 서버 상시 실행은 사용자 승인 후.
