@@ -1,0 +1,425 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import os from "node:os";
+import path from "node:path";
+import * as Y from "yjs";
+import { z } from "zod";
+import Anthropic from "@anthropic-ai/sdk";
+import { eq } from "drizzle-orm";
+import { createTestDb } from "../helpers/testDb";
+import { createMapRow, createProjectFor, createUser } from "../helpers/fixtures";
+import type { DB } from "@/server/db/client";
+import { aiCallLog, aiUsage, map, mapMember, user } from "@/server/db/schema";
+import { AppError } from "@/server/errors";
+import { fromOutline, toOutline } from "@/lib/mindmap/outline";
+import { getTree } from "@/lib/mindmap/doc";
+import { getSetting, setSetting } from "@/server/services/settings";
+import type { AiClient, AiRequest } from "@/server/ai/client";
+import { createAnthropicAiClient, isCreditExhaustedError } from "@/server/ai/client";
+import { expandBranch, organizeBranch, summarizeMap, mapToDocument } from "@/server/ai/branch";
+import { checkAndRecordUsage, estimateCostUsd, monthlyAiReport } from "@/server/ai/usage";
+import { runAi, recheckCredit, AI_KEYS } from "@/server/ai/service";
+import { createClaudeCliClient, buildCliArgs, cliEnv, type CliExec } from "@/server/ai/cli";
+
+let db: DB;
+/** Throwaway working folder for the (fake) CLI runs. */
+const TEST_CLI_DIR = path.join(os.tmpdir(), "mindmap-ai-cli-test");
+
+beforeAll(async () => {
+  db = await createTestDb();
+});
+
+/** Fake AiClient: records requests, answers with `answer(req)` and reports usage. */
+function fakeAi(answer: (req: AiRequest<unknown>) => unknown, usage = { inputTokens: 1000, outputTokens: 200 }) {
+  const calls: AiRequest<unknown>[] = [];
+  const client: AiClient = {
+    async generate<T>(req: AiRequest<T>): Promise<T> {
+      calls.push(req as AiRequest<unknown>);
+      req.onUsage?.({ model: req.model, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 });
+      return req.schema.parse(answer(req as AiRequest<unknown>));
+    },
+  };
+  return { client, calls };
+}
+
+const throwing = (e: unknown): AiClient => ({
+  async generate() {
+    throw e;
+  },
+});
+
+/** An AiClient that fails the test if it is ever reached. */
+const forbiddenClient = (): AiClient & { touched: number } => {
+  const c = {
+    touched: 0,
+    async generate<T>(): Promise<T> {
+      c.touched++;
+      throw new Error("must not be called");
+    },
+  };
+  return c;
+};
+
+const creditError = () =>
+  Anthropic.APIError.generate(
+    402,
+    { type: "error", error: { type: "billing_error", message: "Your credit balance is too low." } },
+    undefined,
+    new Headers(),
+  );
+
+async function mapWith(outline: string, ownerName: string) {
+  const owner = await createUser(db, { username: ownerName });
+  const p = await createProjectFor(db, owner.id, `p-${ownerName}`);
+  const m = await createMapRow(db, p.id, owner.id, "AI 맵");
+  const doc = new Y.Doc();
+  fromOutline(doc, outline);
+  await db.update(map).set({ ydoc: Buffer.from(Y.encodeStateAsUpdate(doc)) }).where(eq(map.id, m.id));
+  return { owner, map: m, doc, rootId: getTree(doc).id };
+}
+
+const OUTLINE = ["- 여행", "  - 준비물", "    - 여권", "  - 숙소"].join("\n");
+
+beforeEach(async () => {
+  await setSetting(db, AI_KEYS.exhausted, null);
+  await setSetting(db, AI_KEYS.cliUser, null);
+  await setSetting(db, "ai.monthlyLimit", 300);
+});
+
+describe("branch functions", () => {
+  it("expandBranch returns requested count and passes node path in prompt", async () => {
+    const ai = fakeAi(() => ({ ideas: ["교통", "예산", "일정", "맛집", "기념품", "보험", "환전"] }));
+    const ideas = await expandBranch(ai.client, { mapOutline: OUTLINE, nodePath: ["여행", "준비물"], count: 3 });
+    expect(ideas).toEqual(["교통", "예산", "일정"]);
+    expect(ai.calls[0].prompt).toContain("여행 > 준비물");
+    expect(ai.calls[0].prompt).toContain("3");
+    expect(ai.calls[0].model).toBe("claude-haiku-5-5");
+    expect(ai.calls[0].effort).toBe("low");
+  });
+
+  it("expandBranch drops ideas that repeat existing children", async () => {
+    const ai = fakeAi(() => ({ ideas: ["여권", " 여권 ", "지갑", "충전기"] }));
+    const ideas = await expandBranch(ai.client, { mapOutline: OUTLINE, nodePath: ["여행", "준비물"], existingChildren: ["여권"] });
+    expect(ideas).toEqual(["지갑", "충전기"]);
+  });
+
+  it("organizeBranch result keeps every original item text", async () => {
+    const sub = ["- 준비물", "  - 여권", "  - 충전기", "  - 지갑"].join("\n");
+    const good = fakeAi(() => ({
+      items: [
+        { depth: 0, text: "서류" },
+        { depth: 1, text: "여권" },
+        { depth: 0, text: "물건" },
+        { depth: 1, text: "충전기" },
+        { depth: 1, text: "지갑" },
+      ],
+    }));
+    const out = await organizeBranch(good.client, { subtreeOutline: sub });
+    expect(out).toBe(["- 준비물", "  - 서류", "    - 여권", "  - 물건", "    - 충전기", "    - 지갑"].join("\n"));
+    expect(good.calls[0].model).toBe("claude-sonnet-5-5");
+
+    const dropping = fakeAi(() => ({ items: [{ depth: 0, text: "여권" }, { depth: 0, text: "지갑" }] }));
+    await expect(organizeBranch(dropping.client, { subtreeOutline: sub })).rejects.toMatchObject({ code: "VALIDATION" });
+  });
+
+  it("summarizeMap keeps at most 5 lines and mapToDocument returns markdown", async () => {
+    const s = fakeAi(() => ({ summary: "1\n2\n\n3\n4\n5\n6\n7" }));
+    expect((await summarizeMap(s.client, { mapOutline: OUTLINE })).split("\n")).toEqual(["1", "2", "3", "4", "5"]);
+    const d = fakeAi(() => ({ markdown: "# 여행\n\n- 준비물" }));
+    expect(await mapToDocument(d.client, { title: "여행", mapOutline: OUTLINE })).toContain("# 여행");
+    expect(d.calls[0].model).toBe("claude-sonnet-5-5");
+    expect(d.calls[0].effort).toBe("medium");
+  });
+});
+
+describe("usage", () => {
+  it("usage limit blocks after limit reached", async () => {
+    const u = await createUser(db, { username: "limit_u" });
+    await setSetting(db, "ai.monthlyLimit", 2);
+    const now = new Date("2026-03-10T03:00:00Z");
+    expect(await checkAndRecordUsage(db, u.id, now)).toEqual({ used: 1, limit: 2 });
+    expect(await checkAndRecordUsage(db, u.id, now)).toEqual({ used: 2, limit: 2 });
+    await expect(checkAndRecordUsage(db, u.id, now)).rejects.toMatchObject({ code: "AI_LIMIT" });
+  });
+
+  it("usage resets in new KST month", async () => {
+    const u = await createUser(db, { username: "month_u" });
+    await setSetting(db, "ai.monthlyLimit", 1);
+    // 2026-03-31 23:30 KST is still March; 2026-03-31 15:30 UTC = 2026-04-01 00:30 KST.
+    await checkAndRecordUsage(db, u.id, new Date("2026-03-31T14:30:00Z"));
+    await expect(checkAndRecordUsage(db, u.id, new Date("2026-03-31T14:50:00Z"))).rejects.toMatchObject({ code: "AI_LIMIT" });
+    expect(await checkAndRecordUsage(db, u.id, new Date("2026-03-31T15:30:00Z"))).toEqual({ used: 1, limit: 1 });
+    const rows = await db.select().from(aiUsage).where(eq(aiUsage.userId, u.id));
+    expect(rows.map((r) => r.month).sort()).toEqual(["2026-03", "2026-04"]);
+  });
+
+  it("estimates cost from the price table including cache tokens", () => {
+    // Haiku 5.5: $0.10 in, $0.50 out, cache read $0.01, cache write $0.125 per MTok.
+    expect(estimateCostUsd("claude-haiku-5-5", { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 1_000_000 })).toBeCloseTo(0.735, 6);
+    expect(estimateCostUsd("claude-sonnet-5-5", { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 })).toBeCloseTo(2, 6);
+    expect(estimateCostUsd("claude-opus-5-5", { inputTokens: 0, outputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0 })).toBeCloseTo(20, 6);
+  });
+});
+
+describe("runAi (routing, permissions, logging)", () => {
+  it("viewer cannot call expand", async () => {
+    const { map: m, rootId } = await mapWith(OUTLINE, "v_owner");
+    const viewer = await createUser(db, { username: "v_viewer" });
+    await db.insert(mapMember).values({ mapId: m.id, userId: viewer.id, role: "viewer" });
+    const api = forbiddenClient();
+    await expect(runAi({ db, api, cli: null }, viewer.id, { feature: "expand", mapId: m.id, nodeId: rootId })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(api.touched).toBe(0);
+    const [row] = await db.select().from(aiUsage).where(eq(aiUsage.userId, viewer.id));
+    expect(row).toBeUndefined();
+  });
+
+  it("usage log records tokens and estimated cost", async () => {
+    const { owner, map: m, rootId } = await mapWith(OUTLINE, "log_owner");
+    const ai = fakeAi(() => ({ ideas: ["a", "b", "c", "d", "e"] }), { inputTokens: 2000, outputTokens: 400 });
+    const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "expand", mapId: m.id, nodeId: rootId });
+    expect(out).toEqual({ feature: "expand", ideas: ["a", "b", "c", "d", "e"] });
+    // The prompt is built on the server from the stored map.
+    expect(ai.calls[0].prompt).toContain("준비물");
+    const [log] = await db.select().from(aiCallLog).where(eq(aiCallLog.userId, owner.id));
+    expect(log).toMatchObject({ feature: "expand", model: "claude-haiku-5-5", inputTokens: 2000, outputTokens: 400, via: "api" });
+    expect(log.costUsdEstimate).toBeCloseTo((2000 * 0.1 + 400 * 0.5) / 1e6, 9);
+    const report = await monthlyAiReport(db, new Date());
+    expect(report.totalCostUsd).toBeGreaterThan(0);
+    expect(report.byUser.find((r) => r.userId === owner.id)?.calls).toBe(1);
+    expect(report.byFeature.find((r) => r.feature === "expand")?.calls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("per-feature model setting is used", async () => {
+    const { owner, map: m } = await mapWith(OUTLINE, "model_owner");
+    await setSetting(db, "ai.model.summarize", "claude-sonnet-5-5");
+    try {
+      const ai = fakeAi(() => ({ summary: "요약" }));
+      await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "summarize", mapId: m.id });
+      expect(ai.calls[0].model).toBe("claude-sonnet-5-5");
+    } finally {
+      await setSetting(db, "ai.model.summarize", null);
+    }
+  });
+
+  it("exhausted error flips state and non-master gets AI_EXHAUSTED", async () => {
+    const { owner, map: m, rootId } = await mapWith(OUTLINE, "ex_owner");
+    const cli = forbiddenClient();
+    await expect(
+      runAi({ db, api: throwing(creditError()), cli }, owner.id, { feature: "expand", mapId: m.id, nodeId: rootId }),
+    ).rejects.toMatchObject({ code: "AI_EXHAUSTED", message: "AI 사용량이 모두 소진되었습니다. 관리자에게 문의해 주세요" });
+    const state = await getSetting<{ since: string } | null>(db, AI_KEYS.exhausted, null);
+    expect(state?.since).toBeTruthy();
+    // While exhausted, the API isn't even tried.
+    const api = forbiddenClient();
+    await expect(runAi({ db, api, cli }, owner.id, { feature: "expand", mapId: m.id, nodeId: rootId })).rejects.toMatchObject({ code: "AI_EXHAUSTED" });
+    expect(api.touched).toBe(0);
+    expect(cli.touched).toBe(0);
+  });
+
+  it("does not treat other API errors as exhaustion", async () => {
+    const { owner, map: m, rootId } = await mapWith(OUTLINE, "other_err_owner");
+    const errors = [
+      Anthropic.APIError.generate(429, { type: "error", error: { type: "rate_limit_error", message: "slow down" } }, undefined, new Headers()),
+      Anthropic.APIError.generate(
+        429,
+        { type: "error", error: { type: "rate_limit_error", message: "cap", details: { error_code: "enforced_spend_limit_reached" } } },
+        undefined,
+        new Headers(),
+      ),
+      Anthropic.APIError.generate(401, { type: "error", error: { type: "authentication_error", message: "bad key" } }, undefined, new Headers()),
+      Anthropic.APIError.generate(400, { type: "error", error: { type: "invalid_request_error", message: "credit balance is too low" } }, undefined, new Headers()),
+      Anthropic.APIError.generate(500, { type: "error", error: { type: "api_error", message: "boom" } }, undefined, new Headers()),
+      Anthropic.APIError.generate(529, { type: "error", error: { type: "overloaded_error", message: "busy" } }, undefined, new Headers()),
+      new Anthropic.APIConnectionError({ message: "network down" }),
+    ];
+    for (const e of errors) {
+      expect(isCreditExhaustedError(e)).toBe(false);
+      await expect(runAi({ db, api: throwing(e), cli: null }, owner.id, { feature: "expand", mapId: m.id, nodeId: rootId })).rejects.toMatchObject({ code: "AI_FAILED" });
+      expect(await getSetting(db, AI_KEYS.exhausted, null)).toBeNull();
+    }
+    expect(isCreditExhaustedError(creditError())).toBe(true);
+    // Failed calls don't use up the monthly quota.
+    const [row] = await db.select().from(aiUsage).where(eq(aiUsage.userId, owner.id));
+    expect(row?.count ?? 0).toBe(0);
+  });
+
+  it("master request goes to CLI client when exhausted", async () => {
+    const { owner, map: m, rootId } = await mapWith(OUTLINE, "master_owner");
+    await db.update(user).set({ role: "admin" }).where(eq(user.id, owner.id));
+    await setSetting(db, AI_KEYS.cliUser, owner.id);
+    const cli = fakeAi(() => ({ ideas: ["c1", "c2", "c3", "c4", "c5"] }));
+    // The credit error arrives during the master's own call: retried on the CLI.
+    const out = await runAi({ db, api: throwing(creditError()), cli: cli.client }, owner.id, { feature: "expand", mapId: m.id, nodeId: rootId });
+    expect(out).toEqual({ feature: "expand", ideas: ["c1", "c2", "c3", "c4", "c5"] });
+    // Already exhausted: straight to the CLI.
+    const api = forbiddenClient();
+    await runAi({ db, api, cli: cli.client }, owner.id, { feature: "expand", mapId: m.id, nodeId: rootId });
+    expect(api.touched).toBe(0);
+    expect(cli.calls).toHaveLength(2);
+    const logs = await db.select().from(aiCallLog).where(eq(aiCallLog.userId, owner.id));
+    expect(logs.map((l) => l.via)).toEqual(["cli", "cli"]);
+    // CLI calls aren't charged against the API credit budget.
+    const report = await monthlyAiReport(db, new Date());
+    expect(report.cliCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("non-master never reaches CLI client", async () => {
+    const { map: m, owner } = await mapWith(OUTLINE, "nm_owner");
+    const other = await createUser(db, { username: "nm_master", role: "admin" });
+    await setSetting(db, AI_KEYS.cliUser, other.id);
+    const cli = forbiddenClient();
+    await expect(runAi({ db, api: throwing(creditError()), cli }, owner.id, { feature: "summarize", mapId: m.id })).rejects.toMatchObject({ code: "AI_EXHAUSTED" });
+    await expect(runAi({ db, api: forbiddenClient(), cli }, owner.id, { feature: "document", mapId: m.id })).rejects.toMatchObject({ code: "AI_EXHAUSTED" });
+    expect(cli.touched).toBe(0);
+  });
+
+  it("a master who is no longer an administrator does not reach the CLI", async () => {
+    const { owner, map: m, rootId } = await mapWith(OUTLINE, "demoted_owner");
+    await setSetting(db, AI_KEYS.cliUser, owner.id); // role "user"
+    await setSetting(db, AI_KEYS.exhausted, { since: new Date().toISOString() });
+    const cli = forbiddenClient();
+    await expect(runAi({ db, api: forbiddenClient(), cli }, owner.id, { feature: "expand", mapId: m.id, nodeId: rootId })).rejects.toMatchObject({ code: "AI_EXHAUSTED" });
+    expect(cli.touched).toBe(0);
+  });
+
+  it("recheck clears exhausted state", async () => {
+    await setSetting(db, AI_KEYS.exhausted, { since: new Date().toISOString() });
+    expect(await recheckCredit(db, throwing(creditError()))).toEqual({ exhausted: true });
+    expect(await getSetting(db, AI_KEYS.exhausted, null)).not.toBeNull();
+    const ok = fakeAi(() => ({ ok: true }));
+    expect(await recheckCredit(db, ok.client)).toEqual({ exhausted: false });
+    expect(ok.calls[0].model).toBe("claude-haiku-5-5");
+    expect(await getSetting(db, AI_KEYS.exhausted, null)).toBeNull();
+    // Not exhausted: nothing is called.
+    const idle = forbiddenClient();
+    expect(await recheckCredit(db, idle)).toEqual({ exhausted: false });
+    expect(idle.touched).toBe(0);
+  });
+
+  it("organize runs on the node's subtree", async () => {
+    const { owner, map: m, doc } = await mapWith(OUTLINE, "org_owner");
+    const prep = getTree(doc).children[0];
+    const ai = fakeAi(() => ({ items: [{ depth: 0, text: "서류" }, { depth: 1, text: "여권" }] }));
+    const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: prep.id });
+    expect(out).toEqual({ feature: "organize", outline: "- 준비물\n  - 서류\n    - 여권" });
+    expect(ai.calls[0].prompt).toContain("- 준비물\n  - 여권");
+    expect(ai.calls[0].prompt).not.toContain("숙소");
+    expect(toOutline(doc)).toBe(OUTLINE); // the server never edits the map
+  });
+});
+
+describe("Anthropic client", () => {
+  function fakeSdk(response: Record<string, unknown>) {
+    const seen: { beta: boolean; params: Record<string, unknown> }[] = [];
+    const reply = (beta: boolean) => async (params: Record<string, unknown>) => {
+      seen.push({ beta, params });
+      return { model: params.model, usage: { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 3, cache_creation_input_tokens: 2 }, ...response };
+    };
+    return { sdk: { messages: { parse: reply(false) }, beta: { messages: { parse: reply(true) } } }, seen };
+  }
+  const schema = z.object({ ideas: z.array(z.string()) });
+  const base = { feature: "expand" as const, system: "SYS", prompt: "P", schema, effort: "low" as const };
+
+  it("haiku uses messages.parse with a cached system prompt and no fallbacks", async () => {
+    const f = fakeSdk({ stop_reason: "end_turn", parsed_output: { ideas: ["x"] } });
+    const usage = vi.fn();
+    const client = createAnthropicAiClient("k", { sdk: f.sdk as never });
+    expect(await client.generate({ ...base, model: "claude-haiku-5-5", onUsage: usage })).toEqual({ ideas: ["x"] });
+    expect(f.seen[0].beta).toBe(false);
+    const p = f.seen[0].params;
+    expect(p.model).toBe("claude-haiku-5-5");
+    expect(p).not.toHaveProperty("fallbacks");
+    expect(p).not.toHaveProperty("thinking");
+    expect(p.system).toEqual([{ type: "text", text: "SYS", cache_control: { type: "ephemeral" } }]);
+    expect((p.output_config as { effort: string }).effort).toBe("low");
+    expect(usage).toHaveBeenCalledWith({ model: "claude-haiku-5-5", inputTokens: 10, outputTokens: 5, cacheReadTokens: 3, cacheWriteTokens: 2 });
+  });
+
+  it("sonnet uses the beta endpoint with server-side fallback", async () => {
+    const f = fakeSdk({ stop_reason: "end_turn", parsed_output: { ideas: [] } });
+    await createAnthropicAiClient("k", { sdk: f.sdk as never }).generate({ ...base, model: "claude-sonnet-5-5" });
+    expect(f.seen[0].beta).toBe(true);
+    expect(f.seen[0].params.fallbacks).toBe("default");
+    expect(f.seen[0].params.betas).toEqual(["server-side-fallback-2026-07-01"]);
+  });
+
+  it("refusal becomes a VALIDATION error", async () => {
+    const f = fakeSdk({ stop_reason: "refusal", parsed_output: null });
+    const err = await createAnthropicAiClient("k", { sdk: f.sdk as never }).generate({ ...base, model: "claude-haiku-5-5" }).catch((e) => e);
+    expect(err).toBeInstanceOf(AppError);
+    expect(err).toMatchObject({ code: "VALIDATION", message: "AI가 이 요청을 처리하지 못했습니다" });
+  });
+});
+
+describe("Claude CLI client", () => {
+  const schema = z.object({ ideas: z.array(z.string()) });
+  const req = { feature: "expand" as const, model: "claude-haiku-5-5", system: "SYS", prompt: "맵 내용 SECRET-MAP-TEXT", schema, effort: "low" as const };
+  const okOut = JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    structured_output: { ideas: ["a"] },
+    usage: { input_tokens: 4, output_tokens: 6, cache_read_input_tokens: 7, cache_creation_input_tokens: 8 },
+  });
+
+  it("isolates the CLI and sends the prompt only on stdin", async () => {
+    const seen: { exe: string; args: string[]; input: string; env: Record<string, string | undefined>; cwd: string }[] = [];
+    const exec: CliExec = async (exe, args, input, o) => {
+      seen.push({ exe, args, input, env: o.env, cwd: o.cwd });
+      return { stdout: okOut, stderr: "", code: 0, timedOut: false };
+    };
+    const usage = vi.fn();
+    const cli = createClaudeCliClient({ exec, exePath: "C:/x/claude.exe", workDir: TEST_CLI_DIR });
+    expect(await cli.generate({ ...req, onUsage: usage })).toEqual({ ideas: ["a"] });
+    const s = seen[0];
+    expect(s.input).toBe(req.prompt);
+    expect(s.args.join(" ")).not.toContain("SECRET-MAP-TEXT");
+    for (const flag of ["-p", "--safe-mode", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"]) {
+      expect(s.args).toContain(flag);
+    }
+    expect(s.args[s.args.indexOf("--tools") + 1]).toBe("");
+    expect(s.args[s.args.indexOf("--setting-sources") + 1]).toBe("");
+    expect(s.args[s.args.indexOf("--output-format") + 1]).toBe("json");
+    expect(s.args[s.args.indexOf("--model") + 1]).toBe("claude-haiku-5-5");
+    // The CLI rejects a $schema URI (found with a real run), so the schema goes without one.
+    const schemaArg = JSON.parse(s.args[s.args.indexOf("--json-schema") + 1]);
+    expect(schemaArg).not.toHaveProperty("$schema");
+    expect(schemaArg.required).toEqual(["ideas"]);
+    expect(s.env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(s.cwd).toBe(TEST_CLI_DIR);
+    expect(usage).toHaveBeenCalledWith({ model: "claude-haiku-5-5", inputTokens: 4, outputTokens: 6, cacheReadTokens: 7, cacheWriteTokens: 8 });
+  });
+
+  it("never forwards API credentials and keeps a minimal environment", () => {
+    const env = cliEnv({ ANTHROPIC_API_KEY: "sk-secret", ANTHROPIC_AUTH_TOKEN: "t", DATABASE_URL: "postgres://x", USERPROFILE: "C:/Users/u", PATH: "C:/evil" });
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
+    expect(env.DATABASE_URL).toBeUndefined();
+    expect(env.USERPROFILE).toBe("C:/Users/u");
+    expect(env.PATH).not.toContain("evil");
+  });
+
+  it("rejects models outside the price table before spawning", () => {
+    expect(() => buildCliArgs({ ...req, model: "claude-x --dangerously-skip-permissions" })).toThrow();
+  });
+
+  it("runs one request at a time and survives a failed one", async () => {
+    let running = 0;
+    let max = 0;
+    let n = 0;
+    const exec: CliExec = async () => {
+      running++;
+      max = Math.max(max, running);
+      await new Promise((r) => setTimeout(r, 10));
+      running--;
+      n++;
+      if (n === 1) return { stdout: "", stderr: "boom", code: 1, timedOut: false };
+      if (n === 2) return { stdout: JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true }), stderr: "", code: 0, timedOut: false };
+      if (n === 3) return { stdout: "", stderr: "", code: null, timedOut: true };
+      return { stdout: okOut, stderr: "", code: 0, timedOut: false };
+    };
+    const cli = createClaudeCliClient({ exec, exePath: "claude.exe", workDir: TEST_CLI_DIR });
+    const results = await Promise.allSettled([cli.generate(req), cli.generate(req), cli.generate(req), cli.generate(req)]);
+    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected", "rejected", "fulfilled"]);
+    expect(max).toBe(1);
+  });
+});

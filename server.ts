@@ -7,6 +7,7 @@ import next from "next";
 import { getRuntime } from "./src/server/runtime";
 import { getAuth } from "./src/server/auth/auth";
 import { createCollabServer } from "./src/server/collab/server";
+import { getAi } from "./src/server/ai/runtime";
 
 loadEnv({ path: path.resolve(process.cwd(), process.env.ENV_FILE ?? ".env") });
 
@@ -23,6 +24,7 @@ const isCollab = (req: IncomingMessage) =>
 app.prepare().then(() => {
   const runtime = getRuntime();
   runtime.collab = createCollabServer({ db: runtime.db, auth: getAuth() });
+  getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)
 
   const server = createServer((req, res) => {
     handle(req, res);

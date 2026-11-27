@@ -27,6 +27,7 @@ import {
   MessageCircle,
   Plus,
   Redo2,
+  Sparkles,
   Undo2,
   ZoomIn,
   ZoomOut,
@@ -56,6 +57,8 @@ import { NoAccess } from "./NoAccess";
 import { CommentsPanel, type CommentItem } from "./CommentsPanel";
 import { VersionsPanel } from "./VersionsPanel";
 import { buildFlowNodes, remoteMarks, type NodeCache } from "./flowNodes";
+import { AiPreviewDialog, type AiApply, type AiKind } from "./AiPreviewDialog";
+import { applyExpand, applyOrganize } from "@/lib/mindmap/aiApply";
 
 /** Transaction origin of this user's edits; the undo manager tracks only these. */
 const LOCAL = "mindmap-local-edit";
@@ -219,6 +222,8 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   const [drag, setDrag] = useState<DragState | null>(null);
   const [pressing, setPressing] = useState<string | null>(null);
   const [pointerKind, setPointerKind] = useState<"mouse" | "touch">("mouse");
+  // AI preview dialog (editors only); while it is open the canvas shortcuts are off.
+  const [ai, setAi] = useState<{ kind: AiKind; nodeId?: string } | null>(null);
 
   const sel = selectedId && positions[selectedId] ? selectedId : null;
   const edit = editable && editing && positions[editing.id] ? editing : null;
@@ -281,9 +286,10 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   const remoteByNode = useMemo(() => remoteMarks(peers, null), [selectionKey]);
 
   // Latest values for event handlers registered once.
-  const live = useRef({ sel, edit, index, positions, editable, um, rootId, drag, widths, scale, menuFor });
+  const aiOpen = !!ai;
+  const live = useRef({ sel, edit, index, positions, editable, um, rootId, drag, widths, scale, menuFor, aiOpen });
   useLayoutEffect(() => {
-    live.current = { sel, edit, index, positions, editable, um, rootId, drag, widths, scale, menuFor };
+    live.current = { sel, edit, index, positions, editable, um, rootId, drag, widths, scale, menuFor, aiOpen };
   });
 
   const focusCanvas = useCallback(() => wrapRef.current?.focus({ preventScroll: true }), []);
@@ -434,7 +440,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   // ---- keyboard (select mode; the node text field handles edit mode itself)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || live.current.menuFor) return;
+      if (e.defaultPrevented || live.current.menuFor || live.current.aiOpen) return;
       const t = e.target as HTMLElement | null;
       if (t && t !== document.body && !wrapRef.current?.contains(t)) return;
       if (t?.closest("input, textarea, select, button, a, [contenteditable='true'], [role=menu]")) return;
@@ -765,7 +771,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   }, [sel, edit?.id, rf]);
 
   const selInfo = sel ? index.get(sel) : undefined;
-  const showTools = editable && !!sel && !edit && !drag && !menuFor;
+  const showTools = editable && !!sel && !edit && !drag && !menuFor && !ai;
   const plusSide = positions[sel ?? ""]?.side === "left" ? Position.Left : Position.Right;
 
   const jumpToNode = useCallback(
@@ -790,10 +796,28 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     } else if (a === "addChild") addChildTo(id);
     else if (a === "addSibling") addSiblingOf(id);
     else if (a === "delete") removeNode(id);
+    else if (a === "aiExpand" || a === "aiOrganize") {
+      setSelectedId(id);
+      if (editable) setAi({ kind: a === "aiExpand" ? "expand" : "organize", nodeId: id });
+    }
     else if (a === "decorate") {
       setSelectedId(id);
       setDecor((d) => ({ id, nonce: (d?.nonce ?? 0) + 1 }));
     }
+  };
+
+  /** Applies a confirmed AI result as one undoable edit of this user. */
+  const applyAi = (nodeId: string, a: AiApply) => {
+    const ok = run(() => {
+      if (a.kind === "expand") {
+        if (live.current.index.get(nodeId)?.node.collapsed) updateNode(doc, nodeId, { collapsed: false });
+        applyExpand(doc, nodeId, a.ideas);
+      } else {
+        applyOrganize(doc, nodeId, a.outline);
+      }
+    });
+    live.current.um.stopCapturing();
+    if (ok) setSelectedId(nodeId);
   };
 
   return (
@@ -825,6 +849,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           <IconButton label="버전 기록" onClick={() => setPanel((p) => (p === "versions" ? null : "versions"))}>
             <History aria-hidden className="size-5" />
           </IconButton>
+          {editable && <MapAiMenu onPick={(kind) => setAi({ kind })} />}
         </div>
         {editable && (
           <div className="flex shrink-0 items-center">
@@ -924,6 +949,8 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
                   initialSection={decor?.id === sel ? "color" : null}
                   onPatch={(p) => patchNode(sel, p)}
                   onDelete={() => removeNode(sel)}
+                  onAi={(kind) => setAi({ kind, nodeId: sel })}
+                  hasChildren={selInfo.node.children.length > 0}
                 />
               </Panel>
             ) : (
@@ -945,6 +972,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           x={menuFor.x}
           y={menuFor.y}
           isRoot={menuFor.id === rootId}
+          hasChildren={(index.get(menuFor.id)?.node.children.length ?? 0) > 0}
           editable={editable}
           onAction={onMenuAction}
           onClose={() => setMenu(null)}
@@ -966,6 +994,25 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
         />
       )}
       {panel === "versions" && <VersionsPanel mapId={mapId} canEdit={editable} onClose={() => setPanel(null)} />}
+      {ai && editable && (
+        <AiPreviewDialog
+          kind={ai.kind}
+          mapId={mapId}
+          nodeId={ai.nodeId}
+          nodeLabel={ai.nodeId ? (index.get(ai.nodeId)?.node.text ?? "") : undefined}
+          mapTitle={title}
+          onApply={(a) => {
+            const nodeId = ai.nodeId;
+            setAi(null);
+            if (nodeId) applyAi(nodeId, a);
+            focusCanvas();
+          }}
+          onClose={() => {
+            setAi(null);
+            focusCanvas();
+          }}
+        />
+      )}
     </EditorActionsContext.Provider>
   );
 }
@@ -1002,6 +1049,64 @@ function IconButton({
     >
       {children}
     </button>
+  );
+}
+
+/** Header menu for whole-map AI: 요약 and 문서화. */
+function MapAiMenu({ onPick }: { onPick: (kind: "summarize" | "document") => void }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", down, true);
+    return () => window.removeEventListener("pointerdown", down, true);
+  }, [open]);
+  const pick = (k: "summarize" | "document") => {
+    setOpen(false);
+    onPick(k);
+  };
+  const item =
+    "flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-lg px-3 text-left text-[0.9375rem] font-medium outline-none hover:bg-accent focus-visible:bg-accent";
+  return (
+    <div
+      ref={ref}
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open) {
+          e.stopPropagation();
+          setOpen(false);
+        }
+      }}
+    >
+      <button
+        type="button"
+        aria-label="AI 정리"
+        title="AI 정리"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="grid size-11 cursor-pointer place-items-center rounded-control text-primary transition-colors hover:bg-accent aria-expanded:bg-primary-soft"
+      >
+        <Sparkles aria-hidden className="size-5" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          aria-label="AI 정리"
+          className="absolute top-12 right-0 z-50 w-52 animate-in rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-raised duration-150 fade-in zoom-in-95"
+        >
+          <button type="button" role="menuitem" className={item} onClick={() => pick("summarize")}>
+            맵 요약
+          </button>
+          <button type="button" role="menuitem" className={item} onClick={() => pick("document")}>
+            문서로 만들기
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 

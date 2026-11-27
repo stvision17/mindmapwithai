@@ -5,10 +5,12 @@ import {
   Ban,
   ImagePlus,
   Link2,
+  ListTree,
   LoaderCircle,
   Palette,
   Shapes,
   Smile,
+  Sparkles,
   SquareCheck,
   StickyNote,
   Trash2,
@@ -47,6 +49,8 @@ export function NodeToolbar({
   initialSection = null,
   onPatch,
   onDelete,
+  onAi,
+  hasChildren = false,
 }: {
   node: NodeData;
   mapId: string;
@@ -54,6 +58,9 @@ export function NodeToolbar({
   initialSection?: Section | null;
   onPatch: (p: Patch) => void;
   onDelete?: () => void;
+  /** AI 가지 확장 / 가지 정리 (editors only; the toolbar is never shown to viewers). */
+  onAi?: (kind: "expand" | "organize") => void;
+  hasChildren?: boolean;
 }) {
   const [open, setOpen] = useState<Section | null>(initialSection);
   const toggle = (s: Section) => setOpen((o) => (o === s ? null : s));
@@ -95,6 +102,24 @@ export function NodeToolbar({
         >
           <SquareCheck aria-hidden className="size-[1.125rem]" />
         </button>
+        {onAi && (
+          <>
+            <span aria-hidden className="mx-0.5 h-6 w-px shrink-0 bg-border" />
+            <button type="button" title="AI 가지 확장" aria-label="AI 가지 확장" onClick={() => onAi("expand")} className={cn(toolBtn, "text-primary")}>
+              <Sparkles aria-hidden className="size-[1.125rem]" />
+            </button>
+            <button
+              type="button"
+              title={hasChildren ? "AI 가지 정리" : "AI 가지 정리 (하위 항목이 있어야 해요)"}
+              aria-label="AI 가지 정리"
+              disabled={!hasChildren}
+              onClick={() => onAi("organize")}
+              className={cn(toolBtn, "text-primary")}
+            >
+              <ListTree aria-hidden className="size-[1.125rem]" />
+            </button>
+          </>
+        )}
         {onDelete && !isRoot && (
           <>
             <span aria-hidden className="mx-0.5 h-6 w-px shrink-0 bg-border" />

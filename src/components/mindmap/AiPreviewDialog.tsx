@@ -1,0 +1,264 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { Check, Copy, Download, LoaderCircle, Sparkles, X } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { parseOutline } from "@/lib/mindmap/outline";
+
+export type AiKind = "expand" | "organize" | "summarize" | "document";
+
+export type AiApply = { kind: "expand"; ideas: string[] } | { kind: "organize"; outline: string };
+
+const TITLES: Record<AiKind, string> = {
+  expand: "AI 가지 확장",
+  organize: "AI 가지 정리",
+  summarize: "AI 맵 요약",
+  document: "AI 문서화",
+};
+
+type Result =
+  | { feature: "expand"; ideas: string[] }
+  | { feature: "organize"; outline: string }
+  | { feature: "summarize"; summary: string }
+  | { feature: "document"; markdown: string };
+
+const btn =
+  "inline-flex h-11 cursor-pointer items-center justify-center gap-2 rounded-control px-4 text-[0.9375rem] font-semibold transition-colors disabled:cursor-default disabled:opacity-50";
+
+/**
+ * Asks the server for an AI result and previews it. Nothing changes in the map until
+ * 「적용」 (expand/organize); summaries and documents are only shown, copied or saved.
+ * Keys typed inside never reach the editor's shortcuts.
+ */
+export function AiPreviewDialog({
+  kind,
+  mapId,
+  nodeId,
+  nodeLabel,
+  mapTitle,
+  onApply,
+  onClose,
+}: {
+  kind: AiKind;
+  mapId: string;
+  nodeId?: string;
+  nodeLabel?: string;
+  mapTitle: string;
+  onApply: (a: AiApply) => void;
+  onClose: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [state, setState] = useState<{ status: "loading" } | { status: "error"; message: string } | { status: "done"; result: Result }>({
+    status: "loading",
+  });
+  const [attempt, setAttempt] = useState(0);
+  const [picked, setPicked] = useState<boolean[]>([]);
+  const [copied, setCopied] = useState(false);
+  const title = TITLES[kind];
+
+  useEffect(() => {
+    ref.current?.focus({ preventScroll: true });
+  }, []);
+
+  // Each request costs money and quota: exactly one per attempt, even when React re-runs
+  // effects (StrictMode), and a late answer after closing is simply dropped.
+  const mounted = useRef(false);
+  const started = useRef(-1);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (started.current === attempt) return;
+    started.current = attempt;
+    fetch(`/api/ai/${kind}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ mapId, nodeId }),
+    })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as Result & { message?: string };
+        if (!mounted.current) return;
+        if (!res.ok) return setState({ status: "error", message: body.message ?? "AI 요청을 처리하지 못했어요" });
+        if (body.feature === "expand") setPicked(body.ideas.map(() => true));
+        setState({ status: "done", result: body });
+      })
+      .catch(() => {
+        if (mounted.current) setState({ status: "error", message: "네트워크 오류로 AI를 부르지 못했어요" });
+      });
+  }, [kind, mapId, nodeId, attempt]);
+
+  const result = state.status === "done" ? state.result : null;
+  const text = result?.feature === "summarize" ? result.summary : result?.feature === "document" ? result.markdown : "";
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {}
+  }
+
+  function saveMarkdown() {
+    const blob = new Blob([text.endsWith("\n") ? text : `${text}\n`], { type: "text/markdown;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${(mapTitle || "마인드맵").replace(/[\\/:*?"<>|]+/g, "_")}${kind === "summarize" ? " 요약" : ""}.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function apply() {
+    if (result?.feature === "expand") {
+      const ideas = result.ideas.filter((_, i) => picked[i]);
+      if (ideas.length) onApply({ kind: "expand", ideas });
+    } else if (result?.feature === "organize") {
+      onApply({ kind: "organize", outline: result.outline });
+    }
+  }
+
+  const canApply = result?.feature === "organize" || (result?.feature === "expand" && picked.some(Boolean));
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-end bg-foreground/25 p-0 sm:place-items-center sm:p-4" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div
+        ref={ref}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="ai-dialog-title"
+        tabIndex={-1}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        className="flex max-h-[85dvh] w-full flex-col rounded-t-2xl border border-border bg-popover text-popover-foreground shadow-raised outline-none animate-in duration-200 slide-in-from-bottom sm:max-w-lg sm:rounded-2xl sm:zoom-in-95"
+      >
+        <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border pr-1.5 pl-4">
+          <Sparkles aria-hidden className="size-5 text-primary" />
+          <h2 id="ai-dialog-title" className="min-w-0 flex-1 truncate text-base">
+            {title}
+          </h2>
+          <button
+            type="button"
+            aria-label={`${title} 닫기`}
+            onClick={onClose}
+            className="grid size-11 cursor-pointer place-items-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <X aria-hidden className="size-5" />
+          </button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+          {nodeLabel !== undefined && (
+            <p className="mb-3 text-sm text-muted-foreground">
+              대상 가지: <span className="font-semibold text-foreground">{nodeLabel || "(빈 노드)"}</span>
+            </p>
+          )}
+          {state.status === "loading" && (
+            <p role="status" className="flex items-center gap-2 py-6 text-muted-foreground">
+              <LoaderCircle aria-hidden className="size-5 animate-spin" />
+              AI가 생각하는 중…
+            </p>
+          )}
+          {state.status === "error" && (
+            <div role="alert" className="rounded-xl bg-destructive-soft p-4 text-[0.9375rem] text-destructive">
+              {state.message}
+            </div>
+          )}
+          {result?.feature === "expand" && (
+            <ul aria-label="제안된 아이디어" className="space-y-1">
+              {result.ideas.map((idea, i) => (
+                <li key={i}>
+                  <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 hover:bg-accent">
+                    <input
+                      type="checkbox"
+                      checked={picked[i] ?? false}
+                      onChange={(e) => setPicked((p) => p.map((v, j) => (j === i ? e.target.checked : v)))}
+                      className="size-5 accent-[var(--primary)]"
+                    />
+                    <span className="text-[0.9375rem]">{idea}</span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+          {result?.feature === "organize" && <OutlinePreview outline={result.outline} />}
+          {(result?.feature === "summarize" || result?.feature === "document") && (
+            <pre className="rounded-xl border border-border bg-card p-3 font-sans text-[0.9375rem] leading-relaxed whitespace-pre-wrap">{text}</pre>
+          )}
+          {result?.feature === "organize" && (
+            <p className="mt-3 text-sm text-muted-foreground">적용하면 이 가지의 하위 항목이 위 구조로 바뀌어요. 원래 항목의 꾸미기와 메모는 그대로 남아요.</p>
+          )}
+        </div>
+
+        <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-border px-4 py-3">
+          {state.status === "error" && (
+            <button
+              type="button"
+              onClick={() => {
+                setState({ status: "loading" });
+                setAttempt((a) => a + 1);
+              }}
+              className={cn(btn, "text-foreground hover:bg-accent")}
+            >
+              다시 시도
+            </button>
+          )}
+          {(kind === "summarize" || kind === "document") && result ? (
+            <>
+              <button type="button" onClick={copy} className={cn(btn, "text-foreground hover:bg-accent")}>
+                {copied ? <Check aria-hidden className="size-4" /> : <Copy aria-hidden className="size-4" />}
+                {copied ? "복사됨" : "복사"}
+              </button>
+              <button type="button" onClick={saveMarkdown} className={cn(btn, "bg-primary-soft text-primary-soft-foreground")}>
+                <Download aria-hidden className="size-4" />
+                Markdown 저장
+              </button>
+              <button type="button" onClick={onClose} className={cn(btn, "bg-primary text-primary-foreground")}>
+                닫기
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" onClick={onClose} className={cn(btn, "text-foreground hover:bg-accent")}>
+                취소
+              </button>
+              {(kind === "expand" || kind === "organize") && (
+                <button type="button" disabled={!canApply} onClick={apply} className={cn(btn, "bg-primary text-primary-foreground")}>
+                  적용
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function OutlinePreview({ outline }: { outline: string }) {
+  const items = parseOutline(outline);
+  return (
+    <ul aria-label="정리된 구조" className="space-y-0.5 rounded-xl border border-border bg-card p-3">
+      {items.map((it, i) => (
+        <li
+          key={i}
+          style={{ paddingLeft: `${it.depth * 1.25}rem` }}
+          className={cn("text-[0.9375rem] leading-relaxed", it.depth === 0 && "font-semibold")}
+        >
+          <span aria-hidden className="mr-1.5 text-muted-foreground">
+            {it.depth === 0 ? "" : "•"}
+          </span>
+          {it.text}
+        </li>
+      ))}
+    </ul>
+  );
+}

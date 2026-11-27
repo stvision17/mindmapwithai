@@ -30,7 +30,7 @@ function validLabel(label: unknown): string | null {
 }
 
 /** Current map content: the live in-memory document when open, else the stored state. */
-async function currentState(db: DB, collab: CollabHandle | null, mapId: string): Promise<Uint8Array | null> {
+export async function currentState(db: DB, collab: CollabHandle | null, mapId: string): Promise<Uint8Array | null> {
   const live = collab?.getLiveState(mapId);
   if (live) return live;
   const [m] = await db.select({ ydoc: map.ydoc }).from(map).where(eq(map.id, mapId)).limit(1);

@@ -1,5 +1,5 @@
 import {
-  pgTable, text, timestamp, boolean, integer, date, jsonb, customType,
+  pgTable, text, timestamp, boolean, integer, date, jsonb, customType, doublePrecision,
   primaryKey, unique, index,
 } from "drizzle-orm/pg-core";
 
@@ -177,3 +177,19 @@ export const appSetting = pgTable("app_setting", {
   key: text("key").primaryKey(),
   value: jsonb("value").notNull(),
 });
+
+/** One row per AI model call (API or the master-only CLI fallback), for cost tracking. */
+export const aiCallLog = pgTable("ai_call_log", {
+  id: id(),
+  /** Null for system calls (the hourly credit recheck). */
+  userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+  feature: text("feature").notNull(),
+  model: text("model").notNull(),
+  inputTokens: integer("input_tokens").default(0).notNull(),
+  outputTokens: integer("output_tokens").default(0).notNull(),
+  cacheReadTokens: integer("cache_read_tokens").default(0).notNull(),
+  cacheWriteTokens: integer("cache_write_tokens").default(0).notNull(),
+  via: text("via", { enum: ["api", "cli"] }).notNull(),
+  costUsdEstimate: doublePrecision("cost_usd_estimate").default(0).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [index("ai_call_log_created_idx").on(t.createdAt)]);

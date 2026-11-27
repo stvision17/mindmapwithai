@@ -10,6 +10,10 @@ const STATUS: Partial<Record<AppErrorCode, number>> = {
   USERNAME_TAKEN: 409,
   INVITE_INVALID: 400,
   VALIDATION: 400,
+  AI_LIMIT: 429,
+  AI_EXHAUSTED: 503,
+  AI_UNAVAILABLE: 503,
+  AI_FAILED: 502,
 };
 
 /** Maps thrown errors to a JSON response `{ code, message }`. */

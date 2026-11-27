@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { Hocuspocus } from "@hocuspocus/server";
 import { createDb, type DB } from "@/server/db/client";
+import type { AiRuntime } from "@/server/ai/runtime";
 
 /** The running realtime server (src/server/collab/server.ts), set by server.ts. */
 export interface CollabHandle {
@@ -23,6 +24,8 @@ export interface Runtime {
   collab: CollabHandle | null;
   /** Lazily created from DATABASE_URL on first access, then cached. */
   readonly db: DB;
+  /** AI clients and the credit-recheck timer, created on first use (src/server/ai/runtime.ts). */
+  ai?: AiRuntime;
 }
 
 declare global {

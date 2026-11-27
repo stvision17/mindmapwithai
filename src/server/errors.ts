@@ -12,6 +12,9 @@ export type AppErrorCode =
   | "ROOT_NODE"
   | "CYCLE"
   | "AI_LIMIT"
+  | "AI_EXHAUSTED"
+  | "AI_UNAVAILABLE"
+  | "AI_FAILED"
   | "VALIDATION";
 
 export class AppError extends Error {

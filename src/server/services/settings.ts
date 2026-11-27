@@ -10,7 +10,12 @@ export async function getSetting<T>(db: DB, key: string, fallback: T): Promise<T
   return row ? (row.value as T) : fallback;
 }
 
+/** Stores a setting; `null`/`undefined` removes it so reads fall back to the default. */
 export async function setSetting(db: DB, key: string, value: unknown): Promise<void> {
+  if (value === null || value === undefined) {
+    await db.delete(appSetting).where(eq(appSetting.key, key));
+    return;
+  }
   await db.insert(appSetting).values({ key, value }).onConflictDoUpdate({ target: appSetting.key, set: { value } });
 }
 

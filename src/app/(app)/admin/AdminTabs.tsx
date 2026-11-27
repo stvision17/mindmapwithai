@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 const TABS = [
   { href: "/admin/users", label: "사용자" },
   { href: "/admin/projects", label: "전체 프로젝트" },
+  { href: "/admin/ai", label: "AI" },
   { href: "/admin/settings", label: "설정" },
 ];
 

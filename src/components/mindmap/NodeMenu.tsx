@@ -1,16 +1,18 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CornerDownRight, ListPlus, MessageCircle, Palette, Trash2, type LucideIcon } from "lucide-react";
+import { CornerDownRight, ListPlus, ListTree, MessageCircle, Palette, Sparkles, Trash2, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type NodeMenuAction = "addChild" | "addSibling" | "decorate" | "comment" | "delete";
+export type NodeMenuAction = "addChild" | "addSibling" | "decorate" | "comment" | "aiExpand" | "aiOrganize" | "delete";
 
 const ITEMS: { key: NodeMenuAction; label: string; Icon: LucideIcon; hint?: string }[] = [
   { key: "addChild", label: "자식 추가", Icon: CornerDownRight },
   { key: "addSibling", label: "형제 추가", Icon: ListPlus },
   { key: "decorate", label: "꾸미기", Icon: Palette },
   { key: "comment", label: "댓글", Icon: MessageCircle },
+  { key: "aiExpand", label: "AI 가지 확장", Icon: Sparkles },
+  { key: "aiOrganize", label: "AI 가지 정리", Icon: ListTree },
   { key: "delete", label: "삭제", Icon: Trash2 },
 ];
 
@@ -19,6 +21,7 @@ export function NodeMenu({
   x,
   y,
   isRoot,
+  hasChildren = false,
   editable = true,
   onAction,
   onClose,
@@ -26,7 +29,8 @@ export function NodeMenu({
   x: number;
   y: number;
   isRoot: boolean;
-  /** Viewers only get 댓글. */
+  hasChildren?: boolean;
+  /** Viewers only get 댓글 (AI items are hidden for them). */
   editable?: boolean;
   onAction: (a: NodeMenuAction) => void;
   onClose: () => void;
@@ -66,7 +70,9 @@ export function NodeMenu({
     };
   }, [onClose]);
 
-  const disabled = (k: NodeMenuAction) => k !== "comment" && (!editable || (isRoot && (k === "addSibling" || k === "delete")));
+  const disabled = (k: NodeMenuAction) =>
+    k !== "comment" && (!editable || (isRoot && (k === "addSibling" || k === "delete")) || (k === "aiOrganize" && !hasChildren));
+  const items = editable ? ITEMS : ITEMS.filter((i) => i.key !== "aiExpand" && i.key !== "aiOrganize");
 
   return (
     <div
@@ -85,11 +91,11 @@ export function NodeMenu({
       }}
       className="fixed z-50 w-56 origin-top-left animate-in rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-raised duration-150 fade-in zoom-in-95"
     >
-      {ITEMS.map(({ key, label, Icon, hint }, i) => {
+      {items.map(({ key, label, Icon, hint }, i) => {
         const off = disabled(key);
         return (
           <div key={key}>
-            {i === ITEMS.length - 1 && <div role="separator" className="mx-2 my-1 h-px bg-border" />}
+            {i === items.length - 1 && <div role="separator" className="mx-2 my-1 h-px bg-border" />}
             <button
               type="button"
               role="menuitem"
