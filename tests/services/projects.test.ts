@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/testDb";
 import type { DB } from "@/server/db/client";
-import { project, projectMember } from "@/server/db/schema";
+import { map, mapMember, project, projectMember } from "@/server/db/schema";
 import { approveUser } from "@/server/services/accounts";
 import {
   createProject,
@@ -123,6 +123,22 @@ describe("projects", () => {
     await softDeleteProject(db, a.id, p.id);
     off();
     expect(fn).toHaveBeenCalledWith({ userId: b.id, projectId: p.id });
+    expect(fn).toHaveBeenCalledWith({ userId: a.id, projectId: p.id });
+  });
+
+  it("soft-delete and restore also notify map-only invitees", async () => {
+    const [a, c] = [await mk("a"), await mk("c")];
+    const p = await createProject(db, a.id, { name: "초대" });
+    const [m] = await db.insert(map).values({ projectId: p.id, createdBy: a.id, title: "m" }).returning();
+    await db.insert(mapMember).values({ mapId: m.id, userId: c.id, role: "viewer" });
+    const fn = vi.fn();
+    const off = onAccessChanged(fn);
+    await softDeleteProject(db, a.id, p.id);
+    expect(fn).toHaveBeenCalledWith({ userId: c.id, projectId: p.id });
+    fn.mockClear();
+    await restoreProject(db, a.id, p.id);
+    off();
+    expect(fn).toHaveBeenCalledWith({ userId: c.id, projectId: p.id });
     expect(fn).toHaveBeenCalledWith({ userId: a.id, projectId: p.id });
   });
 });

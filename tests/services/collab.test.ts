@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { mapActivity, mapVersion, projectMember, user } from "@/server/db/schema";
+import { mapActivity, mapMember, mapVersion, projectMember, user } from "@/server/db/schema";
 import { createAuth, type Auth } from "@/server/auth/auth";
 import { authenticateCollab, signCollabToken } from "@/server/collab/auth";
 import { emitUserBanned } from "@/server/events";
 import { createMap } from "@/server/services/maps";
-import { removeMember, setMemberRole } from "@/server/services/projects";
+import { removeMember, setMemberRole, softDeleteProject } from "@/server/services/projects";
 import { addChild } from "@/lib/mindmap/doc";
 import { createTestDb } from "../helpers/testDb";
 import { createProjectFor, createUser } from "../helpers/fixtures";
@@ -164,6 +164,18 @@ describe("collab server", () => {
     await waitFor(() => c.authFailed, 8000, "authenticationFailed");
     expect(c.provider.isSynced).toBe(false);
   }, 20_000);
+
+  it("map-only invitee is disconnected when the project is soft-deleted", async () => {
+    const invitee = await mk("invitee");
+    await db.insert(mapMember).values({ mapId, userId: invitee.id, role: "editor" });
+    const c = env.connect(tokenFor(invitee.id), mapId);
+    await synced(c);
+    expect(c.scope).toBe("read-write");
+    await softDeleteProject(db, owner.id, projectId);
+    await waitFor(() => c.disconnects > 0, 8000, "socket disconnect");
+    const again = env.connect(tokenFor(invitee.id), mapId);
+    await waitFor(() => again.authFailed, 8000, "reconnect rejected");
+  }, 30_000);
 
   it("access change for another project leaves the connection alone", async () => {
     const c = env.connect(tokenFor(editor.id), mapId);

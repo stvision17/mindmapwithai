@@ -1,6 +1,6 @@
 import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { project, projectMember, user } from "@/server/db/schema";
+import { map, mapMember, project, projectMember, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitAccessChanged } from "@/server/events";
 
@@ -76,12 +76,18 @@ async function lockProject(db: DB, projectId: string): Promise<void> {
 
 const personalError = () => new AppError("PERSONAL_PROJECT", "개인 프로젝트는 멤버를 둘 수 없습니다");
 
-async function memberIds(db: DB, projectId: string): Promise<string[]> {
-  const rows = await db
+/** Everyone with access through the project: members plus map-only invitees of its maps. */
+async function accessUserIds(db: DB, projectId: string): Promise<string[]> {
+  const members = await db
     .select({ userId: projectMember.userId })
     .from(projectMember)
     .where(eq(projectMember.projectId, projectId));
-  return rows.map((r) => r.userId);
+  const invitees = await db
+    .select({ userId: mapMember.userId })
+    .from(mapMember)
+    .innerJoin(map, eq(map.id, mapMember.mapId))
+    .where(eq(map.projectId, projectId));
+  return [...new Set([...members, ...invitees].map((r) => r.userId))];
 }
 
 export async function ensurePersonalProject(db: DB, userId: string): Promise<Project> {
@@ -242,7 +248,7 @@ export async function softDeleteProject(db: DB, actorId: string, projectId: stri
   const p = await requireOwner(db, actorId, projectId);
   if (p.isPersonal) throw new AppError("PERSONAL_PROJECT", "개인 프로젝트는 삭제할 수 없습니다");
   await db.update(project).set({ deletedAt: new Date() }).where(eq(project.id, projectId));
-  for (const userId of await memberIds(db, projectId)) emitAccessChanged({ userId, projectId });
+  for (const userId of await accessUserIds(db, projectId)) emitAccessChanged({ userId, projectId });
 }
 
 export async function restoreProject(db: DB, actorId: string, projectId: string): Promise<void> {
@@ -251,7 +257,7 @@ export async function restoreProject(db: DB, actorId: string, projectId: string)
   if (!role || !p.deletedAt) throw new AppError("NOT_FOUND", "삭제된 프로젝트를 찾을 수 없습니다");
   if (role !== "owner") throw new AppError("FORBIDDEN", "소유자만 복원할 수 있습니다");
   await db.update(project).set({ deletedAt: null }).where(eq(project.id, projectId));
-  for (const userId of await memberIds(db, projectId)) emitAccessChanged({ userId, projectId });
+  for (const userId of await accessUserIds(db, projectId)) emitAccessChanged({ userId, projectId });
 }
 
 /** Deleted projects the user owns (trash). */
