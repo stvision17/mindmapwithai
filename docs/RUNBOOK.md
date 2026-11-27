@@ -169,7 +169,7 @@ DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가
    cd ~/mindmap-db
    docker compose exec -T db pg_restore -U mindmap -d mindmap --clean --if-exists < backups/mindmap-YYYYMMDD.dump
    ```
-   (전체를 새로 만들 때는 `docker compose down` → 볼륨 삭제는 하지 말고, 먼저 덤프 파일이 정상인지 `pg_restore -l`로 확인.)
+   (컨테이너 안 로컬 소켓은 pg_hba에서 `trust`라 비밀번호 없이 된다. 전체를 새로 만들 때는 `docker compose down` → 볼륨 삭제는 하지 말고, 먼저 덤프 파일이 정상인지 `pg_restore -l`로 확인.)
 3. 업로드 이미지: 백업 위치에서 `runtime\uploads\`로 복사(`robocopy <백업> E:\webServer\StvisionMindmap\runtime\uploads /E`).
 4. 앱 PC에서 `$env:ENV_FILE='.env.prod'; npm.cmd run db:migrate` (덤프가 예전 스키마면 최신으로 올림) → `npm.cmd run start:prod`.
 5. 확인: 로그인, 맵 열기, 이미지 표시, 버전 기록.
@@ -177,16 +177,16 @@ DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가
 ## 8. 업데이트
 
 ```powershell
+# 1) 실행 중인 서버를 먼저 Ctrl+C로 끈다 (미저장 편집 저장 후 종료)
 cd E:\webServer\StvisionMindmap
 git pull
 npm.cmd ci
 $env:ENV_FILE='.env.prod'; npm.cmd run db:migrate; Remove-Item Env:ENV_FILE
 npm.cmd run build
-# 실행 중인 서버를 Ctrl+C로 끈 뒤
 npm.cmd run start:prod
 ```
 
-- 빌드는 서버가 켜진 채로 해도 되지만, 재시작 전까지는 예전 화면이 나간다.
+- **반드시 서버를 끈 뒤에** 업데이트한다. Windows에서는 실행 중인 프로세스가 `node_modules` 파일을 잠가 `npm ci`가 실패할 수 있고, `npm run build`는 실행 중인 서버가 쓰는 `.next`를 덮어쓴다.
 - 마이그레이션은 되돌리기 어렵다. 큰 변경 전에는 그날 DB 덤프가 있는지 확인한다.
 
 ## 9. 문제 해결

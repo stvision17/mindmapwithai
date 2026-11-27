@@ -63,6 +63,35 @@ describe("graceful shutdown", () => {
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
+  it("does not wait for upgraded sockets the realtime server does not own", async () => {
+    const held: import("node:stream").Duplex[] = [];
+    httpServer.on("upgrade", (_req, socket) => {
+      held.push(socket);
+      socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+    });
+    const { connect } = await import("node:net");
+    const port = (httpServer.address() as import("node:net").AddressInfo).port;
+    const client = connect(port, "127.0.0.1");
+    client.on("error", () => {});
+    client.write(`GET /_next/webpack-hmr HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`);
+    await waitFor(() => held.length > 0, 4000, "upgrade held");
+
+    const exit = vi.fn();
+    const shutdown = createGracefulShutdown({
+      server: httpServer,
+      getCollab: () => null,
+      closeDb: async () => {},
+      exit,
+      timeoutMs: 5000,
+      log: () => {},
+    });
+    const t0 = Date.now();
+    await shutdown("SIGINT");
+    expect(exit).toHaveBeenCalledWith(0);
+    expect(Date.now() - t0).toBeLessThan(3000);
+    client.destroy();
+  });
+
   it("exits 1 after the hard timeout when flushing hangs", async () => {
     const exit = vi.fn();
     const shutdown = createGracefulShutdown({

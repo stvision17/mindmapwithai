@@ -1,5 +1,8 @@
 import type { Server } from "node:http";
 
+/** How long to wait for the HTTP server to report closed after connections were cut. */
+const CLOSE_GRACE_MS = 1_000;
+
 export interface ShutdownDeps {
   server: Server;
   /** The realtime server, if started; `destroy` closes sockets and stores pending Yjs edits. */
@@ -47,7 +50,9 @@ export function createGracefulShutdown(deps: ShutdownDeps): (signal: string) => 
           console.error("[shutdown] realtime flush failed", e);
         }
         deps.server.closeAllConnections?.();
-        await closed;
+        // Upgraded sockets the realtime server does not own (e.g. dev HMR, a stray upgrade)
+        // keep `close` pending; exiting destroys them, so wait only briefly.
+        await Promise.race([closed, new Promise<void>((r) => setTimeout(r, CLOSE_GRACE_MS))]);
         await deps.closeDb();
       } catch (e) {
         code = 1;
