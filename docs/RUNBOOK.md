@@ -19,7 +19,7 @@
       │ HTTP
       ▼
 앱 PC 192.168.0.51:9094  (이 PC, Windows)
-  npm run start:prod  →  node --import tsx server.ts (Next 16 + 실시간 편집 /collab)
+  start-prod.cmd  →  node --import tsx server.ts (Next 16 + 실시간 편집 /collab)
   Windows 방화벽: 9094는 192.168.0.10(NAS)에서 오는 접속만 허용
   업로드 이미지: E:\webServer\StvisionMindmap\runtime\uploads\
       │ PostgreSQL (사내망)
@@ -37,7 +37,7 @@
 
 | 파일 | 용도 | Git |
 |---|---|---|
-| `.env.prod` | **운영** 비밀값. `npm run start:prod`·`db:migrate:prod`·`create-admin:prod`가 `ENV_FILE=.env.prod`로 읽는다 (스크립트가 직접 지정하므로 셸에 `ENV_FILE`을 남기지 않는다) | 제외 |
+| `.env.prod` | **운영** 비밀값. `start-prod.cmd`·`db:migrate:prod`·`create-admin:prod`가 `ENV_FILE=.env.prod`로 읽는다 (스크립트가 직접 지정하므로 셸에 `ENV_FILE`을 남기지 않는다) | 제외 |
 | `.env` | 개발용(있다면). 운영 값을 두지 않는다 — 개발·테스트가 운영 DB에 닿지 않게 | 제외 |
 | `.env.e2e` | e2e 테스트 전용(임시 DB, 가짜 AI) | 포함 |
 
@@ -90,13 +90,15 @@ npm.cmd run create-admin:prod -- hoons hoons
 
 ```powershell
 cd E:\webServer\StvisionMindmap
-npm.cmd run start:prod
+.\start-prod.cmd
 ```
 
+(탐색기에서 `start-prod.cmd`를 더블클릭해도 된다. `npm run start:prod`도 같은 파일을 부르지만 npm이 중간에 끼므로 권장하지 않는다.)
+
 - 확인: 이 PC에서 `http://localhost:9094/api/health` → `{"ok":true}`, 외부(LTE)에서 `https://stvision.synology.me:9094` 로그인·실시간 편집.
-- `start:prod`는 `node --import tsx server.ts`를 **직접** 실행한다(`tsx` CLI가 자식 node를 띄우는 중간 단계 없음) — Ctrl+C·창 닫기 신호가 서버 프로세스에 바로 간다.
+- `start-prod.cmd`는 `NODE_ENV=production`, `ENV_FILE=.env.prod`를 설정하고 `node --import tsx server.ts`를 npm·cross-env 없이 직접 실행한다. cross-env는 Ctrl+C 때 자식 서버를 강제 종료(TerminateProcess)해 저장 절차가 실행되지 않으므로 운영 시작 경로에서 뺐다. 이 창의 Ctrl+C·Ctrl+Break·창 닫기가 서버 프로세스에 직접 전달된다.
 - 시작 로그에 `> trusted proxies (...): 192.168.0.10`이 찍힌다. `WARNING: ignored invalid TRUSTED_PROXY_IPS entries`가 보이면 `.env.prod`의 값을 IP 주소만으로 고친다(호스트 이름·CIDR 불가).
-- **종료는 Ctrl+C (또는 Ctrl+Break)**. 서버는 새 접속을 받지 않고, 실시간 편집 중 아직 저장되지 않은 내용(최대 약 2~10초분)을 DB에 저장한 뒤 DB 연결을 닫고 `> shutdown complete`를 출력하고 끝난다. 8초 안에 끝나지 않으면 강제 종료한다(종료 코드 1, 로그에 `forcing exit`).
+- **종료는 `start-prod.cmd`를 실행한 그 창에서 Ctrl+C (또는 Ctrl+Break)** — `> shutdown complete`가 보여야 정상이다. 서버는 새 접속을 받지 않고, 실시간 편집 중 아직 저장되지 않은 내용(최대 약 2~10초분)을 DB에 저장한 뒤 DB 연결을 닫고 `> shutdown complete`를 출력하고 끝난다. 8초 안에 끝나지 않으면 강제 종료한다(종료 코드 1, 로그에 `forcing exit`).
 - 콘솔 **창 닫기(X)** 도 같은 저장 절차를 시도한다(SIGHUP). 다만 Windows가 약 10초 뒤 프로세스를 강제로 끝내므로 Ctrl+C가 더 안전하다.
 - 작업 관리자 "작업 끝내기"·`taskkill /F`는 신호 없이 즉시 죽이므로 저장 대기분을 잃을 수 있다.
 - DB가 잠깐 끊겨도(DB 재시작·네트워크 순단) 서버는 죽지 않는다. 로그에 `[db] idle client error`가 남고 다음 요청부터 다시 연결한다.
@@ -177,7 +179,7 @@ DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가
    ```
    (컨테이너 안 로컬 소켓은 pg_hba에서 `trust`라 비밀번호 없이 된다. 전체를 새로 만들 때는 `docker compose down` → 볼륨 삭제는 하지 말고, 먼저 덤프 파일이 정상인지 `pg_restore -l`로 확인.)
 3. 업로드 이미지: 백업 위치에서 `runtime\uploads\`로 복사(`robocopy <백업> E:\webServer\StvisionMindmap\runtime\uploads /E`).
-4. 앱 PC에서 `npm.cmd run db:migrate:prod` (덤프가 예전 스키마면 최신으로 올림) → `npm.cmd run start:prod`.
+4. 앱 PC에서 `npm.cmd run db:migrate:prod` (덤프가 예전 스키마면 최신으로 올림) → `.start-prod.cmd`.
 5. 확인: 로그인, 맵 열기, 이미지 표시, 버전 기록.
 
 ## 8. 업데이트
@@ -189,7 +191,7 @@ git pull
 npm.cmd ci
 npm.cmd run db:migrate:prod
 npm.cmd run build
-npm.cmd run start:prod
+.start-prod.cmd
 ```
 
 - **반드시 서버를 끈 뒤에** 업데이트한다. Windows에서는 실행 중인 프로세스가 `node_modules` 파일을 잠가 `npm ci`가 실패할 수 있고, `npm run build`는 실행 중인 서버가 쓰는 `.next`를 덮어쓴다.
@@ -199,7 +201,7 @@ npm.cmd run start:prod
 
 | 증상 | 확인할 것 |
 |---|---|
-| 외부에서 **502 Bad Gateway** | NAS는 살아 있고 앱이 꺼져 있다. 앱 PC에서 `http://localhost:9094/api/health` 확인 → 안 되면 `npm.cmd run start:prod` 후 출력 확인 |
+| 외부에서 **502 Bad Gateway** | NAS는 살아 있고 앱이 꺼져 있다. 앱 PC에서 `http://localhost:9094/api/health` 확인 → 안 되면 `.start-prod.cmd` 후 출력 확인 |
 | 서버가 바로 꺼지며 `missing required settings` | `.env.prod`에 해당 키가 없다(2장) |
 | 502인데 앱 PC에서는 health 정상 | Windows 방화벽 인바운드 9094가 192.168.0.10만 허용인지, 앱 PC IP가 192.168.0.51 그대로인지, NAS 역방향 프록시 대상이 `http://192.168.0.51:9094`인지 |
 | 화면은 뜨는데 실시간 편집이 "연결 중"에서 멈춤 | NAS 역방향 프록시 → 해당 규칙 → 사용자 지정 헤더에 **WebSocket** 헤더(`Upgrade`, `Connection`)가 있는지. 없으면 `/collab` 연결이 실패한다 |
@@ -228,9 +230,10 @@ npm.cmd run start:prod
 
 - [ ] 전체 브랜치(`phase1-mvp`) 검토 완료, 인터넷 노출 관련 보류 항목(가입 경쟁 조건, 마지막 관리자 보호 등) 정리
 - [ ] `.env.prod` 키 확인(2장), `AUTH_RATE_LIMIT`·`AI_FAKE` 없음
-- [ ] **`npm.cmd run db:migrate:prod`** (첫 시작 전 반드시), `npm.cmd run build` 성공, `npm.cmd run start:prod`로 시작해 health 정상, 시작 로그의 `trusted proxies`가 NAS IP이고 경고 없음
-- [ ] 수동 종료 확인: 서버 창에서 Ctrl+C → `> shutdown complete` 출력 후 종료되는지(`forcing exit`가 아니어야 함). 다시 `start:prod`
+- [ ] **`npm.cmd run db:migrate:prod`** (첫 시작 전 반드시), `npm.cmd run build` 성공, `.\start-prod.cmd`로 시작해 health 정상, 시작 로그의 `trusted proxies`가 NAS IP이고 경고 없음
+- [ ] 수동 종료 확인: 서버 창에서 Ctrl+C → `> shutdown complete` 출력 후 종료되는지(`forcing exit`가 아니어야 함). 다시 `.\start-prod.cmd`
 - [ ] 공개 후 실제 클라이언트 IP 확인: 외부(LTE)에서 로그인한 뒤 DB에서 `select ip_address, created_at from session order by created_at desc limit 5;` → NAS 주소(192.168.0.10)가 아니라 실제 공인 IP여야 한다. NAS 주소만 보이면 `TRUSTED_PROXY_IPS`/NAS X-Forwarded-For 설정 확인
+- [ ] 사내 IP 확인: 사무실 PC에서 로그인한 뒤 `select ip_address, created_at from session order by created_at desc limit 5;` (또는 서버 로그) → 사무실 사용자들이 모두 같은 IP로 보이지 않는지 확인. 모두 한 IP(예: NAS 헤어핀 NAT)면 로그인·가입 제한에 같이 걸리므로 `.env.prod`의 `AUTH_SIGNIN_MAX`·`SIGNUP_RATE_LIMIT_MAX`를 올린다
 - [ ] 큰 업로드 확인: 외부에서 약 9MB 이미지를 NAS를 거쳐 업로드 → 성공해야 한다(실패하면 DSM 역방향 프록시의 본문 크기 제한 확인)
 - [ ] 교차 출처 요청 거부 확인: 외부에서 `curl.exe -s -o NUL -w "%{http_code}" -X POST -H "Origin: https://evil.example" https://stvision.synology.me:9094/api/account/logout` → `403`. 앱 화면에서 로그아웃·저장은 정상
 - [ ] 첫 관리자 생성, 외부(LTE)에서 로그인·실시간 편집·이미지 업로드 확인, 사내에서도 같은 주소로 확인

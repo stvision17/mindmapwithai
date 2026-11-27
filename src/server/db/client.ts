@@ -14,6 +14,9 @@ export type DB = PgDatabase<PgQueryResultHKT, typeof schema>;
 export function createPool(url: string): Pool {
   const pool = new Pool({ connectionString: url });
   pool.on("error", (e) => console.error("[db] idle client error:", e instanceof Error ? e.message : e)); // message only: pg attaches the whole client
+  // pg-pool removes its idle listener while a client is checked out (e.g. inside db.transaction);
+  // a connection drop then emits 'error' on the client itself, which would be unhandled.
+  pool.on("connect", (c) => c.on("error", (e) => console.error("[db] client error", e.message)));
   return pool;
 }
 

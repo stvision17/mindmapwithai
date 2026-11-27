@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import { createDb, createPool } from "@/server/db/client";
 
@@ -17,6 +18,18 @@ describe("db pool", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     const pool = createPool("postgres://u:p@127.0.0.1:1/none");
     expect(() => pool.emit("error", new Error("x"))).not.toThrow();
+    await pool.end();
+    spy.mockRestore();
+  });
+
+  it("attaches an error handler to every connected client (checked-out clients, e.g. transactions)", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const pool = createPool("postgres://u:p@127.0.0.1:1/none");
+    const client = new EventEmitter();
+    pool.emit("connect", client as never);
+    expect(client.listenerCount("error")).toBe(1);
+    expect(() => client.emit("error", new Error("Connection terminated unexpectedly"))).not.toThrow();
+    expect(spy).toHaveBeenCalledWith("[db] client error", "Connection terminated unexpectedly");
     await pool.end();
     spy.mockRestore();
   });
