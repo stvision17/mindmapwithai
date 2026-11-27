@@ -23,20 +23,25 @@ export interface RemotePeer {
   cursor: { x: number; y: number } | null;
 }
 
-export const peerColor = (seed: string) => `var(--branch-${branchFor(seed)})`;
+/** Presence colours are theme token keys (`branch-1`…`branch-6`), never raw CSS from a peer. */
+export const peerColorKey = (seed: string) => `branch-${branchFor(seed)}`;
+const COLOR_KEY = /^branch-[1-6]$/;
 
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
-/** Reads other people's awareness states defensively (they are peer-controlled). */
+/**
+ * Reads other people's awareness states defensively (they are peer-controlled).
+ * Published shape: `{ name, color, seed, selectedNodeId, cursor }`.
+ */
 function readPeers(awareness: Awareness): RemotePeer[] {
   const out: RemotePeer[] = [];
   awareness.getStates().forEach((s, clientId) => {
     if (clientId === awareness.clientID || !s) return;
-    const u = (s.user ?? {}) as Record<string, unknown>;
-    const name = str(u.name, 40);
+    const name = str(s.name, 40);
     if (!name) return;
-    const seed = str(u.seed, 64) || name;
+    const seed = str(s.seed, 64) || name;
+    const key = str(s.color, 16);
     const c = (s.cursor ?? null) as Record<string, unknown> | null;
     const x = num(c?.x);
     const y = num(c?.y);
@@ -44,7 +49,7 @@ function readPeers(awareness: Awareness): RemotePeer[] {
       clientId,
       name,
       seed,
-      color: peerColor(seed),
+      color: `var(--${COLOR_KEY.test(key) ? key : peerColorKey(seed)})`,
       selectedNodeId: str(s.selectedNodeId, 64) || null,
       cursor: x !== null && y !== null ? { x, y } : null,
     });
@@ -57,7 +62,9 @@ export function usePresence(awareness: Awareness | null, me: PresenceUser): Remo
   const [peers, setPeers] = useState<RemotePeer[]>([]);
   useEffect(() => {
     if (!awareness) return;
-    awareness.setLocalStateField("user", { name: me.name, seed: me.seed });
+    awareness.setLocalStateField("name", me.name);
+    awareness.setLocalStateField("color", peerColorKey(me.seed));
+    awareness.setLocalStateField("seed", me.seed);
     const update = () => setPeers(readPeers(awareness));
     awareness.on("change", update);
     update();

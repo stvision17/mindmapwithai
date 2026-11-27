@@ -155,6 +155,6 @@ test("capture editor screenshots", async ({ browser }, info) => {
   await shot(tab, "tablet-longpress-menu");
   await tab.getByRole("menuitem", { name: "꾸미기" }).tap();
   await tab.waitForTimeout(400);
-  await shot(tab, "tablet-decorate-sheet");
+  await shot(tab, "tablet-decorate");
   await tabCtx.close();
 });

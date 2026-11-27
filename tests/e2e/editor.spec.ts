@@ -343,3 +343,109 @@ test("uploads: images only, editors upload, viewers can see, others cannot", asy
     await bobCtx.close();
   }
 });
+
+async function viewportTranslate(page: Page): Promise<{ x: number; y: number }> {
+  return page.locator(".react-flow__viewport").evaluate((el) => {
+    const m = new DOMMatrix(getComputedStyle(el).transform);
+    return { x: m.e, y: m.f };
+  });
+}
+
+/** Map with root → A, B (A on the right, B on the left). */
+async function mapWithTwoChildren(page: Page) {
+  const mapId = await createMap(page);
+  await openMap(page, mapId);
+  await rootNode(page).click();
+  await addChildByKeyboard(page, "가지 A");
+  await rootNode(page).click();
+  await addChildByKeyboard(page, "가지 B");
+  await expect(nodes(page)).toHaveCount(3);
+  return { a: nodes(page).filter({ hasText: "가지 A" }), b: nodes(page).filter({ hasText: "가지 B" }) };
+}
+
+/** A now hangs under B: the branch line runs B → A, and deleting B takes A with it. */
+async function expectAUnderB(page: Page, a: ReturnType<Page["locator"]>, b: ReturnType<Page["locator"]>) {
+  const [aId, bId] = [await a.getAttribute("data-node-id"), await b.getAttribute("data-node-id")];
+  await expect(page.getByRole("img", { name: `Edge from ${bId} to ${aId}` })).toHaveCount(1);
+  await page.waitForTimeout(400); // the click right after a drop is swallowed on purpose
+  await b.click();
+  await page.keyboard.press("Delete");
+  await expect(nodes(page)).toHaveCount(1);
+}
+
+test("desktop: drag a node onto another reparents it; dropping on empty canvas snaps back", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  const { a, b } = await mapWithTwoChildren(page);
+  const before = await viewportTranslate(page);
+
+  // To empty canvas: the node comes back to its place.
+  const a0 = (await a.boundingBox())!;
+  await page.mouse.move(a0.x + a0.width / 2, a0.y + a0.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(a0.x + a0.width / 2 + 40, a0.y + 260, { steps: 8 });
+  expect(await viewportTranslate(page)).toEqual(before); // the canvas did not pan with the node
+  await page.mouse.up();
+  await expect.poll(async () => (await a.boundingBox())!.y).toBeCloseTo(a0.y, 0);
+  await expect(nodes(page)).toHaveCount(3);
+
+  // Onto B: A becomes B's child.
+  const bb = (await b.boundingBox())!;
+  await page.mouse.move(a0.x + a0.width / 2, a0.y + a0.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2, { steps: 12 });
+  await expect(b).toHaveAttribute("data-drop-target", "true");
+  expect(await viewportTranslate(page)).toEqual(before);
+  await page.mouse.up();
+  await expectAUnderB(page, a, b);
+});
+
+test("tablet-landscape: long-press then drag moves a node; one-finger drag on canvas pans", async ({ page }, info) => {
+  test.skip(info.project.name !== "tablet-landscape", "tablet-landscape only");
+  await login(page, E2E_USERS.alice);
+  const { a, b } = await mapWithTwoChildren(page);
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", x?: number, y?: number) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y: y!, id: 1 }] });
+
+  // One finger on empty canvas pans.
+  const pane = (await page.locator(".react-flow__pane").boundingBox())!;
+  const t0 = await viewportTranslate(page);
+  const px = pane.x + pane.width / 2;
+  const py = pane.y + pane.height - 120;
+  await touch("touchStart", px, py);
+  for (let i = 1; i <= 8; i++) await touch("touchMove", px + i * 10, py - i * 6);
+  await touch("touchEnd");
+  await expect.poll(async () => (await viewportTranslate(page)).x).toBeGreaterThan(t0.x + 40);
+
+  // Long-press A, then drag it onto B without lifting the finger.
+  const before = await viewportTranslate(page);
+  const ac = await centerOf(page, a);
+  const bc = await centerOf(page, b);
+  await touch("touchStart", ac.x, ac.y);
+  await page.waitForTimeout(650);
+  for (let i = 1; i <= 12; i++) {
+    await touch("touchMove", ac.x + ((bc.x - ac.x) * i) / 12, ac.y + ((bc.y - ac.y) * i) / 12);
+    await page.waitForTimeout(16);
+  }
+  await expect(b).toHaveAttribute("data-drop-target", "true");
+  expect(await viewportTranslate(page)).toEqual(before); // the finger moved the node, not the canvas
+  await touch("touchEnd");
+  await expect(page.getByRole("menu", { name: "노드 메뉴" })).toHaveCount(0);
+  await expectAUnderB(page, a, b);
+});
+
+test("token endpoint hiccup is retried, not treated as lost access", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  const mapId = await createMap(page);
+  let calls = 0;
+  await page.route("**/api/collab-token", async (route) => {
+    calls++;
+    if (calls === 1) await route.fulfill({ status: 503, body: "unavailable" });
+    else await route.continue();
+  });
+  await openMap(page, mapId);
+  expect(calls).toBeGreaterThanOrEqual(2);
+  await expect(page.getByText("이 맵에 접근할 수 없습니다")).toHaveCount(0);
+});
