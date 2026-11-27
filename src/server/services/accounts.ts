@@ -4,6 +4,7 @@ import type { DB } from "@/server/db/client";
 import { account, session, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitUserBanned } from "@/server/events";
+import { ensurePersonalProject } from "@/server/services/projects";
 import { internalEmail, MIN_PASSWORD_LENGTH, USERNAME_RE, type Auth } from "@/server/auth/auth";
 
 export interface SignUpInput {
@@ -65,6 +66,7 @@ async function createAccount(db: DB, auth: Auth, input: SignUpInput, o: CreateOp
     .update(user)
     .set({ status: o.status, role: o.role ?? "user", mustChangePassword: o.mustChangePassword ?? false })
     .where(eq(user.id, userId));
+  if (o.status === "active") await onUserActivated(db, userId);
   return { userId, status: o.status };
 }
 
@@ -159,8 +161,9 @@ async function mustGetUser(db: DB, userId: string) {
   return u;
 }
 
-/** Task 5 wires ensurePersonalProject in here. */
-export async function onUserActivated(_db: DB, _userId: string): Promise<void> {}
+export async function onUserActivated(db: DB, userId: string): Promise<void> {
+  await ensurePersonalProject(db, userId);
+}
 
 export async function approveUser(db: DB, _adminId: string, userId: string): Promise<void> {
   const u = await mustGetUser(db, userId);
