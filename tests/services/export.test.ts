@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { XMLValidator } from "fast-xml-parser";
 import JSZip from "jszip";
 import * as Y from "yjs";
 import { eq } from "drizzle-orm";
@@ -190,5 +191,59 @@ describe("exportMap service", () => {
     for (let i = 0; i < MAX_EXPORT_NODES; i++) addChild(d, root, `n${i}`);
     await db.update(map).set({ ydoc: Buffer.from(Y.encodeStateAsUpdate(d)) }).where(eq(map.id, mapId));
     await expect(exportMap(db, null, owner.id, mapId, "md")).rejects.toMatchObject({ code: "VALIDATION" });
+  });
+});
+
+describe("invalid XML characters", () => {
+  // built from code points so the source holds no invisible characters
+  const BAD = String.fromCharCode(0x00, 0x08, 0x0b, 0x1f, 0xfffe, 0xffff, 0xd800);
+  const bad = (s: string) => `${s.slice(0, 1)}${BAD}${s.slice(1)}`;
+  const INVALID = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(8)}${String.fromCharCode(0x0b, 0x0c)}${String.fromCharCode(0x0e)}-${String.fromCharCode(0x1f, 0xfffe, 0xffff)}]`);
+
+  function hostileTree(): TreeNode {
+    const doc = new Y.Doc();
+    fromOutline(doc, "- 루트\n  - 가지");
+    const t = getTree(doc);
+    addChild(doc, t.children[0].id, bad("자식텍스트"));
+    updateNode(doc, t.children[0].id, { text: bad("가지텍스트"), note: bad("메모텍스트"), emoji: bad("⭐") });
+    updateNode(doc, t.id, { text: bad("루트텍스트") });
+    return getTree(doc);
+  }
+  const wellFormed = (xml: string, name: string) => {
+    const r = XMLValidator.validate(xml);
+    expect(r === true ? true : JSON.stringify(r), `${name} is well-formed XML`).toBe(true);
+    expect(INVALID.test(xml), `${name} has no invalid XML chars`).toBe(false);
+    expect(xml.includes(String.fromCharCode(0xd800)), `${name} has no lone surrogate`).toBe(false);
+  };
+
+  it("strips them in docx, pptx and hwpx and keeps every part well-formed", async () => {
+    const tree = hostileTree();
+    const title = bad("제목");
+    const clean = (s: string) => s.replace(INVALID, "").replace(String.fromCharCode(0xd800), "");
+    const want = ["제목", "루트텍스트", "가지텍스트", "메모텍스트", "자식텍스트"];
+
+    const docx = await JSZip.loadAsync(await mapToDocx(title, tree));
+    const pptx = await JSZip.loadAsync(await mapToPptx(title, tree));
+    const hwpx = await JSZip.loadAsync(await mapToHwpx(title, tree));
+    const parts: [JSZip, string][] = [
+      [docx, "word/document.xml"],
+      ...Object.keys(pptx.files).filter((f) => /^ppt\/slides\/slide\d+\.xml$/.test(f)).map((f): [JSZip, string] => [pptx, f]),
+      [hwpx, "Contents/section0.xml"],
+      [hwpx, "Contents/header.xml"],
+      [hwpx, "Contents/content.hpf"],
+      [hwpx, "META-INF/container.xml"],
+      [hwpx, "version.xml"],
+    ];
+    let all = "";
+    for (const [z, name] of parts) {
+      const xml = await z.file(name)!.async("string");
+      wellFormed(xml, name);
+      all += visible(xml);
+    }
+    // a lone surrogate becomes U+FFFD (toWellFormed); drop it to compare the surrounding text
+    const text = all.split(String.fromCharCode(0xfffd)).join("");
+    for (const w of want) expect(text, w).toContain(w);
+    expect(clean(all)).toBe(all);
+    expect(mapToMarkdown(title, tree)).not.toMatch(INVALID);
   });
 });

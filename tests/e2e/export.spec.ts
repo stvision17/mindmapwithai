@@ -60,6 +60,62 @@ test("png download is a valid PNG larger than 10KB", async ({ page }) => {
   if (process.env.EXPORT_SAMPLE_DIR) writeFileSync(`${process.env.EXPORT_SAMPLE_DIR}/sample.png`, data);
 });
 
+test("png covers the whole map even when zoomed in, with an opaque theme background", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  await openMap(page, await createMap(page, unique("전체 이미지 ")));
+
+  // Expected image size = layout bounds of all nodes + padding, at 2x.
+  const bounds = await page.evaluate(() => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>(".react-flow__node"))) {
+      const m = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(el.style.transform);
+      if (!m) continue;
+      const x = parseFloat(m[1]), y = parseFloat(m[2]);
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y);
+      x1 = Math.max(x1, x + el.offsetWidth); y1 = Math.max(y1, y + el.offsetHeight);
+    }
+    return { w: x1 - x0, h: y1 - y0 };
+  });
+  const expectedW = (bounds.w + 96) * 2;
+  const expectedH = (bounds.h + 96) * 2;
+
+  // Zoom in hard so most of the map is offscreen, then export.
+  const box = (await page.locator(".mind-canvas").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -400);
+  await page.waitForTimeout(400);
+
+  const { data } = await download(page, "png");
+  expect(data.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  const width = data.readUInt32BE(16);
+  const height = data.readUInt32BE(20);
+  expect(Math.abs(width - expectedW)).toBeLessThanOrEqual(8);
+  expect(Math.abs(height - expectedH)).toBeLessThanOrEqual(8);
+
+  // Corner pixel: fully opaque and equal to the canvas background colour.
+  const px = await page.evaluate(async (b64) => {
+    const bmp = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+    const c = document.createElement("canvas");
+    c.width = bmp.width;
+    c.height = bmp.height;
+    const ctx = c.getContext("2d")!;
+    ctx.drawImage(bmp, 0, 0);
+    const corner = Array.from(ctx.getImageData(3, 3, 1, 1).data);
+    let el: Element | null = document.querySelector(".mind-canvas");
+    let bg = "";
+    for (; el; el = el.parentElement) {
+      bg = getComputedStyle(el).backgroundColor;
+      if (bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") break;
+    }
+    ctx.clearRect(0, 0, 1, 1);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 1, 1);
+    return { corner, want: Array.from(ctx.getImageData(0, 0, 1, 1).data) };
+  }, data.toString("base64"));
+  expect(px.corner[3]).toBe(255);
+  expect(px.corner).toEqual(px.want);
+});
+
 test("word, powerpoint and hwpx downloads are valid zips", async ({ page }) => {
   await login(page, E2E_USERS.alice);
   const title = unique("문서 맵 ");

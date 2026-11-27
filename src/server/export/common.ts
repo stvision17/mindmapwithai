@@ -4,10 +4,15 @@ import type { TreeNode } from "@/lib/mindmap/doc";
 export const MAX_EXPORT_NODES = 2000;
 
 // Control characters (except tab/newline), noncharacters and lone surrogates are invalid in XML.
-const INVALID_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f￾￿]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+// Written with numeric code points (no literal control/noncharacter text in the source).
+const isInvalidXmlChar = (c: number): boolean => (c < 0x20 && c !== 0x09 && c !== 0x0a && c !== 0x0d) || c === 0xfffe || c === 0xffff;
 
-/** Strips characters that are not allowed in XML 1.0 documents; node text is other users' input. */
-export const clean = (s: string): string => s.replace(/\r\n?/g, "\n").replace(INVALID_XML, "");
+/** Strips characters that are not allowed in XML 1.0 documents (and lone surrogates); node text is other users' input. */
+export function clean(s: string): string {
+  let out = "";
+  for (const ch of s.replace(/\r\n?/g, "\n").toWellFormed()) if (!isInvalidXmlChar(ch.codePointAt(0)!)) out += ch;
+  return out;
+}
 
 export const oneLine = (s: string): string => clean(s).replace(/\s*\n\s*/g, " ").trim();
 

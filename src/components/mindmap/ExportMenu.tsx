@@ -16,9 +16,20 @@ const ITEMS: { kind: Kind; label: string; hint: string }[] = [
 ];
 
 const PAD = 48;
-const MAX_SIDE = 8000; // keeps the 2x canvas under common browser limits
+const MAX_PIXELS = 16_000_000; // iOS/iPadOS Safari caps a canvas at ~16.7M px
+const MAX_SIDE = 16_000;
 
 const safeName = (s: string) => s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").trim().slice(0, 100) || "mindmap";
+
+/** First non-transparent background walking up from `el`, so the PNG is never see-through. */
+function solidBackground(el: Element | null): string {
+  for (let e: Element | null = el; e; e = e.parentElement) {
+    const c = getComputedStyle(e).backgroundColor;
+    const transparent = c === "transparent" || /^rgba\(.*,\s*0\)$/.test(c) || /\/\s*0\)$/.test(c);
+    if (c && !transparent) return c;
+  }
+  return "#ffffff";
+}
 
 function save(href: string, filename: string) {
   const a = document.createElement("a");
@@ -55,9 +66,12 @@ export function ExportMenu({ mapId, title }: { mapId: string; title: string }) {
     const height = Math.ceil(b.height + PAD * 2);
     // zoom fixed to 1 so the image covers the whole map, offscreen parts included
     const vp = getViewportForBounds(b, width, height, 1, 1, PAD / width);
-    const canvas = document.querySelector(".mind-canvas") ?? document.body;
-    const backgroundColor = getComputedStyle(canvas).backgroundColor;
-    const pixelRatio = Math.min(2, MAX_SIDE / Math.max(width, height));
+    const backgroundColor = solidBackground(document.querySelector(".mind-canvas"));
+    // 2x when it fits, otherwise as sharp as the canvas area limit allows; below 1x we refuse
+    const pixelRatio = Math.min(2, Math.sqrt(MAX_PIXELS / (width * height)));
+    if (pixelRatio < 1 || Math.max(width, height) > MAX_SIDE) {
+      throw new Error("맵이 너무 커서 이미지로 만들 수 없어요. Markdown이나 Word로 내보내 보세요");
+    }
     const url = await toPng(el, {
       backgroundColor,
       width,
