@@ -60,11 +60,12 @@ export async function modelFor(db: DB, f: BranchFeature): Promise<string> {
 }
 
 /** Wraps a client so every call it makes is written to `ai_call_log`. */
-function logged(db: DB, client: AiClient, userId: string | null, via: "api" | "cli"): AiClient {
+function logged(db: DB, client: AiClient, userId: string | null, via: "api" | "cli", onBilled?: () => void): AiClient {
   return {
     async generate<T>(req: AiRequest<T>): Promise<T> {
       const pending: Promise<void>[] = [];
       const onUsage = (u: AiUsage) => {
+        onBilled?.();
         pending.push(logAiCall(db, { userId, feature: req.feature, via, requestedModel: req.model, usage: u }).catch((e) => console.error("ai log", e)));
         req.onUsage?.(u);
       };
@@ -136,18 +137,24 @@ export async function runAi(deps: AiDeps, userId: string, input: AiInput): Promi
   if (!exhausted && !deps.api) throw new AppError("AI_UNAVAILABLE", "AI가 아직 설정되지 않았어요. 관리자에게 문의해 주세요");
 
   await checkAndRecordUsage(db, userId, now());
+  // A request that reached a model counts against the quota even if its answer is then
+  // rejected (refusal, failed check); only requests that cost nothing are given back.
+  let billed = false;
+  const markBilled = () => {
+    billed = true;
+  };
   try {
-    if (exhausted) return await execute(logged(db, deps.cli!, userId, "cli"), deps, input);
+    if (exhausted) return await execute(logged(db, deps.cli!, userId, "cli", markBilled), deps, input);
     try {
-      return await execute(logged(db, deps.api!, userId, "api"), deps, input);
+      return await execute(logged(db, deps.api!, userId, "api", markBilled), deps, input);
     } catch (e) {
       if (!isCreditExhaustedError(e)) throw e;
       await setSetting(db, AI_KEYS.exhausted, { since: now().toISOString() });
       if (!isMaster) throw new AppError("AI_EXHAUSTED", EXHAUSTED_MESSAGE);
-      return await execute(logged(db, deps.cli!, userId, "cli"), deps, input);
+      return await execute(logged(db, deps.cli!, userId, "cli", markBilled), deps, input);
     }
   } catch (e) {
-    await refundUsage(db, userId, now()).catch(() => {});
+    if (!billed) await refundUsage(db, userId, now()).catch(() => {});
     if (e instanceof AppError) throw e;
     console.error("AI call failed", e);
     throw new AppError("AI_FAILED", FAILED_MESSAGE);

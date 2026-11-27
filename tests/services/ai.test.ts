@@ -121,6 +121,20 @@ describe("branch functions", () => {
     await expect(organizeBranch(dropping.client, { subtreeOutline: sub })).rejects.toMatchObject({ code: "VALIDATION" });
   });
 
+  it("organizeBranch keeps long original labels whole", async () => {
+    const long = "가".repeat(300);
+    const ai = fakeAi(() => ({ items: [{ depth: 0, text: "묶음" }, { depth: 1, text: long }] }));
+    const out = await organizeBranch(ai.client, { subtreeOutline: `- 가지\n  - ${long}` });
+    expect(out).toBe(`- 가지\n  - 묶음\n    - ${long}`);
+  });
+
+  it("organizeBranch rejects an oversized branch before calling the model", async () => {
+    const sub = ["- 큰 가지", ...Array.from({ length: 301 }, (_, i) => `  - 항목 ${i}`)].join("\n");
+    const ai = forbiddenClient();
+    await expect(organizeBranch(ai, { subtreeOutline: sub })).rejects.toMatchObject({ code: "VALIDATION" });
+    expect(ai.touched).toBe(0);
+  });
+
   it("summarizeMap keeps at most 5 lines and mapToDocument returns markdown", async () => {
     const s = fakeAi(() => ({ summary: "1\n2\n\n3\n4\n5\n6\n7" }));
     expect((await summarizeMap(s.client, { mapOutline: OUTLINE })).split("\n")).toEqual(["1", "2", "3", "4", "5"]);
@@ -186,6 +200,17 @@ describe("runAi (routing, permissions, logging)", () => {
     expect(report.totalCostUsd).toBeGreaterThan(0);
     expect(report.byUser.find((r) => r.userId === owner.id)?.calls).toBe(1);
     expect(report.byFeature.find((r) => r.feature === "expand")?.calls).toBeGreaterThanOrEqual(1);
+  });
+
+  it("a billed call whose answer is rejected still counts against the quota", async () => {
+    const { owner, map: m, doc } = await mapWith(OUTLINE, "billed_owner");
+    const prep = getTree(doc).children[0];
+    const ai = fakeAi(() => ({ items: [{ depth: 0, text: "다른 것" }] })); // drops 여권
+    await expect(runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: prep.id })).rejects.toMatchObject({ code: "VALIDATION" });
+    const [row] = await db.select().from(aiUsage).where(eq(aiUsage.userId, owner.id));
+    expect(row.count).toBe(1);
+    const logs = await db.select().from(aiCallLog).where(eq(aiCallLog.userId, owner.id));
+    expect(logs).toHaveLength(1);
   });
 
   it("per-feature model setting is used", async () => {

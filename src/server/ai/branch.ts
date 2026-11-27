@@ -20,8 +20,10 @@ export const EFFORT: Record<BranchFeature, AiEffort> = {
   document: "medium",
 };
 
+/** Length cap for new labels (ideas, group labels). Original node texts (up to 500) are never cut. */
 const MAX_TEXT = 200;
-const MAX_ORGANIZE_ITEMS = 500;
+/** Branch size accepted for 가지 정리, checked before any call is made. */
+export const MAX_ORGANIZE_ITEMS = 300;
 
 // Map text is user content: it is always fenced in <map> and the system prompts say to
 // treat it as data only.
@@ -90,6 +92,9 @@ export async function expandBranch(
 export async function organizeBranch(ai: AiClient, input: { subtreeOutline: string; model?: string }): Promise<string> {
   const original = parseOutline(input.subtreeOutline);
   if (!original.length) throw new AppError("VALIDATION", "outline is empty");
+  if (original.length - 1 > MAX_ORGANIZE_ITEMS) {
+    throw new AppError("VALIDATION", `가지가 너무 커요. 하위 항목이 ${MAX_ORGANIZE_ITEMS}개 이하인 가지만 정리할 수 있어요`);
+  }
   const res = await ai.generate({
     feature: "organize",
     model: input.model ?? DEFAULT_MODELS.organize,
@@ -101,9 +106,10 @@ export async function organizeBranch(ai: AiClient, input: { subtreeOutline: stri
   });
 
   const items = res.items
-    .map((i) => ({ depth: Math.max(0, Math.floor(i.depth)), text: norm(i.text).slice(0, MAX_TEXT) }))
+    // Not cut: an original label must come back whole to pass the check below.
+    .map((i) => ({ depth: Math.max(0, Math.floor(i.depth)), text: norm(i.text).slice(0, 1000) }))
     .filter((i) => i.text);
-  if (items.length > MAX_ORGANIZE_ITEMS) throw new AppError("VALIDATION", "AI 정리 결과가 너무 큽니다");
+  if (items.length > 2 * MAX_ORGANIZE_ITEMS) throw new AppError("VALIDATION", "AI 정리 결과가 너무 큽니다");
 
   // Every original item (except the branch itself) must survive with its exact text.
   const remaining = new Map<string, number>();
