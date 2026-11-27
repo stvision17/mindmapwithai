@@ -45,3 +45,10 @@ test("wrong password shows an error", async ({ page }) => {
   await page.getByRole("button", { name: "로그인" }).click();
   await expect(page.locator("p[role=alert]")).toContainText("올바르지 않습니다");
 });
+
+test("proxy matcher does not skip extension-lookalike paths", async ({ page }) => {
+  for (const p of ["/xpng", "/maps/logo-ico", "/foo/agif"]) {
+    await page.goto(p);
+    await expect(page).toHaveURL(/\/login$/);
+  }
+});
