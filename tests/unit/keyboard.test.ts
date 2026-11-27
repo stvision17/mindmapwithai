@@ -16,19 +16,28 @@ describe("resolveKey", () => {
     expect(resolveKey(k("Enter", { isComposing: true }), "select")).toBeNull();
     // any key during composition, in both modes
     expect(resolveKey(k("Tab", { isComposing: true }), "select")).toBeNull();
+    expect(resolveKey(k(" ", { isComposing: true }), "select")).toBeNull();
     expect(resolveKey(k("Escape", { isComposing: true }), "edit")).toBeNull();
   });
 
-  it("Tab in select mode adds child", () => {
-    expect(resolveKey(k("Tab"), "select")).toBe("addChild");
+  it("Space in select mode adds child (the editor opens it for typing)", () => {
+    expect(resolveKey(k(" "), "select")).toBe("addChild");
   });
 
-  it("select mode: Enter sibling, Delete/Backspace delete, F2/Space edit, arrows navigate", () => {
-    expect(resolveKey(k("Enter"), "select")).toBe("addSibling");
+  it("Tab in select mode adds sibling", () => {
+    expect(resolveKey(k("Tab"), "select")).toBe("addSibling");
+    expect(resolveKey(k("Tab", { shiftKey: true }), "select")).toBeNull();
+  });
+
+  it("Enter in select mode edits the selected node; F2 too", () => {
+    expect(resolveKey(k("Enter"), "select")).toBe("startEdit");
+    expect(resolveKey(k("F2"), "select")).toBe("startEdit");
+    expect(resolveKey(k("Enter", { shiftKey: true }), "select")).toBeNull();
+  });
+
+  it("select mode: Delete/Backspace delete, arrows navigate, letters do nothing", () => {
     expect(resolveKey(k("Delete"), "select")).toBe("delete");
     expect(resolveKey(k("Backspace"), "select")).toBe("delete");
-    expect(resolveKey(k("F2"), "select")).toBe("startEdit");
-    expect(resolveKey(k(" "), "select")).toBe("startEdit");
     expect(resolveKey(k("ArrowUp"), "select")).toBe("navUp");
     expect(resolveKey(k("ArrowDown"), "select")).toBe("navDown");
     expect(resolveKey(k("ArrowLeft"), "select")).toBe("navLeft");

@@ -92,7 +92,7 @@ test("capture editor screenshots", async ({ browser }, info) => {
   });
   // A new idea typed in.
   await node(page, "아이디어 2").click();
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
   await page.keyboard.type("SNS 짧은 영상 시리즈");
   await page.keyboard.press("Enter");
 

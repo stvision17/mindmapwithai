@@ -30,7 +30,9 @@ const NAV: Record<string, EditorCommand> = {
 };
 
 /**
- * Maps a key press to an editor command. While an IME is composing (Korean, Japanese…)
+ * Maps a key press to an editor command. Select mode: Space = new child, Tab = new sibling
+ * (both open the new node for typing), Enter/F2 = edit, Delete/Backspace = delete,
+ * Ctrl/⌘+Z undo, Ctrl/⌘+Shift+Z or Ctrl+Y redo, arrows move the selection. While an IME is composing (Korean, Japanese…)
  * nothing is a command: the Enter that finishes a syllable must not also commit the text.
  * Edit mode only claims Enter (commit) and Escape (cancel); everything else, including
  * Shift+Enter (newline) and Ctrl+Z (the field's own undo), stays with the text field.
@@ -53,16 +55,16 @@ export function resolveKey(e: KeyInput, mode: EditorMode): EditorCommand | null 
     return null;
   }
   switch (e.key) {
+    case " ":
+      return e.shiftKey ? null : "addChild"; // the editor opens the new child for typing
     case "Tab":
-      return e.shiftKey ? null : "addChild";
+      return e.shiftKey ? null : "addSibling"; // likewise; on the root it adds a child
     case "Enter":
-      return e.shiftKey ? null : "addSibling";
+    case "F2":
+      return e.shiftKey ? null : "startEdit";
     case "Delete":
     case "Backspace":
       return "delete";
-    case "F2":
-    case " ":
-      return "startEdit";
     default:
       return NAV[e.key] ?? null;
   }

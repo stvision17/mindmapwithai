@@ -617,8 +617,9 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
         const e = live.current.edit;
         setEditing(null);
         const info = live.current.index.get(id);
-        if (e?.fresh && e.id === id && info && !info.node.text) {
-          // Escape on a brand-new empty node takes the node back, leaving no undo step.
+        if (e?.fresh && e.id === id && info) {
+          // Escape on a brand-new node takes it back (no empty orphans), leaving no undo step.
+          // On an existing node nothing was written, so its text simply stays as it was.
           const u = live.current.um;
           if (u.undoStack.length) {
             u.undo();
@@ -837,7 +838,7 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
                 <button
                   type="button"
                   aria-label="자식 추가"
-                  title="자식 추가 (Tab)"
+                  title="자식 추가 (Space)"
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => addChildTo(sel)}
                   className="grid size-12 cursor-pointer place-items-center rounded-full bg-primary text-primary-foreground shadow-raised transition-transform duration-150 hover:scale-105 active:scale-95"
@@ -867,7 +868,7 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
               pointerKind === "mouse" && (
                 <Panel position="bottom-center" className="!mb-4 max-md:hidden">
                   <p className="rounded-full border border-border bg-card/90 px-3 py-1.5 text-xs text-muted-foreground shadow-card backdrop-blur">
-                    <Kbd>Tab</Kbd> 자식 · <Kbd>Enter</Kbd> 형제 · <Kbd>F2</Kbd> 고치기 · <Kbd>Del</Kbd> 지우기 · 끌어서 옮기기
+                    <Kbd>Space</Kbd> 자식 · <Kbd>Tab</Kbd> 형제 · <Kbd>Enter</Kbd> 고치기 · <Kbd>Del</Kbd> 지우기 · 끌어서 옮기기
                   </p>
                 </Panel>
               )

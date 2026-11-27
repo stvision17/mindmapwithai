@@ -65,9 +65,9 @@ const nodes = (page: Page) => page.getByTestId("mind-node");
 const rootNode = (page: Page) => page.locator('[data-testid="mind-node"][data-root="true"]');
 const nodeText = (page: Page) => page.getByRole("textbox", { name: "노드 텍스트" });
 
-/** Adds a child of the selected node with the keyboard and names it. */
+/** Adds a child of the selected node with the keyboard (Space) and names it. */
 async function addChildByKeyboard(page: Page, text: string) {
-  await page.keyboard.press("Tab");
+  await page.keyboard.press(" ");
   await expect(nodeText(page)).toBeFocused();
   await page.keyboard.type(text);
   await page.keyboard.press("Enter");
@@ -89,17 +89,100 @@ async function longPress(cdp: CDPSession, page: Page, x: number, y: number, ms =
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
 }
 
-test("desktop: Tab adds child and typing sets its text", async ({ page }, info) => {
+const edgeBetween = async (page: Page, from: ReturnType<Page["locator"]>, to: ReturnType<Page["locator"]>) =>
+  page.getByRole("img", { name: `Edge from ${await from.getAttribute("data-node-id")} to ${await to.getAttribute("data-node-id")}` });
+
+test("desktop: Space adds child and typing goes straight into it", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "desktop only");
   await login(page, E2E_USERS.alice);
   const mapId = await createMap(page);
   await openMap(page, mapId);
   await rootNode(page).click();
   await expect(rootNode(page)).toHaveAttribute("data-selected", "true");
-  await addChildByKeyboard(page, "아이디어 1");
-  await expect(nodes(page)).toHaveCount(2);
-  await expect(nodes(page).filter({ hasText: "아이디어 1" })).toBeVisible();
+  // No waiting between Space and typing: the first character must not be lost.
+  await page.keyboard.press(" ");
+  await page.keyboard.type("아이디어 1");
+  await page.keyboard.press("Enter");
+  const first = nodes(page).filter({ hasText: "아이디어 1" });
+  await expect(first).toBeVisible();
+  await expect(first).toHaveAttribute("data-selected", "true"); // the new node stays selected
+  // Chain: Space → type → Enter again makes a grandchild.
+  await page.keyboard.press(" ");
+  await page.keyboard.type("세부 생각");
+  await page.keyboard.press("Enter");
+  const second = nodes(page).filter({ hasText: "세부 생각" });
+  await expect(second).toBeVisible();
+  await expect(await edgeBetween(page, first, second)).toHaveCount(1);
+  await expect(nodes(page)).toHaveCount(3);
   await expect(page.getByTestId("collab-status")).toContainText("저장됨");
+});
+
+test("desktop: Enter edits selected node", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  const mapId = await createMap(page);
+  await openMap(page, mapId);
+  await rootNode(page).click();
+  await addChildByKeyboard(page, "원래 글");
+  const node = nodes(page).filter({ hasText: "원래 글" });
+  await page.keyboard.press("Enter");
+  await expect(nodeText(page)).toBeFocused();
+  await expect(nodeText(page)).toHaveValue("원래 글");
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("바뀐 글");
+  await page.keyboard.press("Enter");
+  await expect(nodes(page).filter({ hasText: "바뀐 글" })).toBeVisible();
+  // Escape on an existing node puts the text back.
+  await page.keyboard.press("Enter");
+  await page.keyboard.type(" 덧붙임");
+  await page.keyboard.press("Escape");
+  await expect(nodeText(page)).toHaveCount(0);
+  await expect(nodes(page).filter({ hasText: "바뀐 글" })).toHaveText("바뀐 글");
+  await expect(node).toHaveCount(0);
+  await expect(nodes(page)).toHaveCount(2);
+});
+
+test("desktop: Tab adds sibling and typing goes into it", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  const mapId = await createMap(page);
+  await openMap(page, mapId);
+  await rootNode(page).click();
+  // On the root (no siblings) Tab adds a child.
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("첫째");
+  await page.keyboard.press("Enter");
+  const a = nodes(page).filter({ hasText: "첫째" });
+  await expect(a).toBeVisible();
+  // On a child Tab adds a sibling: another child of the root.
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("둘째");
+  await page.keyboard.press("Enter");
+  const b = nodes(page).filter({ hasText: "둘째" });
+  await expect(b).toBeVisible();
+  await expect(await edgeBetween(page, rootNode(page), b)).toHaveCount(1);
+  await expect(await edgeBetween(page, a, b)).toHaveCount(0);
+  await expect(nodes(page)).toHaveCount(3);
+});
+
+test("desktop: Escape on new empty node removes it", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  const mapId = await createMap(page);
+  await openMap(page, mapId);
+  await rootNode(page).click();
+  await page.keyboard.press(" ");
+  await expect(nodes(page)).toHaveCount(2);
+  await page.keyboard.press("Escape");
+  await expect(nodes(page)).toHaveCount(1);
+  await expect(rootNode(page)).toHaveAttribute("data-selected", "true");
+  // Typed-but-not-committed text doesn't keep a brand-new node either.
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("버릴 생각");
+  await page.keyboard.press("Escape");
+  await expect(nodes(page)).toHaveCount(1);
+  // Nothing left to undo from those.
+  await expect(page.getByRole("button", { name: "실행 취소" })).toBeDisabled();
 });
 
 test("desktop: two browser contexts see each other's edits", async ({ page, browser }, info) => {
@@ -157,7 +240,9 @@ test("desktop: viewer sees 보기 전용 badge and no add button", async ({ page
     await expect(bob.getByRole("button", { name: "자식 추가" })).toHaveCount(0);
     await expect(bob.getByRole("toolbar", { name: "노드 꾸미기" })).toHaveCount(0);
     // Keyboard and double-click editing are off too.
+    await bob.keyboard.press(" ");
     await bob.keyboard.press("Tab");
+    await bob.keyboard.press("Enter");
     await rootNode(bob).dblclick();
     await expect(nodeText(bob)).toHaveCount(0);
     await expect(nodes(bob)).toHaveCount(1);
