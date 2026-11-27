@@ -60,60 +60,95 @@ test("png download is a valid PNG larger than 10KB", async ({ page }) => {
   if (process.env.EXPORT_SAMPLE_DIR) writeFileSync(`${process.env.EXPORT_SAMPLE_DIR}/sample.png`, data);
 });
 
-test("png covers the whole map even when zoomed in, with an opaque theme background", async ({ page }) => {
+test("png draws the whole map, including nodes that are offscreen when exporting", async ({ page }) => {
   await login(page, E2E_USERS.alice);
-  await openMap(page, await createMap(page, unique("전체 이미지 ")));
+  await openMap(page, await createMap(page, unique("전체 이미지 "))); // brainstorm template: 14 nodes in 4 levels
 
-  // Expected image size = layout bounds of all nodes + padding, at 2x.
-  const bounds = await page.evaluate(() => {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  type Rect = { x: number; y: number; w: number; h: number };
+  // Layout rectangles (flow coordinates) of every node, read from the node wrappers.
+  const rects = await page.evaluate(() => {
+    const out: { text: string; x: number; y: number; w: number; h: number }[] = [];
     for (const el of Array.from(document.querySelectorAll<HTMLElement>(".react-flow__node"))) {
       const m = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(el.style.transform);
       if (!m) continue;
-      const x = parseFloat(m[1]), y = parseFloat(m[2]);
-      x0 = Math.min(x0, x); y0 = Math.min(y0, y);
-      x1 = Math.max(x1, x + el.offsetWidth); y1 = Math.max(y1, y + el.offsetHeight);
+      out.push({ text: el.innerText.trim(), x: parseFloat(m[1]), y: parseFloat(m[2]), w: el.offsetWidth, h: el.offsetHeight });
     }
-    return { w: x1 - x0, h: y1 - y0 };
+    return out;
   });
-  const expectedW = (bounds.w + 96) * 2;
-  const expectedH = (bounds.h + 96) * 2;
+  expect(rects.length).toBeGreaterThanOrEqual(14);
+  const x0 = Math.min(...rects.map((r) => r.x));
+  const y0 = Math.min(...rects.map((r) => r.y));
+  const bw = Math.max(...rects.map((r) => r.x + r.w)) - x0;
+  const bh = Math.max(...rects.map((r) => r.y + r.h)) - y0;
+  const target = rects.reduce((a, b) => (b.x > a.x ? b : a)); // the node farthest from the root
+  const targetFlow: Rect = { x: target.x, y: target.y, w: target.w, h: target.h };
 
-  // Zoom in hard so most of the map is offscreen, then export.
-  const box = (await page.locator(".mind-canvas").boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  for (let i = 0; i < 6; i++) await page.mouse.wheel(0, -400);
-  await page.waitForTimeout(400);
+  // Zoom in on the root until the target node is completely outside the viewport.
+  const root = page.locator('[data-testid="mind-node"][data-root="true"]');
+  const rb = (await root.boundingBox())!;
+  await page.mouse.move(rb.x + rb.width / 2, rb.y + rb.height / 2);
+  const isOffscreen = () =>
+    page.evaluate((t) => {
+      const el = Array.from(document.querySelectorAll<HTMLElement>(".react-flow__node")).find((n) => n.innerText.trim() === t);
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      return r.left >= window.innerWidth || r.right <= 0 || r.top >= window.innerHeight || r.bottom <= 0;
+    }, target.text);
+  for (let i = 0; i < 30 && !(await isOffscreen()); i++) {
+    await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(100);
+  }
+  expect(await isOffscreen(), "target node is fully outside the viewport before exporting").toBe(true);
 
   const { data } = await download(page, "png");
   expect(data.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
   const width = data.readUInt32BE(16);
   const height = data.readUInt32BE(20);
-  expect(Math.abs(width - expectedW)).toBeLessThanOrEqual(8);
-  expect(Math.abs(height - expectedH)).toBeLessThanOrEqual(8);
+  const ratio = width / (bw + 96);
+  expect(Math.abs(width - (bw + 96) * 2)).toBeLessThanOrEqual(8);
+  expect(Math.abs(height - (bh + 96) * 2)).toBeLessThanOrEqual(8);
 
-  // Corner pixel: fully opaque and equal to the canvas background colour.
-  const px = await page.evaluate(async (b64) => {
-    const bmp = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
-    const c = document.createElement("canvas");
-    c.width = bmp.width;
-    c.height = bmp.height;
-    const ctx = c.getContext("2d")!;
-    ctx.drawImage(bmp, 0, 0);
-    const corner = Array.from(ctx.getImageData(3, 3, 1, 1).data);
-    let el: Element | null = document.querySelector(".mind-canvas");
-    let bg = "";
-    for (; el; el = el.parentElement) {
-      bg = getComputedStyle(el).backgroundColor;
-      if (bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") break;
-    }
-    ctx.clearRect(0, 0, 1, 1);
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, 1, 1);
-    return { corner, want: Array.from(ctx.getImageData(0, 0, 1, 1).data) };
-  }, data.toString("base64"));
+  const px = await page.evaluate(
+    async ({ b64, t, x0, y0, ratio }) => {
+      const bmp = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+      const c = document.createElement("canvas");
+      c.width = bmp.width;
+      c.height = bmp.height;
+      const ctx = c.getContext("2d")!;
+      ctx.drawImage(bmp, 0, 0);
+      const corner = Array.from(ctx.getImageData(3, 3, 1, 1).data);
+      // same mapping as the export: (flow - boundsOrigin + 48px padding) * ratio
+      const ix = Math.round((t.x - x0 + 48) * ratio);
+      const iy = Math.round((t.y - y0 + 48) * ratio);
+      const iw = Math.max(1, Math.round(t.w * ratio));
+      const ih = Math.max(1, Math.round(t.h * ratio));
+      const area = ctx.getImageData(ix, iy, iw, ih).data;
+      let maxDiff = 0;
+      let differing = 0;
+      for (let i = 0; i < area.length; i += 4) {
+        const d = Math.max(Math.abs(area[i] - corner[0]), Math.abs(area[i + 1] - corner[1]), Math.abs(area[i + 2] - corner[2]));
+        if (d > 12) differing++;
+        maxDiff = Math.max(maxDiff, d);
+      }
+      let el: Element | null = document.querySelector(".mind-canvas");
+      let bg = "";
+      for (; el; el = el.parentElement) {
+        bg = getComputedStyle(el).backgroundColor;
+        if (bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") break;
+      }
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, 1, 1);
+      return { corner, want: Array.from(ctx.getImageData(0, 0, 1, 1).data), maxDiff, share: differing / (area.length / 4) };
+    },
+    { b64: data.toString("base64"), t: targetFlow, x0, y0, ratio },
+  );
+  // opaque theme background in the corner
   expect(px.corner[3]).toBe(255);
   expect(px.corner).toEqual(px.want);
+  // the offscreen node was really drawn: its rectangle differs from the background
+  expect(px.maxDiff).toBeGreaterThan(40);
+  expect(px.share).toBeGreaterThan(0.1);
 });
 
 test("word, powerpoint and hwpx downloads are valid zips", async ({ page }) => {
