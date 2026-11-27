@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import * as Y from "yjs";
 import {
   initDoc,
@@ -9,6 +9,7 @@ import {
   updateNode,
   getTree,
 } from "@/lib/mindmap/doc";
+import { toOutline } from "@/lib/mindmap/outline";
 
 function sync(a: Y.Doc, b: Y.Doc) {
   Y.applyUpdate(b, Y.encodeStateAsUpdate(a, Y.encodeStateVector(b)));
@@ -132,5 +133,39 @@ describe("mindmap doc", () => {
     const tb = getTree(b);
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(ta).toEqual(tb);
+  });
+
+  it("generates unique ids without crypto.randomUUID (insecure context)", () => {
+    const real = globalThis.crypto;
+    vi.stubGlobal("crypto", { getRandomValues: real.getRandomValues.bind(real) });
+    try {
+      const doc = new Y.Doc();
+      const root = initDoc(doc, "R");
+      const got = new Set([root]);
+      for (let i = 0; i < 50; i++) got.add(addChild(doc, root));
+      expect(got.size).toBe(51);
+      expect([...got][1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("tolerates malformed fields deterministically", () => {
+    const { a, b, rootId } = pair();
+    const x = addChild(a, rootId, "x");
+    const y = addChild(a, rootId, "y");
+    sync(a, b);
+    const nodes = a.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+    nodes.get(x)!.set("order", NaN);
+    nodes.get(y)!.set("order", "abc");
+    nodes.get(y)!.set("text", 42);
+    nodes.get(x)!.set("id", rootId); // forged id
+    sync(a, b);
+    const ta = getTree(a);
+    expect(ta).toEqual(getTree(b));
+    expect(ta.children.map((c) => c.id).sort()).toEqual([x, y].sort());
+    expect(ta.children.every((c) => c.order === 0)).toBe(true);
+    expect(ta.children.find((c) => c.id === y)!.text).toBe("");
+    expect(() => toOutline(a)).not.toThrow();
   });
 });

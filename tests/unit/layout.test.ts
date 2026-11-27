@@ -60,4 +60,30 @@ describe("layoutTree", () => {
       for (let i = 1; i < s.length; i++) expect(s[i] - s[i - 1]).toBeGreaterThanOrEqual(30);
     }
   });
+
+  it("mixed widths: no rectangle overlap among same-side nodes", () => {
+    const widths: Record<string, number> = { A: 400, B: 50 };
+    const w = (x: TreeNode) => widths[x.id] ?? 80;
+    const t = node("r", [
+      node("A"),
+      node("Z"),
+      node("B", [node("b1"), node("b2"), node("b3"), node("b4"), node("b5")]),
+      node("Y", [node("y1", [node("y11"), node("y12")])]),
+      node("C", [node("c1"), node("c2")]),
+    ]);
+    const { positions: p } = layoutTree(t, { ...opts, nodeWidth: w });
+    const all: TreeNode[] = [];
+    const walk = (x: TreeNode) => (all.push(x), x.children.forEach(walk));
+    walk(t);
+    const rects = all
+      .filter((x) => p[x.id].side !== "root")
+      .map((x) => ({ id: x.id, side: p[x.id].side, x0: p[x.id].x, x1: p[x.id].x + w(x), y0: p[x.id].y - 15, y1: p[x.id].y + 15 }));
+    for (let i = 0; i < rects.length; i++)
+      for (let j = i + 1; j < rects.length; j++) {
+        const a = rects[i], b = rects[j];
+        if (a.side !== b.side) continue;
+        const overlap = a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+        expect(overlap, `${a.id} overlaps ${b.id}`).toBe(false);
+      }
+  });
 });

@@ -38,7 +38,14 @@ function nodesMap(doc: Y.Doc): Y.Map<Y.Map<unknown>> {
 }
 
 export function newId(): string {
-  return globalThis.crypto.randomUUID();
+  const c = globalThis.crypto;
+  // randomUUID only exists in secure contexts (https/localhost); getRandomValues always does.
+  if (typeof c.randomUUID === "function") return c.randomUUID();
+  const b = c.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function getRootId(doc: Y.Doc): string | null {
@@ -74,20 +81,30 @@ function createNodeMap(data: Pick<NodeData, "id" | "parentId" | "text" | "order"
   return m;
 }
 
-function readNode(m: Y.Map<unknown>): NodeData {
+function str(v: unknown, d: string): string {
+  return typeof v === "string" ? v : d;
+}
+function strOrNull(v: unknown): string | null {
+  return typeof v === "string" ? v : null;
+}
+
+/** Reads a node defensively: peers may write malformed fields. The map key is the id. */
+function readNode(key: string, m: Y.Map<unknown>): NodeData {
+  const order = m.get("order");
+  const checked = m.get("checked");
   return {
-    id: m.get("id") as string,
-    parentId: (m.get("parentId") as string | null) ?? null,
-    text: (m.get("text") as string) ?? "",
-    order: (m.get("order") as number) ?? 0,
-    collapsed: (m.get("collapsed") as boolean) ?? false,
-    color: (m.get("color") as string | null) ?? null,
-    emoji: (m.get("emoji") as string | null) ?? null,
-    icon: (m.get("icon") as string | null) ?? null,
-    note: (m.get("note") as string) ?? "",
-    link: (m.get("link") as string | null) ?? null,
-    imageUrl: (m.get("imageUrl") as string | null) ?? null,
-    checked: (m.get("checked") as boolean | null) ?? null,
+    id: key,
+    parentId: strOrNull(m.get("parentId")),
+    text: str(m.get("text"), ""),
+    order: typeof order === "number" && Number.isFinite(order) ? order : 0,
+    collapsed: m.get("collapsed") === true,
+    color: strOrNull(m.get("color")),
+    emoji: strOrNull(m.get("emoji")),
+    icon: strOrNull(m.get("icon")),
+    note: str(m.get("note"), ""),
+    link: strOrNull(m.get("link")),
+    imageUrl: strOrNull(m.get("imageUrl")),
+    checked: typeof checked === "boolean" ? checked : null,
   };
 }
 
@@ -98,8 +115,8 @@ function compareNodes(a: NodeData, b: NodeData): number {
 
 function childrenIndex(doc: Y.Doc): Map<string, NodeData[]> {
   const index = new Map<string, NodeData[]>();
-  nodesMap(doc).forEach((m) => {
-    const n = readNode(m);
+  nodesMap(doc).forEach((m, key) => {
+    const n = readNode(key, m);
     if (n.parentId === null) return;
     const list = index.get(n.parentId);
     if (list) list.push(n);
@@ -142,7 +159,7 @@ export function addChild(doc: Y.Doc, parentId: string, text = ""): string {
 }
 
 export function addSibling(doc: Y.Doc, nodeId: string, text = ""): string {
-  const node = readNode(requireNode(doc, nodeId));
+  const node = readNode(nodeId, requireNode(doc, nodeId));
   if (node.parentId === null) throw new AppError("ROOT_NODE", "root has no siblings");
   const parentId = node.parentId;
   const id = newId();
@@ -183,7 +200,7 @@ function collectSubtree(doc: Y.Doc, id: string): string[] {
 }
 
 export function deleteSubtree(doc: Y.Doc, id: string): void {
-  const node = readNode(requireNode(doc, id));
+  const node = readNode(id, requireNode(doc, id));
   if (node.parentId === null || id === getRootId(doc)) {
     throw new AppError("ROOT_NODE", "cannot delete the root node");
   }
@@ -194,7 +211,7 @@ export function deleteSubtree(doc: Y.Doc, id: string): void {
 }
 
 export function moveNode(doc: Y.Doc, id: string, newParentId: string, index: number): void {
-  const node = readNode(requireNode(doc, id));
+  const node = readNode(id, requireNode(doc, id));
   if (node.parentId === null || id === getRootId(doc)) {
     throw new AppError("ROOT_NODE", "cannot move the root node");
   }
@@ -239,5 +256,5 @@ export function getTree(doc: Y.Doc): TreeNode {
     }
     return { ...n, children };
   };
-  return build(readNode(rootMap));
+  return build(readNode(rootId, rootMap));
 }

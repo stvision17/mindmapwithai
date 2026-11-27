@@ -31,19 +31,22 @@ export function layoutTree(tree_: TreeNode, opts: LayoutOpts): { positions: Reco
     const layout = tree<TreeNode>().nodeSize([opts.nodeHeight + opts.vGap, 1]).separation(() => 1);
     layout(h);
     const rootY = h.x ?? 0;
-    const xs = new Map<string, number>(); // left edge per node id
+    // One column per depth: width = widest node at that depth on this side.
+    const maxW: number[] = [];
     h.each((d) => {
-      if (d.parent === null) return;
+      if (d.depth === 0) return;
+      maxW[d.depth] = Math.max(maxW[d.depth] ?? 0, opts.nodeWidth(d.data));
+    });
+    const offset: number[] = []; // distance from the root edge to the column's near edge
+    let acc = opts.hGap;
+    for (let d = 1; d < maxW.length; d++) {
+      offset[d] = acc;
+      acc += maxW[d] + opts.hGap;
+    }
+    h.each((d) => {
+      if (d.depth === 0) return;
       const width = opts.nodeWidth(d.data);
-      let x: number;
-      if (d.parent.parent === null) {
-        x = side === "right" ? rootWidth + opts.hGap : -opts.hGap - width;
-      } else {
-        const px = xs.get(d.parent.data.id)!;
-        const pw = opts.nodeWidth(d.parent.data);
-        x = side === "right" ? px + pw + opts.hGap : px - opts.hGap - width;
-      }
-      xs.set(d.data.id, x);
+      const x = side === "right" ? rootWidth + offset[d.depth] : -offset[d.depth] - width;
       positions[d.data.id] = { x, y: (d.x ?? 0) - rootY, side };
     });
   }
