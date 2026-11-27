@@ -48,9 +48,10 @@ import { MindNode, type MindFlowNode } from "./MindNode";
 import { NodeToolbar } from "./NodeToolbar";
 import { NodeMenu, type NodeMenuAction } from "./NodeMenu";
 import { PresenceAvatars, RemoteCursors, usePresence, type RemotePeer } from "./Presence";
-import { EditorActionsContext, type EditorActions, type RemoteMark } from "./editorContext";
+import { EditorActionsContext, type EditorActions } from "./editorContext";
 import { BASE, colorVar, nodeWidth } from "./nodeVisuals";
 import { NoAccess } from "./NoAccess";
+import { buildFlowNodes, remoteMarks, type NodeCache } from "./flowNodes";
 
 /** Transaction origin of this user's edits; the undo manager tracks only these. */
 const LOCAL = "mindmap-local-edit";
@@ -241,16 +242,10 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
   useEffect(() => {
     awareness?.setLocalStateField("selectedNodeId", sel);
   }, [awareness, sel]);
-  const remoteByNode = useMemo(() => {
-    const m = new Map<string, RemoteMark[]>();
-    for (const p of peers) {
-      if (!p.selectedNodeId) continue;
-      const list = m.get(p.selectedNodeId) ?? [];
-      list.push({ clientId: p.clientId, name: p.name, color: p.color });
-      m.set(p.selectedNodeId, list);
-    }
-    return m;
-  }, [peers]);
+  // Cursor-only awareness updates return the same Map, so nodes don't re-render for them.
+  const selectionKey = JSON.stringify(peers.map((p) => [p.clientId, p.name, p.color, p.selectedNodeId]));
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the selection signature, not on cursor moves
+  const remoteByNode = useMemo(() => remoteMarks(peers, null), [selectionKey]);
 
   // Latest values for event handlers registered once.
   const live = useRef({ sel, edit, index, positions, editable, um, rootId, drag, widths, scale, menuFor });
@@ -658,46 +653,32 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
   const onPointerLeave = () => awareness?.setLocalStateField("cursor", null);
 
   // ---- React Flow nodes & edges
-  const flowNodes = useMemo<MindFlowNode[]>(() => {
-    const out: MindFlowNode[] = [];
-    for (const [id, p] of Object.entries(positions)) {
-      const info = index.get(id);
-      if (!info) continue;
-      const width = widths.get(id) ?? BASE.minWidth * scale;
-      const height = (info.depth === 0 ? BASE.rootHeight : BASE.height) * scale;
-      const dragging = !!drag?.subtree.has(id);
-      out.push({
-        id,
-        type: "mind",
-        position: { x: p.x + (dragging ? drag!.dx : 0), y: p.y - height / 2 + (dragging ? drag!.dy : 0) },
-        width,
-        height,
-        draggable: false,
-        selectable: false,
-        connectable: false,
-        focusable: false,
-        zIndex: dragging ? 20 : id === sel ? 5 : 0,
-        data: {
-          n: info.node,
-          depth: info.depth,
-          side: p.side,
-          hue: info.hue,
-          width,
-          height,
-          selected: id === sel,
-          editing: edit?.id === id,
+  // Unchanged nodes keep their object identity, so React Flow and memo(MindNode) skip them.
+  const [nodeCache] = useState<NodeCache>(() => new Map());
+  const flowNodes = useMemo<MindFlowNode[]>(
+    () =>
+      buildFlowNodes(
+        {
+          positions,
+          index,
+          widths,
+          rootHeight: BASE.rootHeight * scale,
+          nodeHeight: BASE.height * scale,
+          fallbackWidth: BASE.minWidth * scale,
+          selectedId: sel,
+          editingId: edit?.id ?? null,
           editable,
-          childCount: info.descendants,
-          remote: remoteByNode.get(id) ?? [],
-          dropTarget: drag?.target === id,
-          dragging,
-          pressing: pressing === id,
+          remoteByNode,
+          drag,
+          pressingId: pressing,
         },
-      });
-    }
-    return out;
-  }, [positions, index, widths, scale, drag, sel, edit, editable, remoteByNode, pressing]);
+        nodeCache,
+      ),
+    [positions, index, widths, scale, drag, sel, edit, editable, remoteByNode, pressing, nodeCache],
+  );
 
+  // Edges only care which subtree is being dragged, not every pointer move.
+  const dragSubtree = drag?.subtree ?? null;
   const edges = useMemo<Edge[]>(() => {
     const out: Edge[] = [];
     for (const [id, p] of Object.entries(positions)) {
@@ -717,12 +698,12 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
           stroke: info.hue,
           strokeWidth: (info.depth === 1 ? 3 : 2) * scale,
           strokeLinecap: "round",
-          opacity: drag?.subtree.has(id) ? 0.45 : 1,
+          opacity: dragSubtree?.has(id) ? 0.45 : 1,
         },
       });
     }
     return out;
-  }, [positions, index, scale, drag]);
+  }, [positions, index, scale, dragSubtree]);
 
   // ---- viewport: fit once on load, keep the selection in view
   useEffect(() => {
