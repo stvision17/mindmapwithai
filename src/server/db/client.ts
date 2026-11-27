@@ -13,7 +13,7 @@ export type DB = PgDatabase<PgQueryResultHKT, typeof schema>;
  */
 export function createPool(url: string): Pool {
   const pool = new Pool({ connectionString: url });
-  pool.on("error", (e) => console.error("[db] idle client error", e));
+  pool.on("error", (e) => console.error("[db] idle client error:", e instanceof Error ? e.message : e)); // message only: pg attaches the whole client
   return pool;
 }
 

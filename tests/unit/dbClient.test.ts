@@ -8,7 +8,7 @@ describe("db pool", () => {
     const db = createDb("postgres://u:p@127.0.0.1:1/none");
     const pool = (db as unknown as { $client: import("pg").Pool }).$client;
     expect(() => pool.emit("error", new Error("terminating connection due to administrator command"))).not.toThrow();
-    expect(spy).toHaveBeenCalledWith("[db] idle client error", expect.any(Error));
+    expect(spy).toHaveBeenCalledWith("[db] idle client error:", "terminating connection due to administrator command");
     await pool.end();
     spy.mockRestore();
   });
