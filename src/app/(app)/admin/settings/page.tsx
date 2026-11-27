@@ -2,6 +2,8 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 
 export default function AdminSettingsPage() {
   const [limit, setLimit] = useState("");
@@ -24,23 +26,25 @@ export default function AdminSettingsPage() {
   }
 
   return (
-    <section className="space-y-4">
-      <h1 className="text-xl font-semibold">설정</h1>
-      <form onSubmit={save} className="flex items-end gap-3">
-        <label className="space-y-1 text-sm">
-          <span>AI 월 사용 한도(회)</span>
-          <input
-            name="aiMonthlyLimit"
-            type="number"
-            min={0}
-            value={limit}
-            onChange={(e) => setLimit(e.target.value)}
-            className="block rounded border px-2 py-1"
-          />
-        </label>
-        <Button type="submit">저장</Button>
-      </form>
-      {msg && <p role="status" className="text-sm">{msg}</p>}
+    <section className="space-y-5">
+      <div>
+        <h1 className="text-[1.75rem]">설정</h1>
+        <p className="mt-1 text-muted-foreground">서비스 전체에 적용되는 값이에요.</p>
+      </div>
+      <Card className="max-w-xl p-5">
+        <form onSubmit={save} className="flex flex-wrap items-end gap-3">
+          <label className="min-w-48 flex-1 space-y-1.5">
+            <span className="text-sm font-medium">AI 월 사용 한도(회)</span>
+            <Input name="aiMonthlyLimit" type="number" min={0} value={limit} onChange={(e) => setLimit(e.target.value)} />
+          </label>
+          <Button type="submit">저장</Button>
+        </form>
+        {msg && (
+          <p role="status" className="mt-3 text-sm text-muted-foreground">
+            {msg}
+          </p>
+        )}
+      </Card>
     </section>
   );
 }

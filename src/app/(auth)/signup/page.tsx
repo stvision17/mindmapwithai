@@ -41,27 +41,30 @@ export default function SignupPage() {
   if (done) {
     return (
       <>
-        <h1 className="text-xl font-semibold">가입 신청 완료</h1>
-        <p>관리자 승인 후 로그인할 수 있습니다.</p>
-        <Link href="/login" className="text-sm underline">로그인 화면으로</Link>
+        <h1 className="text-2xl">가입 신청 완료</h1>
+        <p className="text-muted-foreground">관리자 승인 후 로그인할 수 있습니다.</p>
+        <Link href="/login" className="inline-flex min-h-11 items-center text-sm font-semibold text-primary hover:underline">로그인 화면으로</Link>
       </>
     );
   }
 
   return (
     <>
-      <h1 className="text-xl font-semibold">가입 신청</h1>
-      <form onSubmit={onSubmit} className="space-y-3">
+      <div>
+        <h1 className="text-2xl">가입 신청</h1>
+        <p className="mt-1.5 text-muted-foreground">관리자가 승인하면 바로 쓸 수 있어요.</p>
+      </div>
+      <form onSubmit={onSubmit} className="space-y-4">
         <Field label="아이디 (영문 소문자·숫자·_ 3~20자)" name="username" autoComplete="username" required />
         <Field label="닉네임" name="nickname" required maxLength={40} />
         <Field label="비밀번호 (8자 이상)" name="password" type="password" autoComplete="new-password" minLength={8} required />
         <Field label="연락 이메일 (선택)" name="contactEmail" type="email" />
         <Field label="전화번호 (선택)" name="phone" type="tel" />
-        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
-        <Button type="submit" disabled={busy} className="w-full">가입 신청</Button>
+        {error && <p role="alert" className="rounded-lg bg-destructive-soft px-3 py-2 text-sm text-destructive">{error}</p>}
+        <Button type="submit" disabled={busy} size="lg" className="w-full">가입 신청</Button>
       </form>
-      <p className="text-sm">
-        이미 계정이 있으신가요? <Link href="/login" className="underline">로그인</Link>
+      <p className="text-center text-sm text-muted-foreground">
+        이미 계정이 있으신가요? <Link href="/login" className="font-semibold text-primary hover:underline">로그인</Link>
       </p>
     </>
   );

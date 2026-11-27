@@ -36,13 +36,16 @@ export default function ChangePasswordPage() {
 
   return (
     <>
-      <h1 className="text-xl font-semibold">비밀번호 변경</h1>
-      <form onSubmit={onSubmit} className="space-y-3">
+      <div>
+        <h1 className="text-2xl">비밀번호 변경</h1>
+        <p className="mt-1.5 text-muted-foreground">안전을 위해 새 비밀번호를 정해 주세요.</p>
+      </div>
+      <form onSubmit={onSubmit} className="space-y-4">
         <Field label="현재 비밀번호" name="current" type="password" autoComplete="current-password" required />
         <Field label="새 비밀번호 (8자 이상)" name="next" type="password" autoComplete="new-password" minLength={8} required />
         <Field label="새 비밀번호 확인" name="confirm" type="password" autoComplete="new-password" minLength={8} required />
-        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
-        <Button type="submit" disabled={busy} className="w-full">변경</Button>
+        {error && <p role="alert" className="rounded-lg bg-destructive-soft px-3 py-2 text-sm text-destructive">{error}</p>}
+        <Button type="submit" disabled={busy} size="lg" className="w-full">변경</Button>
       </form>
     </>
   );

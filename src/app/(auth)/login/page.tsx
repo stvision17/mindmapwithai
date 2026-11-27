@@ -39,15 +39,18 @@ export default function LoginPage() {
 
   return (
     <>
-      <h1 className="text-xl font-semibold">로그인</h1>
-      <form onSubmit={onSubmit} className="space-y-3">
+      <div>
+        <h1 className="text-2xl">로그인</h1>
+        <p className="mt-1.5 text-muted-foreground">다시 만나서 반가워요.</p>
+      </div>
+      <form onSubmit={onSubmit} className="space-y-4">
         <Field label="아이디" name="username" autoComplete="username" required />
         <Field label="비밀번호" name="password" type="password" autoComplete="current-password" required />
-        {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
-        <Button type="submit" disabled={busy} className="w-full">로그인</Button>
+        {error && <p role="alert" className="rounded-lg bg-destructive-soft px-3 py-2 text-sm text-destructive">{error}</p>}
+        <Button type="submit" disabled={busy} size="lg" className="w-full">로그인</Button>
       </form>
-      <p className="text-sm">
-        계정이 없으신가요? <Link href="/signup" className="underline">가입 신청</Link>
+      <p className="text-center text-sm text-muted-foreground">
+        계정이 없으신가요? <Link href="/signup" className="font-semibold text-primary hover:underline">가입 신청</Link>
       </p>
     </>
   );

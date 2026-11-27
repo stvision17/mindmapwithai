@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/input";
 
 export interface MemberOption {
   userId: string;
@@ -29,19 +31,19 @@ export function ReassignOwner({ projectId, members }: { projectId: string; membe
   }
 
   return (
-    <span className="inline-flex items-center gap-1">
-      <select aria-label="새 소유자" value={target} onChange={(e) => setTarget(e.target.value)} className="border px-1">
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <Select aria-label="새 소유자" value={target} onChange={(e) => setTarget(e.target.value)} className="w-44">
         <option value="">멤버 선택</option>
         {members.map((m) => (
           <option key={m.userId} value={m.userId}>
             {m.username} ({m.role})
           </option>
         ))}
-      </select>
-      <button type="button" disabled={!target} onClick={submit} className="border px-2">
+      </Select>
+      <Button type="button" size="sm" variant="outline" disabled={!target} onClick={submit}>
         소유자로 지정
-      </button>
-      {error && <span role="alert" className="text-red-600">{error}</span>}
+      </Button>
+      {error && <span role="alert" className="text-destructive">{error}</span>}
     </span>
   );
 }

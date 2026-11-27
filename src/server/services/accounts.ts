@@ -239,3 +239,60 @@ export async function setBanned(
     emitUserBanned(userId);
   }
 }
+
+// ---------------------------------------------------------------- own profile
+
+export type Theme = "default" | "kids";
+export interface ProfileInput {
+  theme?: Theme;
+  nickname?: string;
+  contactEmail?: string | null;
+  phone?: string | null;
+}
+
+export interface Profile {
+  username: string;
+  nickname: string;
+  contactEmail: string | null;
+  phone: string | null;
+  theme: Theme;
+}
+
+export async function getProfile(db: DB, userId: string): Promise<Profile> {
+  const [u] = await db
+    .select({ username: user.username, nickname: user.name, contactEmail: user.contactEmail, phone: user.phone, theme: user.theme })
+    .from(user)
+    .where(eq(user.id, userId))
+    .limit(1);
+  if (!u) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
+  return { ...u, username: u.username ?? "" };
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** The user's own editable fields. Omitted fields stay as they are; blank contacts are cleared. */
+export async function updateProfile(db: DB, userId: string, input: ProfileInput): Promise<void> {
+  const set: Partial<typeof user.$inferInsert> = {};
+  if (input.theme !== undefined) {
+    if (input.theme !== "default" && input.theme !== "kids") throw new AppError("VALIDATION", "잘못된 테마입니다");
+    set.theme = input.theme;
+  }
+  if (input.nickname !== undefined) {
+    const n = typeof input.nickname === "string" ? input.nickname.trim() : "";
+    if (!n || n.length > 40) throw new AppError("VALIDATION", "닉네임을 1~40자로 입력하세요");
+    set.name = n;
+  }
+  if (input.contactEmail !== undefined) {
+    const e = typeof input.contactEmail === "string" ? input.contactEmail.trim() : "";
+    if (e && (e.length > 200 || !EMAIL_RE.test(e))) throw new AppError("VALIDATION", "이메일 형식을 확인하세요");
+    set.contactEmail = e || null;
+  }
+  if (input.phone !== undefined) {
+    const p = typeof input.phone === "string" ? input.phone.trim() : "";
+    if (p.length > 40) throw new AppError("VALIDATION", "전화번호는 40자 이내로 입력하세요");
+    set.phone = p || null;
+  }
+  if (!Object.keys(set).length) return;
+  const res = await db.update(user).set(set).where(eq(user.id, userId)).returning({ id: user.id });
+  if (!res.length) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
+}

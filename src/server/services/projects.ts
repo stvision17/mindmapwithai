@@ -299,3 +299,13 @@ export async function listMembers(db: DB, projectId: string) {
     .innerJoin(user, eq(user.id, projectMember.userId))
     .where(eq(projectMember.projectId, projectId));
 }
+
+/** A non-deleted project by id (callers check access separately). */
+export async function getActiveProject(db: DB, projectId: string): Promise<Project | null> {
+  const [p] = await db
+    .select()
+    .from(project)
+    .where(and(eq(project.id, projectId), isNull(project.deletedAt)))
+    .limit(1);
+  return p ?? null;
+}
