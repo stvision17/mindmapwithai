@@ -5,11 +5,13 @@ import { Settings } from "lucide-react";
 import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
 import { getActiveProject, getProjectRole } from "@/server/services/projects";
-import { listMaps } from "@/server/services/maps";
+import { listFolders, listMaps } from "@/server/services/maps";
 import { loadViewData } from "@/server/mapViewData";
 import { canCreateMapInProject } from "@/server/authz/permissions";
 import { buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { MapFilterBar } from "@/components/maps/MapFilterBar";
+import { filterMaps, parseFilters, tagsOf } from "@/lib/mapFilters";
 import { MapListView, ViewSwitch } from "@/components/maps/MapListView";
 import { NewMapDialog } from "@/components/maps/NewMapDialog";
 import { ROLE_LABEL } from "@/lib/format";
@@ -25,8 +27,12 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const db = getRuntime().db;
   const [p, role] = await Promise.all([getActiveProject(db, projectId), getProjectRole(db, me.id, projectId)]);
   if (!p || (!role && me.role !== "admin")) notFound();
-  const maps = await listMaps(db, me.id, { projectId, sort: "updated" });
-  const { view, month, activity } = await loadViewData(db, me.id, await searchParams, new Set(maps.map((m) => m.id)));
+  const sp = await searchParams;
+  const [everything, folders] = await Promise.all([listMaps(db, me.id, { projectId, sort: "updated" }), listFolders(db, me.id, projectId)]);
+  const filters = parseFilters(sp);
+  const maps = filterMaps(everything, filters);
+  const { view, month, activity } = await loadViewData(db, me.id, sp, new Set(maps.map((m) => m.id)));
+  const extra = { tag: filters.tag, fav: filters.fav ? "1" : undefined, folder: filters.folder };
   const basePath = `/projects/${p.id}`;
   const canCreate = canCreateMapInProject(me.role === "admin", role);
 
@@ -56,9 +62,19 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
       </header>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">{maps.length ? `맵 ${maps.length}개 · 최근에 고친 순서` : "맵이 아직 없어요"}</p>
-        <ViewSwitch view={view} basePath={basePath} month={month} />
+        <p className="text-sm text-muted-foreground">{everything.length ? `맵 ${maps.length}개 · 최근에 고친 순서` : "맵이 아직 없어요"}</p>
+        <ViewSwitch view={view} basePath={basePath} month={month} extra={extra} />
       </div>
+
+      <MapFilterBar
+        basePath={basePath}
+        view={view}
+        filters={filters}
+        tags={tagsOf(everything)}
+        folders={folders.map((f) => ({ id: f.id, name: f.name }))}
+        projectId={p.id}
+        canCreateFolder={canCreate}
+      />
 
       <MapListView
         view={view}
@@ -66,8 +82,10 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         activity={activity}
         month={month}
         basePath={basePath}
+        extra={extra}
+        folders={canCreate ? { [p.id]: folders.map((f) => ({ id: f.id, name: f.name })) } : undefined}
         showProject={false}
-        emptyTitle="이 프로젝트에는 아직 맵이 없어요"
+        emptyTitle={everything.length ? "조건에 맞는 맵이 없어요" : "이 프로젝트에는 아직 맵이 없어요"}
         emptyHint={canCreate ? "‘새 맵’을 눌러 템플릿으로 바로 시작해 보세요." : undefined}
       />
     </div>

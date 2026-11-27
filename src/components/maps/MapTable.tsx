@@ -2,12 +2,13 @@ import Link from "next/link";
 import { Users } from "lucide-react";
 import { formatDateTime } from "@/lib/format";
 import { canDeleteMap } from "@/lib/mapViews";
+import type { FolderMap } from "@/lib/mapViews";
 import type { MapListItem } from "@/server/services/maps";
 import { MapGlyph } from "./MapRow";
 import { MapActions } from "./MapActions";
 
 /** Date-sorted list (rows arrive sorted by last update, newest first). */
-export function MapTable({ maps, showProject = true }: { maps: MapListItem[]; showProject?: boolean }) {
+export function MapTable({ maps, showProject = true, folders }: { maps: MapListItem[]; showProject?: boolean; folders?: FolderMap }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-card">
       <table className="w-full min-w-[34rem] border-collapse text-left">
@@ -58,7 +59,11 @@ export function MapTable({ maps, showProject = true }: { maps: MapListItem[]; sh
               <td className="px-3 py-2 text-sm whitespace-nowrap text-muted-foreground tabular-nums">{formatDateTime(m.createdAt)}</td>
               <td className="px-3 py-2 text-sm whitespace-nowrap tabular-nums">{formatDateTime(m.updatedAt)}</td>
               <td className="px-2 py-1">
-                <MapActions key={String(m.isFavorite)} mapId={m.id} isFavorite={m.isFavorite} canDelete={canDeleteMap(m)} className="justify-end" />
+                <MapActions key={String(m.isFavorite)} mapId={m.id} isFavorite={m.isFavorite} canDelete={canDeleteMap(m)}
+              tags={m.tags}
+              folderId={m.folderId}
+              folders={canDeleteMap(m) ? (folders?.[m.projectId] ?? null) : null}
+              canEditTags={m.access !== "viewer"} className="justify-end" />
               </td>
             </tr>
           ))}

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { CalendarDays, LayoutGrid, List, Map as MapIcon, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { ActivityItem } from "@/lib/calendar";
-import { viewHref, type MapView } from "@/lib/mapViews";
+import { viewHref, type FolderMap, type MapView } from "@/lib/mapViews";
 import type { MapListItem } from "@/server/services/maps";
 import { EmptyState } from "@/components/ui/empty";
 import { MapCards } from "./MapCards";
@@ -58,6 +58,7 @@ export function MapListView({
   showProject = true,
   emptyTitle = "아직 맵이 없어요",
   emptyHint,
+  folders,
 }: {
   view: MapView;
   maps: MapListItem[];
@@ -68,6 +69,7 @@ export function MapListView({
   showProject?: boolean;
   emptyTitle?: string;
   emptyHint?: string;
+  folders?: FolderMap;
 }) {
   return (
     <div data-testid="map-view" data-view={view}>
@@ -78,9 +80,9 @@ export function MapListView({
           {emptyHint}
         </EmptyState>
       ) : view === "list" ? (
-        <MapTable maps={maps} showProject={showProject} />
+        <MapTable maps={maps} showProject={showProject} folders={folders} />
       ) : (
-        <MapCards maps={maps} showProject={showProject} />
+        <MapCards maps={maps} showProject={showProject} folders={folders} />
       )}
     </div>
   );

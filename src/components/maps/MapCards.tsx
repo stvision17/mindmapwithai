@@ -3,6 +3,7 @@ import { Users } from "lucide-react";
 import { branchFor } from "@/lib/branch";
 import { formatDateTime, relativeTime } from "@/lib/format";
 import { canDeleteMap } from "@/lib/mapViews";
+import type { FolderMap } from "@/lib/mapViews";
 import type { MapListItem } from "@/server/services/maps";
 import { TEMPLATES, type TemplateKey } from "@/lib/mindmap/templates";
 import { MapGlyph } from "./MapRow";
@@ -12,7 +13,7 @@ function templateLabel(key: string | null): string | null {
   return key && Object.prototype.hasOwnProperty.call(TEMPLATES, key) ? TEMPLATES[key as TemplateKey].label : null;
 }
 
-export function MapCards({ maps, showProject = true }: { maps: MapListItem[]; showProject?: boolean }) {
+export function MapCards({ maps, showProject = true, folders }: { maps: MapListItem[]; showProject?: boolean; folders?: FolderMap }) {
   return (
     <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       {maps.map((m) => {
@@ -48,6 +49,10 @@ export function MapCards({ maps, showProject = true }: { maps: MapListItem[]; sh
               mapId={m.id}
               isFavorite={m.isFavorite}
               canDelete={canDeleteMap(m)}
+              tags={m.tags}
+              folderId={m.folderId}
+              folders={canDeleteMap(m) ? (folders?.[m.projectId] ?? null) : null}
+              canEditTags={m.access !== "viewer"}
               className="absolute top-2 right-2 z-10"
             />
             <div className="mt-auto space-y-1 pt-4 text-sm text-muted-foreground">

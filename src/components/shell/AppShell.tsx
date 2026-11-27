@@ -231,13 +231,13 @@ function NavLink({
 }
 
 function SearchBox() {
-  const q = useSearchParams().get("q") ?? "";
+  const q = useSearchParams().get("query") ?? "";
   return (
-    <form action="/" role="search" className="relative min-w-0 flex-1 lg:max-w-md">
+    <form action="/maps" role="search" className="relative min-w-0 flex-1 lg:max-w-md">
       <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3.5 size-[1.125rem] -translate-y-1/2 text-muted-foreground" />
       <input
         key={q}
-        name="q"
+        name="query"
         type="search"
         defaultValue={q}
         aria-label="맵 검색"

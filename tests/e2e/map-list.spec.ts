@@ -168,3 +168,84 @@ test("route validation: folders, favorite and activity reject bad input", async 
   expect((await page.request.get("/api/maps/activity?from=2026-11-10&to=2026-11-01")).status()).toBe(400);
   expect((await page.request.get("/api/maps/activity?from=2026-11-01&to=2026-12-05")).status()).toBe(200);
 });
+
+test("filter by tag shows only tagged maps", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const a = await newMap(page, projectId, unique("태그있음"));
+  const b = await newMap(page, projectId, unique("태그없음"));
+  await page.goto(`/projects/${projectId}`);
+  const card = page.getByTestId("map-card").filter({ hasText: a.title });
+  await card.getByRole("button", { name: "태그·폴더 편집" }).click();
+  const dialog = page.getByRole("dialog", { name: "태그·폴더 편집" });
+  await dialog.getByLabel("태그").fill("기획, 급함");
+  await dialog.getByRole("button", { name: "저장" }).click();
+  await expect(page.getByTestId("map-card").filter({ hasText: a.title })).toContainText("#기획");
+
+  await page.getByTestId("map-filters").getByRole("link", { name: "#기획" }).click();
+  await expect(page).toHaveURL(/tag=/);
+  await expect(page.getByTestId("map-card")).toHaveCount(1);
+  await expect(page.getByTestId("map-card")).toContainText(a.title);
+  // The filter also applies to the list and calendar views.
+  await page.goto(`/projects/${projectId}?view=list&tag=${encodeURIComponent("기획")}`);
+  await expect(page.getByTestId("map-table-row")).toHaveCount(1);
+  await page.goto(`/projects/${projectId}?view=calendar&tag=${encodeURIComponent("기획")}`);
+  const today = page.locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
+  await expect(today.getByTestId("calendar-entry").filter({ hasText: a.title })).toHaveCount(1);
+  await expect(today.getByTestId("calendar-entry").filter({ hasText: b.title })).toHaveCount(0);
+});
+
+test("favorites-only toggle", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const a = await newMap(page, projectId, unique("별표"));
+  await newMap(page, projectId, unique("일반"));
+  expect((await page.request.put(`/api/maps/${a.id}/favorite`, { data: { on: true } })).ok()).toBeTruthy();
+  await page.goto(`/projects/${projectId}`);
+  await expect(page.getByTestId("map-card")).toHaveCount(2);
+  await page.getByRole("link", { name: "즐겨찾기만" }).click();
+  await expect(page).toHaveURL(/fav=1/);
+  await expect(page.getByTestId("map-card")).toHaveCount(1);
+  await expect(page.getByTestId("map-card")).toContainText(a.title);
+  await page.getByRole("link", { name: "즐겨찾기만" }).click();
+  await expect(page.getByTestId("map-card")).toHaveCount(2);
+});
+
+test("create folder and move map into it then filter by folder", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const a = await newMap(page, projectId, unique("옮길맵"));
+  await newMap(page, projectId, unique("그대로"));
+  await page.goto(`/projects/${projectId}`);
+  await page.getByRole("button", { name: "새 폴더" }).click();
+  await page.getByLabel("폴더 이름").fill("자료");
+  await page.getByRole("button", { name: "폴더 만들기" }).click();
+  const folderChip = page.getByRole("group", { name: "폴더로 거르기" }).getByRole("link", { name: /자료/ });
+  await expect(folderChip).toBeVisible();
+
+  const card = page.getByTestId("map-card").filter({ hasText: a.title });
+  await card.getByRole("button", { name: "태그·폴더 편집" }).click();
+  const dialog = page.getByRole("dialog", { name: "태그·폴더 편집" });
+  await dialog.getByLabel("폴더").selectOption({ label: "자료" });
+  await dialog.getByRole("button", { name: "저장" }).click();
+  await expect(dialog).toBeHidden();
+
+  await folderChip.click();
+  await expect(page).toHaveURL(/folder=/);
+  await expect(page.getByTestId("map-card")).toHaveCount(1);
+  await expect(page.getByTestId("map-card")).toContainText(a.title);
+});
+
+test("top bar search goes to maps page with results", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const a = await newMap(page, projectId, unique("검색대상"));
+  await newMap(page, projectId, unique("다른맵"));
+  await page.goto("/");
+  await page.getByRole("searchbox", { name: "맵 검색" }).fill(a.title);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/maps\?query=/);
+  await expect(page.getByRole("searchbox", { name: "맵 제목·태그 찾기" })).toHaveValue(a.title);
+  await expect(page.getByTestId("map-card")).toHaveCount(1);
+  await expect(page.getByTestId("map-card")).toContainText(a.title);
+});

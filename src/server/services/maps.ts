@@ -27,6 +27,7 @@ export interface MapListItem {
   title: string;
   projectId: string;
   projectName: string;
+  folderId: string | null;
   templateKey: string | null;
   tags: string[];
   createdAt: Date;
@@ -218,6 +219,7 @@ export async function listMaps(db: DB, userId: string, filter: MapFilter): Promi
       title: map.title,
       projectId: map.projectId,
       projectName: project.name,
+      folderId: map.folderId,
       templateKey: map.templateKey,
       tags: map.tags,
       createdAt: map.createdAt,
@@ -241,6 +243,7 @@ export async function listMaps(db: DB, userId: string, filter: MapFilter): Promi
       title: r.title,
       projectId: r.projectId,
       projectName: r.projectName,
+      folderId: r.folderId,
       templateKey: r.templateKey,
       tags: r.tags,
       createdAt: r.createdAt,

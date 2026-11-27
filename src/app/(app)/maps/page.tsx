@@ -5,6 +5,8 @@ import { getRuntime } from "@/server/runtime";
 import { listProjectsForUser } from "@/server/services/projects";
 import { listMaps } from "@/server/services/maps";
 import { loadViewData } from "@/server/mapViewData";
+import { MapFilterBar } from "@/components/maps/MapFilterBar";
+import { filterMaps, parseFilters, tagsOf } from "@/lib/mapFilters";
 import { MapListView, ViewSwitch } from "@/components/maps/MapListView";
 import { MapCards } from "@/components/maps/MapCards";
 import { MapTable } from "@/components/maps/MapTable";
@@ -21,17 +23,19 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
   const rawQuery = sp.query;
   const query = (Array.isArray(rawQuery) ? rawQuery[0] : rawQuery)?.trim() ?? "";
 
-  const [projects, all] = await Promise.all([
+  const filters = parseFilters(sp);
+  const [projects, everything] = await Promise.all([
     listProjectsForUser(db, me.id),
     listMaps(db, me.id, { sort: "updated", query: query || undefined }),
   ]);
+  const all = filterMaps(everything, filters);
   const mine = new Set(projects.map((p) => p.id));
   // Admins can see every map; this page is about "my" work plus what was shared with me.
   const own = all.filter((m) => !m.sharedWithMe && mine.has(m.projectId));
   const shared = all.filter((m) => m.sharedWithMe);
   const creatable = projects.filter((p) => me.role === "admin" || p.myRole !== "viewer");
   const { view, month, activity } = await loadViewData(db, me.id, sp, new Set(all.map((m) => m.id)));
-  const extra = { query: query || undefined };
+  const extra = { query: query || undefined, tag: filters.tag, fav: filters.fav ? "1" : undefined };
 
   return (
     <div className="space-y-6">
@@ -55,6 +59,8 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
         <ViewSwitch view={view} basePath="/maps" month={month} extra={extra} />
       </div>
 
+      <MapFilterBar basePath="/maps" view={view} query={query || undefined} filters={filters} tags={tagsOf(everything)} />
+
       <section aria-labelledby="own-maps" className="space-y-3">
         <h2 id="own-maps" className="text-lg">
           내 맵
@@ -66,8 +72,8 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
           month={month}
           basePath="/maps"
           extra={extra}
-          emptyTitle={query ? "찾는 맵이 없어요" : "아직 맵이 없어요"}
-          emptyHint={query ? "다른 단어로 찾아보세요." : "‘새 맵’으로 첫 맵을 만들어 보세요."}
+          emptyTitle={query || filters.tag || filters.fav ? "찾는 맵이 없어요" : "아직 맵이 없어요"}
+          emptyHint={query || filters.tag || filters.fav ? "검색어나 필터를 바꿔 보세요." : "‘새 맵’으로 첫 맵을 만들어 보세요."}
         />
       </section>
 

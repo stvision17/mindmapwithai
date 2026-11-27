@@ -19,3 +19,6 @@ export function viewHref(base: string, p: { view?: MapView; month?: string; extr
 export function canDeleteMap(m: { access: string; sharedWithMe: boolean }): boolean {
   return m.access === "admin" || (!m.sharedWithMe && (m.access === "owner" || m.access === "editor"));
 }
+
+/** Folders per project id (only passed where the viewer may move maps). */
+export type FolderMap = Record<string, { id: string; name: string }[]>;

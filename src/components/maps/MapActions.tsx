@@ -1,8 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState, useTransition } from "react";
-import { Star, Trash2 } from "lucide-react";
+import { useEffect, useId, useRef, useState, useTransition } from "react";
+import { Star, Tag, Trash2, X } from "lucide-react";
+import { Select } from "@/components/ui/input";
+import { fieldClass } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 const iconBtn =
@@ -14,11 +16,20 @@ export function MapActions({
   isFavorite,
   canDelete,
   className,
+  tags = [],
+  folderId = null,
+  folders = null,
+  canEditTags = false,
 }: {
   mapId: string;
   isFavorite: boolean;
   canDelete: boolean;
   className?: string;
+  tags?: string[];
+  folderId?: string | null;
+  /** Folders of the map's project when the viewer may move it; null hides the folder picker. */
+  folders?: { id: string; name: string }[] | null;
+  canEditTags?: boolean;
 }) {
   const router = useRouter();
   const [fav, setFav] = useState(isFavorite);
@@ -79,6 +90,7 @@ export function MapActions({
       >
         <Star aria-hidden className={cn("size-[1.125rem]", fav && "fill-star text-star")} />
       </button>
+      {(canEditTags || folders) && <EditDialog mapId={mapId} tags={tags} folderId={folderId} folders={folders} canEditTags={canEditTags} />}
       {canDelete &&
         (confirming ? (
           <span className="flex items-center gap-1">
@@ -100,5 +112,117 @@ export function MapActions({
           </button>
         ))}
     </div>
+  );
+}
+
+function EditDialog({
+  mapId,
+  tags,
+  folderId,
+  folders,
+  canEditTags,
+}: {
+  mapId: string;
+  tags: string[];
+  folderId: string | null;
+  folders: { id: string; name: string }[] | null;
+  canEditTags: boolean;
+}) {
+  const router = useRouter();
+  const ref = useRef<HTMLDialogElement>(null);
+  const id = useId();
+  const [text, setText] = useState(tags.join(", "));
+  const [folder, setFolder] = useState(folderId ?? "");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    const body: Record<string, unknown> = {};
+    if (canEditTags) body.tags = text.split(/[,\n]/).map((t) => t.trim().replace(/^#/, "")).filter(Boolean);
+    if (folders) body.folderId = folder || null;
+    const res = await fetch(`/api/maps/${mapId}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }).catch(() => null);
+    setBusy(false);
+    if (!res?.ok) {
+      setError((await res?.json().catch(() => null))?.message ?? "저장하지 못했어요");
+      return;
+    }
+    ref.current?.close();
+    router.refresh();
+  }
+
+  return (
+    <>
+      <button
+        type="button"
+        aria-label="태그·폴더 편집"
+        title="태그·폴더 편집"
+        onClick={() => {
+          setText(tags.join(", "));
+          setFolder(folderId ?? "");
+          setError("");
+          ref.current?.showModal();
+        }}
+        className={iconBtn}
+      >
+        <Tag aria-hidden className="size-[1.125rem]" />
+      </button>
+      <dialog
+        ref={ref}
+        aria-labelledby={id}
+        onClick={(e) => e.target === ref.current && ref.current?.close()}
+        className="m-auto w-[min(26rem,calc(100vw-2rem))] rounded-xl border border-border bg-card p-0 text-card-foreground shadow-raised backdrop:bg-foreground/35"
+      >
+        <form onSubmit={save} className="space-y-4 p-5">
+          <div className="flex items-center justify-between">
+            <h2 id={id} className="text-lg">
+              태그·폴더 편집
+            </h2>
+            <button type="button" aria-label="닫기" onClick={() => ref.current?.close()} className={iconBtn}>
+              <X aria-hidden className="size-5" />
+            </button>
+          </div>
+          {canEditTags && (
+            <label className="block space-y-1.5">
+              <span className="text-sm font-medium">태그</span>
+              <input className={fieldClass} value={text} onChange={(e) => setText(e.target.value)} placeholder="예: 기획, 급함" />
+              <span className="block text-[0.8125rem] text-muted-foreground">쉼표로 구분해요. 태그는 20개까지예요.</span>
+            </label>
+          )}
+          {folders && (
+            <label className="block space-y-1.5">
+              <span className="text-sm font-medium">폴더</span>
+              <Select value={folder} onChange={(e) => setFolder(e.target.value)}>
+                <option value="">폴더 없음</option>
+                {folders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          )}
+          {error && (
+            <p role="alert" className="rounded-lg bg-destructive-soft px-3 py-2 text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => ref.current?.close()} className="inline-flex h-11 cursor-pointer items-center rounded-control border border-input px-4 text-sm font-semibold hover:bg-accent">
+              취소
+            </button>
+            <button type="submit" disabled={busy} className="inline-flex h-11 cursor-pointer items-center rounded-control bg-primary px-4 text-sm font-semibold text-primary-foreground disabled:opacity-50">
+              저장
+            </button>
+          </div>
+        </form>
+      </dialog>
+    </>
   );
 }
