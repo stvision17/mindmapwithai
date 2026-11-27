@@ -14,7 +14,7 @@ const hidden = "!pointer-events-none !opacity-0 !size-px !min-w-0 !min-h-0 !bord
 
 function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
   const a = useEditorActions();
-  const { n, depth, side, hue, width, height, selected, editing, editable, childCount, remote, dropTarget, dragging, pressing } =
+  const { n, depth, side, hue, width, height, selected, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments } =
     data;
   const isRoot = depth === 0;
   const Icon = n.icon ? NODE_ICONS[n.icon]?.Icon : undefined;
@@ -148,6 +148,23 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         >
           {childCount}
         </span>
+      )}
+
+      {comments > 0 && (
+        <button
+          type="button"
+          data-testid="comment-badge"
+          aria-label={`댓글 ${comments}개 보기`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            a.openComments(id);
+          }}
+          className="absolute -top-2.5 -right-2 z-10 inline-flex h-[1.375rem] min-w-[1.375rem] cursor-pointer items-center justify-center gap-0.5 rounded-full border border-border bg-card px-1.5 text-[0.6875rem] font-bold text-foreground shadow-card before:absolute before:-inset-2.5 before:content-['']"
+        >
+          <span aria-hidden>💬</span>
+          <span>{comments}</span>
+        </button>
       )}
 
       {remote.map((r, i) => (

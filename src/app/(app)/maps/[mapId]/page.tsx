@@ -33,7 +33,8 @@ export default async function MapPage({ params }: PageProps<"/maps/[mapId]">) {
       projectName={m.projectName}
       backHref={m.isPersonal ? "/" : `/projects/${m.projectId}`}
       initialReadOnly={!can(m.access, "edit")}
-      me={{ nickname: me.nickname, username: me.username }}
+      me={{ id: me.id, nickname: me.nickname, username: me.username }}
+      canModerate={m.access.isAdmin || m.access.projectRole === "owner"}
     />
   );
 }

@@ -34,6 +34,8 @@ export interface BuildInput {
   remoteByNode: Map<string, readonly RemoteMark[]>;
   drag: { subtree: Set<string>; dx: number; dy: number; target: string | null } | null;
   pressingId: string | null;
+  /** Unresolved comments per node. */
+  commentCounts?: ReadonlyMap<string, number>;
 }
 
 export type NodeCache = Map<string, MindFlowNode>;
@@ -76,6 +78,7 @@ function sameData(a: MindNodeData, b: MindNodeData): boolean {
     a.editing === b.editing &&
     a.editable === b.editable &&
     a.childCount === b.childCount &&
+    a.comments === b.comments &&
     a.dropTarget === b.dropTarget &&
     a.dragging === b.dragging &&
     a.pressing === b.pressing &&
@@ -113,6 +116,7 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
       dropTarget: drag?.target === id,
       dragging,
       pressing: id === input.pressingId,
+      comments: input.commentCounts?.get(id) ?? 0,
     };
 
     const prev = cache.get(id);

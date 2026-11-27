@@ -101,6 +101,16 @@ describe("buildFlowNodes keeps unchanged nodes identical", () => {
     expect(d.find((n) => n.id === "n1")!.position).toEqual({ x: 10 + 30, y: 5 - 22 + 9 });
   });
 
+  it("a comment count change re-renders only that node", () => {
+    const cache: NodeCache = new Map();
+    const a = buildFlowNodes(input(), cache);
+    const b = buildFlowNodes(input({ commentCounts: new Map([["n3", 2]]) }), cache);
+    expect(changed(a, b)).toBe(1);
+    expect(b.find((n) => n.id === "n3")!.data.comments).toBe(2);
+    const c = buildFlowNodes(input({ commentCounts: new Map([["n3", 2]]) }), cache);
+    expect(changed(b, c)).toBe(0);
+  });
+
   it("an edit changes only the edited node; removed nodes leave the cache", () => {
     const cache: NodeCache = new Map();
     const a = buildFlowNodes(input(), cache);

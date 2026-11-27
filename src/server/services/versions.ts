@@ -1,6 +1,6 @@
-import { desc, eq, getTableColumns } from "drizzle-orm";
+import { desc, eq, getTableColumns, inArray } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { map, mapVersion } from "@/server/db/schema";
+import { map, mapVersion, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { can, getMapAccess, type Action } from "@/server/authz/permissions";
 import { getRuntime, type CollabHandle } from "@/server/runtime";
@@ -85,4 +85,19 @@ export async function restoreVersion(db: DB, collab: CollabHandle, userId: strin
   if (current) await insertVersion(db, { mapId: v.mapId, createdBy: userId, label: PRE_RESTORE_LABEL, snapshot: current });
   await collab.replaceDocument(v.mapId, new Uint8Array(v.snapshot));
   await recordMapEdited(db, v.mapId, userId, new Date());
+}
+
+/** `listVersions` plus the creator's nickname (null when the account is gone or it was automatic). */
+export async function listVersionsWithAuthors(
+  db: DB,
+  userId: string,
+  mapId: string,
+): Promise<(VersionRow & { nickname: string | null })[]> {
+  const rows = await listVersions(db, userId, mapId);
+  const ids = [...new Set(rows.map((r) => r.createdBy).filter((x): x is string => !!x))];
+  const names = new Map<string, string>();
+  if (ids.length) {
+    for (const u of await db.select({ id: user.id, name: user.name }).from(user).where(inArray(user.id, ids))) names.set(u.id, u.name);
+  }
+  return rows.map((r) => ({ ...r, nickname: r.createdBy ? (names.get(r.createdBy) ?? null) : null }));
 }

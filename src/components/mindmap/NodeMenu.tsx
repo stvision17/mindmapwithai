@@ -10,7 +10,7 @@ const ITEMS: { key: NodeMenuAction; label: string; Icon: LucideIcon; hint?: stri
   { key: "addChild", label: "자식 추가", Icon: CornerDownRight },
   { key: "addSibling", label: "형제 추가", Icon: ListPlus },
   { key: "decorate", label: "꾸미기", Icon: Palette },
-  { key: "comment", label: "댓글", Icon: MessageCircle, hint: "곧 열려요" },
+  { key: "comment", label: "댓글", Icon: MessageCircle },
   { key: "delete", label: "삭제", Icon: Trash2 },
 ];
 
@@ -19,12 +19,15 @@ export function NodeMenu({
   x,
   y,
   isRoot,
+  editable = true,
   onAction,
   onClose,
 }: {
   x: number;
   y: number;
   isRoot: boolean;
+  /** Viewers only get 댓글. */
+  editable?: boolean;
   onAction: (a: NodeMenuAction) => void;
   onClose: () => void;
 }) {
@@ -63,7 +66,7 @@ export function NodeMenu({
     };
   }, [onClose]);
 
-  const disabled = (k: NodeMenuAction) => k === "comment" || (isRoot && (k === "addSibling" || k === "delete"));
+  const disabled = (k: NodeMenuAction) => k !== "comment" && (!editable || (isRoot && (k === "addSibling" || k === "delete")));
 
   return (
     <div

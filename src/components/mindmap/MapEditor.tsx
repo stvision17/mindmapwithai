@@ -21,8 +21,10 @@ import {
   CloudCheck,
   CloudOff,
   Eye,
+  History,
   LoaderCircle,
   Maximize,
+  MessageCircle,
   Plus,
   Redo2,
   Undo2,
@@ -51,6 +53,8 @@ import { PresenceAvatars, RemoteCursors, usePresence, type RemotePeer } from "./
 import { EditorActionsContext, type EditorActions } from "./editorContext";
 import { BASE, colorVar, nodeWidth } from "./nodeVisuals";
 import { NoAccess } from "./NoAccess";
+import { CommentsPanel, type CommentItem } from "./CommentsPanel";
+import { VersionsPanel } from "./VersionsPanel";
 import { buildFlowNodes, remoteMarks, type NodeCache } from "./flowNodes";
 
 /** Transaction origin of this user's edits; the undo manager tracks only these. */
@@ -67,7 +71,9 @@ export interface MapEditorProps {
   projectName: string;
   backHref: string;
   initialReadOnly: boolean;
-  me: { nickname: string; username: string };
+  me: { id: string; nickname: string; username: string };
+  /** Project owner or admin: may delete anyone's comment. */
+  canModerate: boolean;
 }
 
 export function MapEditor(props: MapEditorProps) {
@@ -174,7 +180,7 @@ type DragState = { id: string; subtree: Set<string>; dx: number; dy: number; tar
 
 // ---------------------------------------------------------------- editor
 
-function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorProps & { collab: CollabDoc }) {
+function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }: MapEditorProps & { collab: CollabDoc }) {
   const { doc, status, readOnly, awareness, unsynced } = collab;
   const editable = !readOnly;
   const rf = useReactFlow<MindFlowNode>();
@@ -216,7 +222,34 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
 
   const sel = selectedId && positions[selectedId] ? selectedId : null;
   const edit = editable && editing && positions[editing.id] ? editing : null;
-  const menuFor = editable && menu && index.has(menu.id) ? menu : null;
+  const menuFor = menu && index.has(menu.id) ? menu : null;
+
+  // ---- comments & version panels
+  const [panel, setPanel] = useState<"comments" | "versions" | null>(null);
+  const [comments, setComments] = useState<CommentItem[]>([]);
+  const [commentsLoaded, setCommentsLoaded] = useState(false);
+  const [commentsTick, setCommentsTick] = useState(0);
+  const refreshComments = useCallback(() => setCommentsTick((t) => t + 1), []);
+  useEffect(() => {
+    let alive = true;
+    fetch(`/api/comments?mapId=${encodeURIComponent(mapId)}`, { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok || !alive) return;
+        const body = (await res.json()) as { comments: CommentItem[] };
+        if (!alive) return;
+        setComments(body.comments);
+        setCommentsLoaded(true);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [mapId, commentsTick]);
+  const commentCounts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const c of comments) if (!c.resolvedAt) m.set(c.nodeId, (m.get(c.nodeId) ?? 0) + 1);
+    return m;
+  }, [comments]);
 
   // ---- undo (only my own edits)
   // Lives as long as the document (one per page); not destroyed on effect cleanup so a
@@ -526,7 +559,7 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
       if (g.kind === "touch") {
         suppressClickUntil.current = Date.now() + 400;
         if (g.armed) {
-          if (live.current.editable) setMenu({ id: g.id, x: e.clientX, y: e.clientY });
+          setMenu({ id: g.id, x: e.clientX, y: e.clientY });
         } else {
           tapNode(g.id);
         }
@@ -600,7 +633,7 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
       nodeContextMenu(e, id) {
         e.preventDefault();
         e.stopPropagation();
-        if (lastPointer.current !== "mouse" || !live.current.editable) return;
+        if (lastPointer.current !== "mouse") return;
         setSelectedId(id);
         setMenu({ id, x: e.clientX, y: e.clientY });
       },
@@ -638,8 +671,14 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
         const n = live.current.index.get(id)?.node;
         if (n) patchNode(id, { collapsed: !n.collapsed });
       },
+      openComments(id) {
+        setSelectedId(id);
+        setMenu(null);
+        setPanel("comments");
+        refreshComments();
+      },
     }),
-    [doc, focusCanvas, patchNode, run, startEdit],
+    [doc, focusCanvas, patchNode, refreshComments, run, startEdit],
   );
 
   // ---- cursor presence (mouse/pen only; a finger isn't a cursor)
@@ -672,10 +711,11 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
           remoteByNode,
           drag,
           pressingId: pressing,
+          commentCounts,
         },
         nodeCache,
       ),
-    [positions, index, widths, scale, drag, sel, edit, editable, remoteByNode, pressing, nodeCache],
+    [positions, index, widths, scale, drag, sel, edit, editable, remoteByNode, pressing, commentCounts, nodeCache],
   );
 
   // Edges only care which subtree is being dragged, not every pointer move.
@@ -728,11 +768,26 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
   const showTools = editable && !!sel && !edit && !drag && !menuFor;
   const plusSide = positions[sel ?? ""]?.side === "left" ? Position.Left : Position.Right;
 
+  const jumpToNode = useCallback(
+    (id: string) => {
+      const p = live.current.positions[id];
+      if (!p) return;
+      setSelectedId(id);
+      void rf.setCenter(p.x + (live.current.widths.get(id) ?? 0) / 2, p.y, { zoom: Math.max(rf.getZoom(), 0.8), duration: 250 });
+    },
+    [rf],
+  );
+  const nodeLabel = useCallback((id: string) => index.get(id)?.node.text ?? null, [index]);
+
   const onMenuAction = (a: NodeMenuAction) => {
     const id = menuFor?.id;
     setMenu(null);
     if (!id) return;
-    if (a === "addChild") addChildTo(id);
+    if (a === "comment") {
+      setSelectedId(id);
+      setPanel("comments");
+      refreshComments();
+    } else if (a === "addChild") addChildTo(id);
     else if (a === "addSibling") addSiblingOf(id);
     else if (a === "delete") removeNode(id);
     else if (a === "decorate") {
@@ -763,6 +818,14 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
             보기 전용
           </span>
         )}
+        <div className="flex shrink-0 items-center">
+          <IconButton label="댓글" onClick={() => setPanel((p) => (p === "comments" ? null : "comments"))}>
+            <MessageCircle aria-hidden className="size-5" />
+          </IconButton>
+          <IconButton label="버전 기록" onClick={() => setPanel((p) => (p === "versions" ? null : "versions"))}>
+            <History aria-hidden className="size-5" />
+          </IconButton>
+        </div>
         {editable && (
           <div className="flex shrink-0 items-center">
             <IconButton label="실행 취소" onClick={undo} disabled={!stacks.undo}>
@@ -882,10 +945,27 @@ function Editor({ mapId, title, projectName, backHref, me, collab }: MapEditorPr
           x={menuFor.x}
           y={menuFor.y}
           isRoot={menuFor.id === rootId}
+          editable={editable}
           onAction={onMenuAction}
           onClose={() => setMenu(null)}
         />
       )}
+      {panel === "comments" && (
+        <CommentsPanel
+          mapId={mapId}
+          comments={comments}
+          loaded={commentsLoaded}
+          targetId={sel}
+          nodeLabel={nodeLabel}
+          meId={me.id}
+          canEdit={editable}
+          canModerate={canModerate}
+          onJump={jumpToNode}
+          onChanged={refreshComments}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === "versions" && <VersionsPanel mapId={mapId} canEdit={editable} onClose={() => setPanel(null)} />}
     </EditorActionsContext.Provider>
   );
 }

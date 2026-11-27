@@ -26,6 +26,8 @@ export type MindNodeData = {
   dropTarget: boolean;
   dragging: boolean;
   pressing: boolean;
+  /** Unresolved comment count. */
+  comments: number;
 };
 
 /** Callbacks from nodes to the editor (kept out of node data so data stays cheap to diff). */
@@ -38,6 +40,7 @@ export interface EditorActions {
   cancelEdit(id: string): void;
   toggleChecked(id: string): void;
   toggleCollapse(id: string): void;
+  openComments(id: string): void;
 }
 
 export const EditorActionsContext = createContext<EditorActions | null>(null);
