@@ -261,7 +261,7 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_ACTIVITY_DAYS = 62;
 
 /** 'YYYY-MM-DD' that is a real calendar date (rejects 2026-13-45, 2026-02-30). */
-function isRealDay(s: unknown): s is string {
+export function isRealDay(s: unknown): s is string {
   if (typeof s !== "string" || !DAY.test(s)) return false;
   const d = new Date(`${s}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;

@@ -61,6 +61,23 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         </div>
       </header>
 
+      {role && (
+        <nav aria-label="프로젝트 화면" className="inline-flex rounded-control border border-input bg-card p-0.5">
+          <span
+            aria-current="page"
+            className="inline-flex h-10 min-w-20 items-center justify-center rounded-[calc(var(--control-radius)-2px)] bg-primary-soft px-3 text-sm font-semibold text-primary-soft-foreground pointer-coarse:h-11"
+          >
+            맵
+          </span>
+          <Link
+            href={`/schedule?project=${p.id}`}
+            className="inline-flex h-10 min-w-20 items-center justify-center rounded-[calc(var(--control-radius)-2px)] px-3 text-sm font-semibold text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:h-11"
+          >
+            일정
+          </Link>
+        </nav>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">{everything.length ? `맵 ${maps.length}개 · 최근에 고친 순서` : "맵이 아직 없어요"}</p>
         <ViewSwitch view={view} basePath={basePath} month={month} extra={extra} />

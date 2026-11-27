@@ -5,6 +5,9 @@ import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
 import { listProjectsForUser } from "@/server/services/projects";
 import { listMaps } from "@/server/services/maps";
+import { listUpcoming } from "@/server/services/schedule";
+import { periodLabel, STATUS_LABEL } from "@/lib/schedule";
+import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Panel } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty";
@@ -20,10 +23,11 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const raw = (await searchParams).q;
   const q = (Array.isArray(raw) ? raw[0] : raw)?.trim() ?? "";
 
-  const [projects, maps, found] = await Promise.all([
+  const [projects, maps, found, upcoming] = await Promise.all([
     listProjectsForUser(db, me.id),
     listMaps(db, me.id, { sort: "updated" }),
     q ? listMaps(db, me.id, { sort: "updated", query: q }) : Promise.resolve(null),
+    listUpcoming(db, me.id),
   ]);
   // Admins see every map through listMaps; the dashboard is about "my" work.
   const mine = new Set(projects.map((p) => p.id));
@@ -96,10 +100,36 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
         </Panel>
 
         <div className="space-y-6">
-          <Panel title="다가오는 일정">
-            <EmptyState Icon={CalendarDays} title="다가오는 일정이 없어요" className="py-6">
-              일정에 할 일을 넣으면 여기에 모아 보여 드려요.
-            </EmptyState>
+          <Panel title="다가오는 일정" description="앞으로 2주 안에 있는 일정이에요">
+            {upcoming.length ? (
+              <>
+                <ul className="-mx-2 divide-y divide-border/70" data-testid="upcoming-list">
+                  {upcoming.slice(0, 6).map((i) => (
+                    <li key={i.id}>
+                      <Link
+                        href={`/schedule?project=${i.projectId}`}
+                        className="flex min-h-12 items-center justify-between gap-3 rounded-lg px-2 py-2 hover:bg-accent"
+                      >
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-semibold">{i.title}</span>
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {periodLabel(i.startDate, i.endDate)} · {i.projectName}
+                          </span>
+                        </span>
+                        <Badge tone={i.status === "in_progress" ? "primary" : "neutral"}>{STATUS_LABEL[i.status]}</Badge>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+                <Link href="/schedule" className="mt-1 inline-flex min-h-11 items-center px-1 text-sm font-medium text-primary hover:underline">
+                  일정 모두 보기
+                </Link>
+              </>
+            ) : (
+              <EmptyState Icon={CalendarDays} title="다가오는 일정이 없어요" className="py-6">
+                일정에 할 일을 넣으면 여기에 모아 보여 드려요.
+              </EmptyState>
+            )}
           </Panel>
           <Panel title="즐겨찾기">
             {favorites.length ? (

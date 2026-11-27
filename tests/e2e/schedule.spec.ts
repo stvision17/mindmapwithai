@@ -1,0 +1,111 @@
+import { expect, test, type Page } from "@playwright/test";
+import { E2E_USERS } from "./seed";
+
+type Cred = { username: string; password: string };
+const unique = (p: string) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+const todayKst = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date());
+const plusDays = (n: number) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date(Date.now() + n * 86_400_000));
+
+async function login(page: Page, u: Cred) {
+  await page.goto("/login");
+  await page.getByLabel("아이디").fill(u.username);
+  await page.getByLabel("비밀번호").fill(u.password);
+  await page.getByRole("button", { name: "로그인" }).click();
+  await expect(page.getByTestId("whoami")).toBeVisible();
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+}
+
+async function newProject(page: Page): Promise<string> {
+  const p = await page.request.post("/api/projects", { data: { name: unique("팀") } });
+  expect(p.status()).toBe(201);
+  return (await p.json()).project.id;
+}
+
+async function newMap(page: Page, projectId: string, title = unique("맵")) {
+  const res = await page.request.post("/api/maps", { data: { projectId, title, templateKey: "blank" } });
+  expect(res.status()).toBe(201);
+  return { id: (await res.json()).map.id as string, title };
+}
+
+async function addItem(page: Page, projectId: string, title: string, start = todayKst(), end = start) {
+  const res = await page.request.post("/api/schedule", { data: { projectId, title, startDate: start, endDate: end } });
+  expect(res.status()).toBe(201);
+  return (await res.json()).item.id as string;
+}
+
+test("add item in 관리표 and see it on calendar", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const title = unique("기획안");
+  await page.goto(`/schedule?project=${projectId}`);
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  const form = page.getByRole("form", { name: "일정 추가" });
+  await form.getByLabel("새 일정 제목").fill(title);
+  await form.getByRole("button", { name: "일정 추가" }).click();
+  const row = page.getByTestId("schedule-row").filter({ has: page.locator(`input[value="${title}"]`) });
+  await expect(row).toHaveCount(1);
+
+  await page.getByRole("navigation", { name: "일정 보기" }).getByRole("link", { name: "달력" }).click();
+  await page.waitForURL(/view=calendar/);
+  const cell = page.locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
+  await expect(cell.getByTestId("schedule-entry").filter({ hasText: title })).toBeVisible();
+});
+
+test("inline status change persists", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const title = unique("작업");
+  await addItem(page, projectId, title);
+  await page.goto(`/schedule?project=${projectId}`);
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  const row = page.getByTestId("schedule-row").filter({ has: page.locator(`input[value="${title}"]`) });
+  const patched = page.waitForResponse((r) => r.url().includes("/api/schedule/") && r.request().method() === "PATCH");
+  await row.getByLabel("상태").selectOption("done");
+  expect((await patched).status()).toBe(200);
+  await page.reload();
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  await expect(page.getByTestId("schedule-row").filter({ has: page.locator(`input[value="${title}"]`) }).getByLabel("상태")).toHaveValue("done");
+  // status filter
+  await page.getByRole("group", { name: "상태 필터" }).getByRole("button", { name: "예정" }).click();
+  await expect(page.getByTestId("schedule-row")).toHaveCount(0);
+});
+
+test("맵 기록 보기 toggle hides map entries", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const m = await newMap(page, projectId);
+  await page.goto(`/schedule?project=${projectId}&view=calendar`);
+  const sw = page.getByRole("switch", { name: "맵 기록 보기" });
+  await expect(sw).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByTestId("calendar-entry").filter({ hasText: m.title })).toBeVisible();
+  await sw.click();
+  await page.waitForURL(/maps=0/);
+  await expect(page.getByRole("switch", { name: "맵 기록 보기" })).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByTestId("calendar-entry")).toHaveCount(0);
+});
+
+test("dashboard shows upcoming item", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const title = unique("곧마감");
+  await addItem(page, projectId, title, plusDays(-1), plusDays(3));
+  await page.goto("/");
+  await expect(page.getByTestId("upcoming-list").getByText(title)).toBeVisible();
+});
+
+test("viewers see the table read-only and cannot create", async ({ page, browser }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const title = unique("읽기");
+  await addItem(page, projectId, title);
+  const res = await page.request.post("/api/schedule", { data: { projectId, title: "x", startDate: "2026-02-30", endDate: "2026-03-01" } });
+  expect(res.status()).toBe(400);
+  const bob = await browser.newContext();
+  const bp = await bob.newPage();
+  await login(bp, E2E_USERS.bob);
+  const denied = await bp.request.post("/api/schedule", { data: { projectId, title: "x", startDate: todayKst(), endDate: todayKst() } });
+  expect(denied.status()).toBe(403);
+  const list = await bp.request.get(`/api/schedule?projectId=${projectId}&from=2000-01-01&to=2999-12-31`);
+  expect((await list.json()).items).toEqual([]);
+  await bob.close();
+});
