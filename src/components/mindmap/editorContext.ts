@@ -1,0 +1,52 @@
+"use client";
+
+import { createContext, useContext } from "react";
+import type { NodeData } from "@/lib/mindmap/doc";
+
+export interface RemoteMark {
+  clientId: number;
+  name: string;
+  /** CSS colour (a theme token var). */
+  color: string;
+}
+
+export type MindNodeData = {
+  n: NodeData;
+  depth: number;
+  side: "left" | "right" | "root";
+  /** CSS colour of the branch this node belongs to. */
+  hue: string;
+  width: number;
+  height: number;
+  selected: boolean;
+  editing: boolean;
+  editable: boolean;
+  childCount: number;
+  remote: RemoteMark[];
+  dropTarget: boolean;
+  dragging: boolean;
+  pressing: boolean;
+  /** Unresolved comment count. */
+  comments: number;
+};
+
+/** Callbacks from nodes to the editor (kept out of node data so data stays cheap to diff). */
+export interface EditorActions {
+  nodePointerDown(e: React.PointerEvent, id: string): void;
+  nodeClick(e: React.MouseEvent, id: string): void;
+  nodeDoubleClick(e: React.MouseEvent, id: string): void;
+  nodeContextMenu(e: React.MouseEvent, id: string): void;
+  commitEdit(id: string, text: string): void;
+  cancelEdit(id: string): void;
+  toggleChecked(id: string): void;
+  toggleCollapse(id: string): void;
+  openComments(id: string): void;
+}
+
+export const EditorActionsContext = createContext<EditorActions | null>(null);
+
+export function useEditorActions(): EditorActions {
+  const a = useContext(EditorActionsContext);
+  if (!a) throw new Error("EditorActionsContext missing");
+  return a;
+}
