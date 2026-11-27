@@ -255,14 +255,26 @@ export async function listMaps(db: DB, userId: string, filter: MapFilter): Promi
 // ---------------------------------------------------------------- activity
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_ACTIVITY_DAYS = 62;
+
+/** 'YYYY-MM-DD' that is a real calendar date (rejects 2026-13-45, 2026-02-30). */
+function isRealDay(s: unknown): s is string {
+  if (typeof s !== "string" || !DAY.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
 
 export async function listMapActivity(
   db: DB,
   userId: string,
   range: { from: string; to: string },
 ): Promise<{ day: string; mapId: string; title: string; kind: "created" | "edited" }[]> {
-  if (!DAY.test(range?.from ?? "") || !DAY.test(range?.to ?? "")) {
+  if (!isRealDay(range?.from) || !isRealDay(range?.to)) {
     throw new AppError("VALIDATION", "날짜 형식은 YYYY-MM-DD 입니다");
+  }
+  const span = (Date.parse(range.to) - Date.parse(range.from)) / 86_400_000;
+  if (span < 0 || span > MAX_ACTIVITY_DAYS) {
+    throw new AppError("VALIDATION", `조회 기간은 시작일부터 ${MAX_ACTIVITY_DAYS}일 이내여야 합니다`);
   }
   const u = await activeUser(db, userId);
   if (!u) return [];

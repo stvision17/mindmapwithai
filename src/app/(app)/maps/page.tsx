@@ -1,0 +1,84 @@
+import { headers } from "next/headers";
+import { Search } from "lucide-react";
+import { requireUser } from "@/server/auth/session";
+import { getRuntime } from "@/server/runtime";
+import { listProjectsForUser } from "@/server/services/projects";
+import { listMaps } from "@/server/services/maps";
+import { loadViewData } from "@/server/mapViewData";
+import { MapListView, ViewSwitch } from "@/components/maps/MapListView";
+import { MapCards } from "@/components/maps/MapCards";
+import { MapTable } from "@/components/maps/MapTable";
+import { NewMapDialog } from "@/components/maps/NewMapDialog";
+import { fieldClass } from "@/components/ui/input";
+
+export const dynamic = "force-dynamic";
+export const metadata = { title: "맵" };
+
+export default async function MapsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const me = await requireUser(await headers());
+  const db = getRuntime().db;
+  const sp = await searchParams;
+  const rawQuery = sp.query;
+  const query = (Array.isArray(rawQuery) ? rawQuery[0] : rawQuery)?.trim() ?? "";
+
+  const [projects, all] = await Promise.all([
+    listProjectsForUser(db, me.id),
+    listMaps(db, me.id, { sort: "updated", query: query || undefined }),
+  ]);
+  const mine = new Set(projects.map((p) => p.id));
+  // Admins can see every map; this page is about "my" work plus what was shared with me.
+  const own = all.filter((m) => !m.sharedWithMe && mine.has(m.projectId));
+  const shared = all.filter((m) => m.sharedWithMe);
+  const creatable = projects.filter((p) => me.role === "admin" || p.myRole !== "viewer");
+  const { view, month, activity } = await loadViewData(db, me.id, sp, new Set(all.map((m) => m.id)));
+  const extra = { query: query || undefined };
+
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-[1.75rem]">맵</h1>
+          <p className="mt-1 text-muted-foreground">내 프로젝트의 맵과 공유받은 맵을 한곳에서 봐요.</p>
+        </div>
+        {creatable.length > 0 && (
+          <NewMapDialog projects={creatable.map((p) => ({ id: p.id, name: p.name, isPersonal: p.isPersonal }))} defaultProjectId={creatable[0].id} />
+        )}
+      </header>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <form action="/maps" role="search" className="relative min-w-0 flex-1 sm:max-w-sm">
+          {view !== "cards" && <input type="hidden" name="view" value={view} />}
+          {view === "calendar" && <input type="hidden" name="month" value={month} />}
+          <Search aria-hidden className="pointer-events-none absolute top-1/2 left-3.5 size-[1.125rem] -translate-y-1/2 text-muted-foreground" />
+          <input key={query} type="search" name="query" defaultValue={query} aria-label="맵 제목·태그 찾기" placeholder="제목이나 태그로 찾기" className={`${fieldClass} pl-10`} />
+        </form>
+        <ViewSwitch view={view} basePath="/maps" month={month} extra={extra} />
+      </div>
+
+      <section aria-labelledby="own-maps" className="space-y-3">
+        <h2 id="own-maps" className="text-lg">
+          내 맵
+        </h2>
+        <MapListView
+          view={view}
+          maps={own}
+          activity={activity}
+          month={month}
+          basePath="/maps"
+          extra={extra}
+          emptyTitle={query ? "찾는 맵이 없어요" : "아직 맵이 없어요"}
+          emptyHint={query ? "다른 단어로 찾아보세요." : "‘새 맵’으로 첫 맵을 만들어 보세요."}
+        />
+      </section>
+
+      {shared.length > 0 && (
+        <section aria-labelledby="shared-maps" className="space-y-3">
+          <h2 id="shared-maps" className="text-lg">
+            공유받은 맵
+          </h2>
+          {view === "list" ? <MapTable maps={shared} /> : <MapCards maps={shared} />}
+        </section>
+      )}
+    </div>
+  );
+}

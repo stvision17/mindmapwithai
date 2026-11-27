@@ -5,7 +5,7 @@ import { relativeTime } from "@/lib/format";
 import type { MapListItem } from "@/server/services/maps";
 
 /** Small mind-map glyph tinted by the map's project. */
-function MapGlyph({ seed }: { seed: string }) {
+export function MapGlyph({ seed }: { seed: string }) {
   const hue = `var(--branch-${branchFor(seed)})`;
   return (
     <span

@@ -19,3 +19,11 @@ export function todayLabel(now = new Date()): string {
 }
 
 export const ROLE_LABEL = { owner: "소유자", editor: "편집자", viewer: "보기 전용" } as const;
+
+/** "11월 27일 14:05" in KST (year added when it is not the current one). */
+export function formatDateTime(d: Date, now = new Date()): string {
+  const sameYear = d.toLocaleDateString("en-CA", { timeZone: KST, year: "numeric" }) === now.toLocaleDateString("en-CA", { timeZone: KST, year: "numeric" });
+  const date = d.toLocaleDateString("ko-KR", { timeZone: KST, year: sameYear ? undefined : "numeric", month: "long", day: "numeric" });
+  const time = d.toLocaleTimeString("ko-KR", { timeZone: KST, hour: "2-digit", minute: "2-digit", hour12: false });
+  return `${date} ${time}`;
+}

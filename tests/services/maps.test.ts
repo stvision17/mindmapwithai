@@ -147,12 +147,24 @@ describe("maps service", () => {
     expect(acts.filter((a) => a.mapId === m.id && a.kind === "edited")).toHaveLength(1);
   });
 
+  it("listMapActivity rejects impossible dates, reversed and over-long ranges", async () => {
+    const u = await mk("u");
+    const bad = [
+      { from: "2026-13-45", to: "2026-13-46" },
+      { from: "2026-02-30", to: "2026-03-01" },
+      { from: "2026-11-10", to: "2026-11-01" },
+      { from: "2026-01-01", to: "2026-12-31" },
+    ];
+    for (const r of bad) await expect(listMapActivity(db, u.id, r)).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(listMapActivity(db, u.id, { from: "2026-11-01", to: "2026-12-05" })).resolves.toEqual([]);
+  });
+
   it("listMapActivity hides maps the user cannot access", async () => {
     const a = await mk("a");
     const b = await mk("b");
     const m = await createMap(db, a.id, { title: "secret", templateKey: "blank" });
     await recordMapEdited(db, m.id, a.id, new Date("2026-04-01T01:00:00Z"));
-    const acts = await listMapActivity(db, b.id, { from: "2026-01-01", to: "2026-12-31" });
+    const acts = await listMapActivity(db, b.id, { from: "2026-04-01", to: "2026-04-30" });
     expect(acts.find((x) => x.mapId === m.id)).toBeUndefined();
   });
 

@@ -7,11 +7,13 @@ import {
   CalendarDays,
   FolderClosed,
   House,
+  Map as MapIcon,
   LogOut,
   Menu,
   Search,
   Settings,
   ShieldCheck,
+  Trash2,
   User,
   X,
   type LucideIcon,
@@ -48,7 +50,9 @@ function navItems(isAdmin: boolean): NavItem[] {
   const items: NavItem[] = [
     { href: "/", label: "대시보드", Icon: House, match: (p) => p === "/" },
     { href: "/projects", label: "프로젝트", Icon: FolderClosed, match: (p) => under(p, "/projects") },
+    { href: "/maps", label: "맵", Icon: MapIcon, match: (p) => p === "/maps" },
     { href: "/schedule", label: "일정", Icon: CalendarDays, match: (p) => under(p, "/schedule") },
+    { href: "/trash", label: "휴지통", Icon: Trash2, match: (p) => under(p, "/trash") },
   ];
   if (isAdmin) items.push({ href: "/admin/users", label: "관리자", Icon: ShieldCheck, match: (p) => under(p, "/admin") });
   return items;
@@ -80,7 +84,7 @@ export function AppShell({
   }, [open]);
 
   // The map editor is a full-screen canvas with its own top bar.
-  if (under(pathname, "/maps")) return <div className="flex h-dvh flex-col overflow-hidden">{children}</div>;
+  if (pathname.startsWith("/maps/")) return <div className="flex h-dvh flex-col overflow-hidden">{children}</div>;
 
   return (
     <div className="flex min-h-dvh">

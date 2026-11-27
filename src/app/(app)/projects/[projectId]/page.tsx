@@ -1,24 +1,24 @@
 import Link from "next/link";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
-import { Map as MapIcon, Settings } from "lucide-react";
+import { Settings } from "lucide-react";
 import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
 import { getActiveProject, getProjectRole } from "@/server/services/projects";
 import { listMaps } from "@/server/services/maps";
+import { loadViewData } from "@/server/mapViewData";
+import { canCreateMapInProject } from "@/server/authz/permissions";
 import { buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Panel } from "@/components/ui/card";
-import { EmptyState } from "@/components/ui/empty";
-import { MapRow } from "@/components/maps/MapRow";
+import { MapListView, ViewSwitch } from "@/components/maps/MapListView";
+import { NewMapDialog } from "@/components/maps/NewMapDialog";
 import { ROLE_LABEL } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
 const UUID = /^[0-9a-f-]{36}$/i;
 
-// Project overview; the full map list views (cards, table, calendar) replace this later.
-export default async function ProjectPage({ params }: PageProps<"/projects/[projectId]">) {
+export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[projectId]">) {
   const me = await requireUser(await headers());
   const { projectId } = await params;
   if (!UUID.test(projectId)) notFound();
@@ -26,6 +26,9 @@ export default async function ProjectPage({ params }: PageProps<"/projects/[proj
   const [p, role] = await Promise.all([getActiveProject(db, projectId), getProjectRole(db, me.id, projectId)]);
   if (!p || (!role && me.role !== "admin")) notFound();
   const maps = await listMaps(db, me.id, { projectId, sort: "updated" });
+  const { view, month, activity } = await loadViewData(db, me.id, await searchParams, new Set(maps.map((m) => m.id)));
+  const basePath = `/projects/${p.id}`;
+  const canCreate = canCreateMapInProject(me.role === "admin", role);
 
   return (
     <div className="space-y-6">
@@ -41,24 +44,32 @@ export default async function ProjectPage({ params }: PageProps<"/projects/[proj
             {role && <Badge tone="primary">{p.isPersonal ? "개인" : ROLE_LABEL[role]}</Badge>}
           </h1>
         </div>
-        {role && (
-          <Link href={`/projects/${p.id}/settings`} className={buttonVariants({ variant: "outline" })}>
-            <Settings aria-hidden />
-            {p.isPersonal ? "정보" : "멤버·설정"}
-          </Link>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {role && (
+            <Link href={`/projects/${p.id}/settings`} className={buttonVariants({ variant: "outline" })}>
+              <Settings aria-hidden />
+              {p.isPersonal ? "정보" : "멤버·설정"}
+            </Link>
+          )}
+          {canCreate && <NewMapDialog projects={[{ id: p.id, name: p.name, isPersonal: p.isPersonal }]} lockedProjectId={p.id} />}
+        </div>
       </header>
-      <Panel title="맵" description={maps.length ? `${maps.length}개` : undefined}>
-        {maps.length ? (
-          <ul className="-mx-2 divide-y divide-border/70">
-            {maps.map((m) => (
-              <MapRow key={m.id} m={m} showProject={false} />
-            ))}
-          </ul>
-        ) : (
-          <EmptyState Icon={MapIcon} title="이 프로젝트에는 아직 맵이 없어요" />
-        )}
-      </Panel>
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">{maps.length ? `맵 ${maps.length}개 · 최근에 고친 순서` : "맵이 아직 없어요"}</p>
+        <ViewSwitch view={view} basePath={basePath} month={month} />
+      </div>
+
+      <MapListView
+        view={view}
+        maps={maps}
+        activity={activity}
+        month={month}
+        basePath={basePath}
+        showProject={false}
+        emptyTitle="이 프로젝트에는 아직 맵이 없어요"
+        emptyHint={canCreate ? "‘새 맵’을 눌러 템플릿으로 바로 시작해 보세요." : undefined}
+      />
     </div>
   );
 }
