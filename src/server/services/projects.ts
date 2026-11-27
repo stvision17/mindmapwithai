@@ -68,6 +68,12 @@ async function ownerCount(db: DB, projectId: string): Promise<number> {
   return rows.length;
 }
 
+/** Serialises membership changes per project (row lock held until the tx ends). */
+async function lockProject(db: DB, projectId: string): Promise<void> {
+  const rows = await db.select({ id: project.id }).from(project).where(eq(project.id, projectId)).for("update");
+  if (!rows.length) throw new AppError("NOT_FOUND", "프로젝트를 찾을 수 없습니다");
+}
+
 const personalError = () => new AppError("PERSONAL_PROJECT", "개인 프로젝트는 멤버를 둘 수 없습니다");
 
 async function memberIds(db: DB, projectId: string): Promise<string[]> {
@@ -134,12 +140,13 @@ export async function setMemberRole(
   role: ProjectRole,
 ): Promise<void> {
   if (!ROLES.includes(role)) throw new AppError("VALIDATION", "잘못된 역할입니다");
-  const p = await requireOwner(db, actorId, projectId);
-  if (p.isPersonal) throw personalError();
   const [target] = await db.select({ id: user.id }).from(user).where(eq(user.id, targetUserId)).limit(1);
   if (!target) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
   await db.transaction(async (tx) => {
     const t = tx as unknown as DB;
+    await lockProject(t, projectId);
+    const p = await requireOwner(t, actorId, projectId);
+    if (p.isPersonal) throw personalError();
     const current = await rawRole(t, targetUserId, projectId);
     if (current === "owner" && role !== "owner" && (await ownerCount(t, projectId)) <= 1) {
       throw new AppError("LAST_OWNER", "마지막 소유자의 역할은 낮출 수 없습니다");
@@ -154,11 +161,12 @@ export async function setMemberRole(
 
 /** Owner hands ownership to an existing member; the actor becomes editor. */
 export async function transferOwnership(db: DB, actorId: string, projectId: string, toUserId: string): Promise<void> {
-  const p = await requireOwner(db, actorId, projectId);
-  if (p.isPersonal) throw personalError();
   if (toUserId === actorId) throw new AppError("VALIDATION", "자기 자신에게는 넘길 수 없습니다");
   await db.transaction(async (tx) => {
     const t = tx as unknown as DB;
+    await lockProject(t, projectId);
+    const p = await requireOwner(t, actorId, projectId);
+    if (p.isPersonal) throw personalError();
     if (!(await rawRole(t, toUserId, projectId))) {
       throw new AppError("NOT_FOUND", "대상이 프로젝트 멤버가 아닙니다");
     }
@@ -175,9 +183,16 @@ export async function transferOwnership(db: DB, actorId: string, projectId: stri
   emitAccessChanged({ userId: actorId, projectId });
 }
 
-async function dropMember(db: DB, projectId: string, targetUserId: string): Promise<void> {
+async function dropMember(
+  db: DB,
+  projectId: string,
+  targetUserId: string,
+  check: (t: DB) => Promise<void>,
+): Promise<void> {
   await db.transaction(async (tx) => {
     const t = tx as unknown as DB;
+    await lockProject(t, projectId);
+    await check(t);
     const current = await rawRole(t, targetUserId, projectId);
     if (!current) throw new AppError("NOT_FOUND", "멤버를 찾을 수 없습니다");
     if (current === "owner" && (await ownerCount(t, projectId)) <= 1) {
@@ -191,16 +206,18 @@ async function dropMember(db: DB, projectId: string, targetUserId: string): Prom
 }
 
 export async function removeMember(db: DB, actorId: string, projectId: string, targetUserId: string): Promise<void> {
-  const p = await requireOwner(db, actorId, projectId);
-  if (p.isPersonal) throw personalError();
-  await dropMember(db, projectId, targetUserId);
+  await dropMember(db, projectId, targetUserId, async (t) => {
+    const p = await requireOwner(t, actorId, projectId);
+    if (p.isPersonal) throw personalError();
+  });
 }
 
 export async function leaveProject(db: DB, userId: string, projectId: string): Promise<void> {
-  const p = await mustGetProject(db, projectId);
-  if (p.isPersonal) throw new AppError("PERSONAL_PROJECT", "개인 프로젝트는 나갈 수 없습니다");
-  if (!(await rawRole(db, userId, projectId))) throw new AppError("NOT_FOUND", "프로젝트를 찾을 수 없습니다");
-  await dropMember(db, projectId, userId);
+  await dropMember(db, projectId, userId, async (t) => {
+    const p = await mustGetProject(t, projectId);
+    if (p.isPersonal) throw new AppError("PERSONAL_PROJECT", "개인 프로젝트는 나갈 수 없습니다");
+    if (!(await rawRole(t, userId, projectId))) throw new AppError("NOT_FOUND", "프로젝트를 찾을 수 없습니다");
+  });
 }
 
 export async function softDeleteProject(db: DB, actorId: string, projectId: string): Promise<void> {
@@ -236,12 +253,17 @@ export async function reassignOwner(db: DB, adminId: string, projectId: string, 
   if (admin?.role !== "admin") throw new AppError("FORBIDDEN", "관리자만 할 수 있습니다");
   const p = await mustGetProject(db, projectId);
   if (p.isPersonal) throw personalError();
-  const [target] = await db.select({ id: user.id }).from(user).where(eq(user.id, newOwnerUserId)).limit(1);
-  if (!target) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
-  await db
-    .insert(projectMember)
-    .values({ projectId, userId: newOwnerUserId, role: "owner" })
-    .onConflictDoUpdate({ target: [projectMember.projectId, projectMember.userId], set: { role: "owner" } });
+  await db.transaction(async (tx) => {
+    const t = tx as unknown as DB;
+    await lockProject(t, projectId);
+    if (!(await rawRole(t, newOwnerUserId, projectId))) {
+      throw new AppError("VALIDATION", "대상이 프로젝트 멤버가 아닙니다");
+    }
+    await t
+      .update(projectMember)
+      .set({ role: "owner" })
+      .where(and(eq(projectMember.projectId, projectId), eq(projectMember.userId, newOwnerUserId)));
+  });
   emitAccessChanged({ userId: newOwnerUserId, projectId });
 }
 

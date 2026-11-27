@@ -105,6 +105,8 @@ describe("projects", () => {
     const admin = await mk("adm", { role: "admin" });
     const p = await createProject(db, a.id, { name: "재지정" });
     await expect(reassignOwner(db, b.id, p.id, b.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(reassignOwner(db, admin.id, p.id, b.id)).rejects.toMatchObject({ code: "VALIDATION" });
+    await setMemberRole(db, a.id, p.id, b.id, "viewer");
     await reassignOwner(db, admin.id, p.id, b.id);
     expect(await getProjectRole(db, b.id, p.id)).toBe("owner");
     const rows = await db.select().from(projectMember).where(eq(projectMember.projectId, p.id));
