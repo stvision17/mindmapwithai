@@ -28,6 +28,11 @@ export async function proxy(req: NextRequest) {
       ? Response.json({ code: "PASSWORD_CHANGE_REQUIRED", message: "PASSWORD_CHANGE_REQUIRED" }, { status: 403 })
       : redirectTo(req, "/change-password");
   }
+  if ((isUnder(path, "/admin") || isUnder(path, "/api/admin")) && me.role !== "admin") {
+    return isApi
+      ? Response.json({ code: "FORBIDDEN", message: "FORBIDDEN" }, { status: 403 })
+      : redirectTo(req, "/");
+  }
   return NextResponse.next();
 }
 

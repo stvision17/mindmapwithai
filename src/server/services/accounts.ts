@@ -1,7 +1,9 @@
-import { and, eq } from "drizzle-orm";
+import { randomBytes } from "node:crypto";
+import { and, desc, eq, ilike, or } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { account, user } from "@/server/db/schema";
+import { account, session, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
+import { emitUserBanned } from "@/server/events";
 import { internalEmail, MIN_PASSWORD_LENGTH, USERNAME_RE, type Auth } from "@/server/auth/auth";
 
 export interface SignUpInput {
@@ -102,4 +104,121 @@ export async function changeOwnPassword(
   const hash = await ctx.password.hash(next);
   await db.update(account).set({ password: hash }).where(eq(account.id, acc.id));
   await db.update(user).set({ mustChangePassword: false }).where(eq(user.id, userId));
+}
+
+// ---- admin ----------------------------------------------------------------
+
+export interface UserRow {
+  id: string;
+  username: string | null;
+  nickname: string;
+  status: string;
+  role: string | null;
+  banned: boolean | null;
+  banReason: string | null;
+  contactEmail: string | null;
+  phone: string | null;
+  mustChangePassword: boolean;
+  createdAt: Date;
+}
+
+export async function listUsers(
+  db: DB,
+  f: { status?: "pending" | "active"; query?: string } = {},
+): Promise<UserRow[]> {
+  const conds = [];
+  if (f.status) conds.push(eq(user.status, f.status));
+  const q = f.query?.trim();
+  if (q) {
+    const like = `%${q.replace(/[\%_]/g, "\$&")}%`;
+    conds.push(or(ilike(user.username, like), ilike(user.name, like))!);
+  }
+  const rows = await db
+    .select({
+      id: user.id,
+      username: user.username,
+      nickname: user.name,
+      status: user.status,
+      role: user.role,
+      banned: user.banned,
+      banReason: user.banReason,
+      contactEmail: user.contactEmail,
+      phone: user.phone,
+      mustChangePassword: user.mustChangePassword,
+      createdAt: user.createdAt,
+    })
+    .from(user)
+    .where(conds.length ? and(...conds) : undefined)
+    .orderBy(desc(user.createdAt));
+  return rows;
+}
+
+async function mustGetUser(db: DB, userId: string) {
+  const [u] = await db.select().from(user).where(eq(user.id, userId)).limit(1);
+  if (!u) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
+  return u;
+}
+
+/** Task 5 wires ensurePersonalProject in here. */
+export async function onUserActivated(_db: DB, _userId: string): Promise<void> {}
+
+export async function approveUser(db: DB, _adminId: string, userId: string): Promise<void> {
+  const u = await mustGetUser(db, userId);
+  if (u.status === "active") return;
+  await db.update(user).set({ status: "active" }).where(eq(user.id, userId));
+  await onUserActivated(db, userId);
+}
+
+const TEMP_PW_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"; // no 0 O l 1 I
+
+export function generateTempPassword(length = 12): string {
+  const limit = 256 - (256 % TEMP_PW_CHARS.length); // rejection sampling: no modulo bias
+  let out = "";
+  while (out.length < length) {
+    for (const b of randomBytes(length * 2)) {
+      if (b < limit && out.length < length) out += TEMP_PW_CHARS[b % TEMP_PW_CHARS.length];
+    }
+  }
+  return out;
+}
+
+export async function resetPassword(
+  db: DB,
+  auth: Auth,
+  _adminId: string,
+  userId: string,
+): Promise<{ tempPassword: string }> {
+  await mustGetUser(db, userId);
+  const tempPassword = generateTempPassword();
+  const ctx = await auth.$context;
+  const hash = await ctx.password.hash(tempPassword);
+  const res = await db
+    .update(account)
+    .set({ password: hash })
+    .where(and(eq(account.userId, userId), eq(account.providerId, "credential")))
+    .returning({ id: account.id });
+  if (!res.length) throw new AppError("NOT_FOUND", "비밀번호 계정을 찾을 수 없습니다");
+  await db.update(user).set({ mustChangePassword: true }).where(eq(user.id, userId));
+  await db.delete(session).where(eq(session.userId, userId));
+  return { tempPassword };
+}
+
+export async function setBanned(
+  db: DB,
+  _auth: Auth,
+  adminId: string,
+  userId: string,
+  banned: boolean,
+  reason?: string,
+): Promise<void> {
+  await mustGetUser(db, userId);
+  if (banned && adminId === userId) throw new AppError("VALIDATION", "자기 자신은 정지할 수 없습니다");
+  await db
+    .update(user)
+    .set({ banned, banReason: banned ? (reason?.trim() || null) : null, banExpires: null })
+    .where(eq(user.id, userId));
+  if (banned) {
+    await db.delete(session).where(eq(session.userId, userId));
+    emitUserBanned(userId);
+  }
 }

@@ -8,6 +8,7 @@ import { Field } from "../field";
 const MESSAGES: Record<string, string> = {
   ACCOUNT_PENDING: "관리자 승인 대기 중인 계정입니다",
   ACCOUNT_BANNED: "사용이 정지된 계정입니다",
+  BANNED_USER: "사용이 정지된 계정입니다", // Better Auth admin plugin's own ban check fires before ours
 };
 
 export default function LoginPage() {
