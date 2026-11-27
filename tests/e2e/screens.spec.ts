@@ -10,10 +10,12 @@ const shot = (page: Page, name: string) => page.screenshot({ path: path.join(OUT
 
 async function login(page: Page, u: { username: string; password: string }) {
   await page.goto("/login");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   await page.getByLabel("아이디").fill(u.username);
   await page.getByLabel("비밀번호").fill(u.password);
   await page.getByRole("button", { name: "로그인" }).click();
   await expect(page.getByTestId("whoami")).toBeVisible();
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
 }
 
 async function settle(page: Page) {
@@ -32,6 +34,7 @@ test("capture design screenshots", async ({ page, browser }) => {
   // Login page (logged out).
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/login");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   await settle(page);
   await shot(page, "login-desktop");
 

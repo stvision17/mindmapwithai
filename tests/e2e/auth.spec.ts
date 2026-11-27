@@ -6,6 +6,7 @@ const uniqueName = () => `u${Date.now().toString(36)}${Math.random().toString(36
 test("signup shows waiting-for-approval message", async ({ page }) => {
   const username = uniqueName();
   await page.goto("/signup");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   await page.getByLabel(/아이디/).fill(username);
   await page.getByLabel("닉네임").fill("신규");
   await page.getByLabel(/^비밀번호/).fill("password-1234");
@@ -14,6 +15,7 @@ test("signup shows waiting-for-approval message", async ({ page }) => {
 
   // The pending account cannot log in yet.
   await page.goto("/login");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   await page.getByLabel("아이디").fill(username);
   await page.getByLabel("비밀번호").fill("password-1234");
   await page.getByRole("button", { name: "로그인" }).click();
@@ -28,6 +30,7 @@ test("unauthenticated visit redirects to /login", async ({ page }) => {
 test("seeded user can log in and out", async ({ page }) => {
   const u = E2E_USERS.alice;
   await page.goto("/login");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   await page.getByLabel("아이디").fill(u.username);
   await page.getByLabel("비밀번호").fill(u.password);
   await page.getByRole("button", { name: "로그인" }).click();
@@ -40,6 +43,7 @@ test("seeded user can log in and out", async ({ page }) => {
 
 test("wrong password shows an error", async ({ page }) => {
   await page.goto("/login");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   await page.getByLabel("아이디").fill(E2E_USERS.bob.username);
   await page.getByLabel("비밀번호").fill("not-the-password");
   await page.getByRole("button", { name: "로그인" }).click();

@@ -5,6 +5,7 @@ const uniqueName = () => `u${Date.now().toString(36)}${Math.random().toString(36
 
 async function login(page: Page, username: string, password: string) {
   await page.goto("/login");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   await page.getByLabel("아이디").fill(username);
   await page.getByLabel("비밀번호").fill(password);
   await page.getByRole("button", { name: "로그인" }).click();
@@ -51,6 +52,7 @@ test("admin resets password and user is forced to change it on login", async ({ 
   const p2 = await ctx.newPage();
   await login(p2, username, temp);
   await expect(p2).toHaveURL(/\/change-password$/);
+  await expect(p2.locator("html[data-hydrated]")).toHaveCount(1);
   await p2.getByLabel("현재 비밀번호").fill(temp);
   await p2.getByLabel(/^새 비밀번호 \(/).fill("brand-new-pass-1");
   await p2.getByLabel("새 비밀번호 확인").fill("brand-new-pass-1");

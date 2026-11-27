@@ -19,6 +19,7 @@ test("capture map list screenshots", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/login");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   await page.getByLabel("아이디").fill(E2E_USERS.alice.username);
   await page.getByLabel("비밀번호").fill(E2E_USERS.alice.password);
   await page.getByRole("button", { name: "로그인" }).click();

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { useHydrated } from "@/lib/useHydrated";
 import { Field } from "../field";
 
 const MESSAGES: Record<string, string> = {
@@ -14,6 +15,7 @@ const MESSAGES: Record<string, string> = {
 export default function LoginPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const hydrated = useHydrated();
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -47,7 +49,7 @@ export default function LoginPage() {
         <Field label="아이디" name="username" autoComplete="username" required />
         <Field label="비밀번호" name="password" type="password" autoComplete="current-password" required />
         {error && <p role="alert" className="rounded-lg bg-destructive-soft px-3 py-2 text-sm text-destructive">{error}</p>}
-        <Button type="submit" disabled={busy} size="lg" className="w-full">로그인</Button>
+        <Button type="submit" disabled={busy || !hydrated} size="lg" className="w-full">로그인</Button>
       </form>
       <p className="text-center text-sm text-muted-foreground">
         계정이 없으신가요? <Link href="/signup" className="font-semibold text-primary hover:underline">가입 신청</Link>

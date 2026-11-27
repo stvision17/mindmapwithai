@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { useHydrated } from "@/lib/useHydrated";
 import { Field } from "../field";
 
 export default function SignupPage() {
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
   const [busy, setBusy] = useState(false);
+  const hydrated = useHydrated();
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -61,7 +63,7 @@ export default function SignupPage() {
         <Field label="연락 이메일 (선택)" name="contactEmail" type="email" />
         <Field label="전화번호 (선택)" name="phone" type="tel" />
         {error && <p role="alert" className="rounded-lg bg-destructive-soft px-3 py-2 text-sm text-destructive">{error}</p>}
-        <Button type="submit" disabled={busy} size="lg" className="w-full">가입 신청</Button>
+        <Button type="submit" disabled={busy || !hydrated} size="lg" className="w-full">가입 신청</Button>
       </form>
       <p className="text-center text-sm text-muted-foreground">
         이미 계정이 있으신가요? <Link href="/login" className="font-semibold text-primary hover:underline">로그인</Link>

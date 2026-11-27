@@ -8,6 +8,7 @@ const hydrated = (page: Page) => expect(page.locator("html[data-hydrated]")).toH
 
 async function login(page: Page, username: string, password: string) {
   await page.goto("/login");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   await page.getByLabel("아이디").fill(username);
   await page.getByLabel("비밀번호").fill(password);
   await page.getByRole("button", { name: "로그인" }).click();

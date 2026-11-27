@@ -2,11 +2,13 @@
 
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
+import { useHydrated } from "@/lib/useHydrated";
 import { Field } from "../field";
 
 export default function ChangePasswordPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const hydrated = useHydrated();
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -45,7 +47,7 @@ export default function ChangePasswordPage() {
         <Field label="새 비밀번호 (8자 이상)" name="next" type="password" autoComplete="new-password" minLength={8} required />
         <Field label="새 비밀번호 확인" name="confirm" type="password" autoComplete="new-password" minLength={8} required />
         {error && <p role="alert" className="rounded-lg bg-destructive-soft px-3 py-2 text-sm text-destructive">{error}</p>}
-        <Button type="submit" disabled={busy} size="lg" className="w-full">변경</Button>
+        <Button type="submit" disabled={busy || !hydrated} size="lg" className="w-full">변경</Button>
       </form>
     </>
   );

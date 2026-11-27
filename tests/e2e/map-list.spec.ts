@@ -7,6 +7,7 @@ const todayKst = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul"
 
 async function login(page: Page, u: Cred) {
   await page.goto("/login");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   await page.getByLabel("아이디").fill(u.username);
   await page.getByLabel("비밀번호").fill(u.password);
   await page.getByRole("button", { name: "로그인" }).click();
