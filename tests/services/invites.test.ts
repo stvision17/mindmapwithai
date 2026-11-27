@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/testDb";
 import { createMapRow, createProjectFor, createUser } from "../helpers/fixtures";
 import type { DB } from "@/server/db/client";
@@ -163,5 +163,31 @@ describe("signup invites", () => {
     await expect(createSignupInvite(db, u.id, {})).rejects.toMatchObject({ code: "FORBIDDEN" });
     const p = await createProjectFor(db, u.id, "개인", true);
     await expect(createSignupInvite(db, u.id, { projectId: p.id })).rejects.toMatchObject({ code: "PERSONAL_PROJECT" });
+  });
+
+  it("invite from an owner who was later demoted is rejected and leaves no account", async () => {
+    const owner = await createUser(db, { username: "dm_owner" });
+    const other = await createUser(db, { username: "dm_other" });
+    const p = await createProjectFor(db, owner.id, "P");
+    await inviteToProject(db, owner.id, p.id, "dm_other", "owner");
+    const { token } = await createSignupInvite(db, owner.id, { projectId: p.id });
+    await db.update(projectMember).set({ role: "editor" }).where(and(eq(projectMember.projectId, p.id), eq(projectMember.userId, owner.id)));
+    await expect(signUp(db, auth, { ...pw, username: "dm_new", inviteToken: token })).rejects.toMatchObject({
+      code: "INVITE_INVALID",
+    });
+    expect(await db.select().from(user).where(eq(user.username, "dm_new"))).toHaveLength(0);
+    expect(other.id).toBeTruthy();
+  });
+
+  it("project-less invite from an admin later banned is rejected", async () => {
+    const admin = await createUser(db, { username: "bn_admin", role: "admin" });
+    const { token } = await createSignupInvite(db, admin.id, {});
+    await db.update(user).set({ banned: true }).where(eq(user.id, admin.id));
+    await expect(signUp(db, auth, { ...pw, username: "bn_new", inviteToken: token })).rejects.toMatchObject({
+      code: "INVITE_INVALID",
+    });
+    expect(await db.select().from(user).where(eq(user.username, "bn_new"))).toHaveLength(0);
+    const a = await createUser(db, { username: "bn_pending", status: "pending" });
+    await expect(consumeSignupInvite(db, token, a.id)).rejects.toMatchObject({ code: "INVITE_INVALID" });
   });
 });

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { and, asc, eq, gt, ilike, isNull } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { map, mapMember, project, signupInvite, user } from "@/server/db/schema";
+import { map, mapMember, project, projectMember, signupInvite, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitAccessChanged } from "@/server/events";
 import {
@@ -120,15 +120,35 @@ export async function createSignupInvite(
   return { token, url: `${process.env.APP_URL ?? ""}/invite/${token}` };
 }
 
-/** True if the token exists, is unused and unexpired (pre-check before creating an account). */
-export async function isSignupInviteValid(db: DB, token: string): Promise<boolean> {
+/** Unused, unexpired invite whose creator is still allowed to issue it (active, not banned, owner of the project or admin). */
+async function issuerStillValid(db: DB, token: string): Promise<boolean> {
   if (typeof token !== "string" || !token) return false;
   const [r] = await db
-    .select({ token: signupInvite.token })
+    .select({
+      projectId: signupInvite.projectId,
+      status: user.status,
+      banned: user.banned,
+      userRole: user.role,
+    })
     .from(signupInvite)
+    .innerJoin(user, eq(user.id, signupInvite.createdBy))
     .where(and(eq(signupInvite.token, token), isNull(signupInvite.usedAt), gt(signupInvite.expiresAt, new Date())))
     .limit(1);
-  return !!r;
+  if (!r || r.status !== "active" || r.banned) return false;
+  if (!r.projectId) return r.userRole === "admin";
+  const [pm] = await db
+    .select({ role: projectMember.role })
+    .from(signupInvite)
+    .innerJoin(projectMember, and(eq(projectMember.projectId, signupInvite.projectId), eq(projectMember.userId, signupInvite.createdBy)))
+    .innerJoin(project, eq(project.id, signupInvite.projectId))
+    .where(and(eq(signupInvite.token, token), isNull(project.deletedAt)))
+    .limit(1);
+  return pm?.role === "owner";
+}
+
+/** Pre-check before creating an account. */
+export function isSignupInviteValid(db: DB, token: string): Promise<boolean> {
+  return issuerStillValid(db, token);
 }
 
 /**
@@ -138,6 +158,9 @@ export async function isSignupInviteValid(db: DB, token: string): Promise<boolea
 export async function consumeSignupInvite(db: DB, token: string, newUserId: string): Promise<void> {
   await db.transaction(async (tx) => {
     const t = tx as unknown as DB;
+    if (!(await issuerStillValid(t, String(token)))) {
+      throw new AppError("INVITE_INVALID", "유효하지 않거나 만료된 초대입니다");
+    }
     const claimed = await t
       .update(signupInvite)
       .set({ usedBy: newUserId, usedAt: new Date() })
