@@ -267,11 +267,17 @@ export async function listMapActivity(
     .orderBy(asc(mapActivity.day), asc(map.id), asc(mapActivity.kind));
 }
 
-/** Called by realtime persistence: bumps updatedAt and records one 'edited' row per KST day. */
+/**
+ * Called by realtime persistence: bumps updatedAt (never backwards) and records one
+ * 'edited' row per KST day.
+ */
 export async function recordMapEdited(db: DB, mapId: string, userId: string, at: Date): Promise<void> {
   await db.transaction(async (tx) => {
     const t = tx as unknown as DB;
-    await t.update(map).set({ updatedAt: at }).where(eq(map.id, mapId));
+    await t
+      .update(map)
+      .set({ updatedAt: sql`greatest(${map.updatedAt}, ${sql.param(at, map.updatedAt)}::timestamp)` })
+      .where(eq(map.id, mapId));
     await t
       .insert(mapActivity)
       .values({ mapId, userId, kind: "edited", day: toKstDay(at) })

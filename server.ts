@@ -5,6 +5,8 @@ import path from "node:path";
 import { config as loadEnv } from "dotenv";
 import next from "next";
 import { getRuntime } from "./src/server/runtime";
+import { getAuth } from "./src/server/auth/auth";
+import { createCollabServer } from "./src/server/collab/server";
 
 loadEnv({ path: path.resolve(process.cwd(), process.env.ENV_FILE ?? ".env") });
 
@@ -19,6 +21,9 @@ const isCollab = (req: IncomingMessage) =>
   new URL(req.url ?? "/", "http://localhost").pathname === "/collab";
 
 app.prepare().then(() => {
+  const runtime = getRuntime();
+  runtime.collab = createCollabServer({ db: runtime.db, auth: getAuth() });
+
   const server = createServer((req, res) => {
     handle(req, res);
   });
@@ -40,7 +45,7 @@ app.prepare().then(() => {
     if (!isCollab(req)) return;
     const collab = getRuntime().collab;
     if (collab) collab.handleUpgrade(req, socket, head);
-    else socket.destroy(); // closed until Task 9
+    else socket.destroy();
   });
 
   server.listen(port, hostname, () => {

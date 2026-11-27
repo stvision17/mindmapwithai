@@ -119,11 +119,23 @@ describe("maps service", () => {
   it("edit at KST morning is recorded on KST day", async () => {
     const u = await mk("u");
     const m = await createMap(db, u.id, { title: "t", templateKey: "blank" });
+    await db.update(map).set({ updatedAt: new Date("2026-01-01T00:00:00Z") }).where(eq(map.id, m.id));
     await recordMapEdited(db, m.id, u.id, new Date("2026-11-26T23:30:00Z"));
     const acts = await listMapActivity(db, u.id, { from: "2026-11-27", to: "2026-11-27" });
     expect(acts).toContainEqual({ day: "2026-11-27", mapId: m.id, title: "t", kind: "edited" });
     const [row] = await db.select().from(map).where(eq(map.id, m.id));
     expect(row.updatedAt.toISOString()).toBe("2026-11-26T23:30:00.000Z");
+  });
+
+  it("recordMapEdited never moves updatedAt backwards", async () => {
+    const u = await mk("u");
+    const m = await createMap(db, u.id, { title: "t", templateKey: "blank" });
+    await db.update(map).set({ updatedAt: new Date("2026-06-01T12:00:00Z") }).where(eq(map.id, m.id));
+    await recordMapEdited(db, m.id, u.id, new Date("2026-05-01T12:00:00Z"));
+    const [row] = await db.select().from(map).where(eq(map.id, m.id));
+    expect(row.updatedAt.toISOString()).toBe("2026-06-01T12:00:00.000Z");
+    const acts = await listMapActivity(db, u.id, { from: "2026-05-01", to: "2026-05-01" });
+    expect(acts).toContainEqual({ day: "2026-05-01", mapId: m.id, title: "t", kind: "edited" });
   });
 
   it("multiple edits same day produce one edited activity", async () => {

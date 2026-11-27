@@ -1,11 +1,21 @@
 import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
+import type { Hocuspocus } from "@hocuspocus/server";
 import { createDb, type DB } from "@/server/db/client";
 
-/** Task 9 extends this with the Hocuspocus handle. */
+/** The running realtime server (src/server/collab/server.ts), set by server.ts. */
 export interface CollabHandle {
+  hocuspocus: Hocuspocus;
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void;
+  /** Cuts the user's live connections (all, or only those to a map / any map of a project). */
+  disconnectUser(userId: string, scope?: { mapId?: string; projectId?: string }): void;
+  /** Replaces the map's content for every connected client and persists it. */
+  replaceDocument(mapId: string, snapshot: Uint8Array): Promise<void>;
+  /** Current in-memory state of a loaded map document, or null when nobody has it open. */
+  getLiveState(mapId: string): Uint8Array | null;
+  /** Unsubscribes from runtime events, closes sockets and flushes pending stores. */
+  destroy(): Promise<void>;
 }
 
 export interface Runtime {
