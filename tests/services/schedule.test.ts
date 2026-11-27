@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { createTestDb } from "../helpers/testDb";
 import type { DB } from "@/server/db/client";
-import { mapActivity, mapMember, projectMember } from "@/server/db/schema";
+import { eq } from "drizzle-orm";
+import { mapActivity, mapMember, projectMember, scheduleItem } from "@/server/db/schema";
+import { moveMapToProject } from "@/server/services/maps";
 import {
   createScheduleItem,
   deleteScheduleItem,
@@ -136,5 +138,31 @@ describe("schedule service", () => {
     expect(ok.mapId).toBe(m1.id);
     await expect(updateScheduleItem(db, u.id, ok.id, { mapId: m2.id })).rejects.toMatchObject({ code: "VALIDATION" });
     expect((await updateScheduleItem(db, u.id, ok.id, { mapId: null })).mapId).toBeNull();
+  });
+
+  it("moving a map to another project unlinks it from the old project's schedule items", async () => {
+    const u = await mk("u");
+    const p1 = await createProjectFor(db, u.id, "p1");
+    const p2 = await createProjectFor(db, u.id, "p2");
+    const m = await createMapRow(db, p1.id, u.id, "옮길 맵");
+    const item = await createScheduleItem(db, u.id, { projectId: p1.id, title: "t", startDate: "2026-06-01", endDate: "2026-06-01", mapId: m.id });
+    expect(item.mapTitle).toBe("옮길 맵");
+    await moveMapToProject(db, u.id, m.id, p2.id);
+    const [row] = await listScheduleItems(db, u.id, { projectId: p1.id, from: "2026-06-01", to: "2026-06-01" });
+    expect(row.mapId).toBeNull();
+    expect(row.mapTitle).toBeNull();
+  });
+
+  it("never shows the title of a linked map that lives in another project", async () => {
+    const u = await mk("u");
+    const p1 = await createProjectFor(db, u.id, "p1");
+    const p2 = await createProjectFor(db, u.id, "p2");
+    const m1 = await createMapRow(db, p1.id, u.id, "같은 프로젝트");
+    const other = await createMapRow(db, p2.id, u.id, "다른 프로젝트 맵");
+    const item = await createScheduleItem(db, u.id, { projectId: p1.id, title: "t", startDate: "2026-06-02", endDate: "2026-06-02", mapId: m1.id });
+    await db.update(scheduleItem).set({ mapId: other.id }).where(eq(scheduleItem.id, item.id)); // stale link
+    const [row] = await listScheduleItems(db, u.id, { projectId: p1.id, from: "2026-06-02", to: "2026-06-02" });
+    expect(row.mapTitle).toBeNull();
+    expect((await updateScheduleItem(db, u.id, item.id, { title: "t2" })).mapTitle).toBeNull();
   });
 });

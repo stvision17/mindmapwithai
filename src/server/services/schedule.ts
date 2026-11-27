@@ -77,6 +77,9 @@ async function requireEditor(db: DB, userId: string, projectId: string) {
   if (role !== "owner" && role !== "editor") throw forbidden();
 }
 
+/** The linked map, only while it still lives in the item's project (a moved map is never shown). */
+const mapOfItem = and(eq(map.id, scheduleItem.mapId), eq(map.projectId, scheduleItem.projectId));
+
 const rowSelect = { item: scheduleItem, projectName: project.name, mapTitle: map.title, mapDeleted: map.deletedAt };
 
 function toRow(r: { item: ScheduleRaw; projectName: string; mapTitle: string | null; mapDeleted: Date | null }): ScheduleRow {
@@ -88,7 +91,7 @@ async function loadRow(db: DB, id: string): Promise<ScheduleRow | null> {
     .select(rowSelect)
     .from(scheduleItem)
     .innerJoin(project, eq(project.id, scheduleItem.projectId))
-    .leftJoin(map, eq(map.id, scheduleItem.mapId))
+    .leftJoin(map, mapOfItem)
     .where(eq(scheduleItem.id, id))
     .limit(1);
   return r ? toRow(r) : null;
@@ -166,7 +169,7 @@ export async function listScheduleItems(
     .from(scheduleItem)
     .innerJoin(project, eq(project.id, scheduleItem.projectId))
     .leftJoin(projectMember, and(eq(projectMember.projectId, scheduleItem.projectId), eq(projectMember.userId, userId)))
-    .leftJoin(map, eq(map.id, scheduleItem.mapId))
+    .leftJoin(map, mapOfItem)
     .where(and(...conds))
     .orderBy(asc(scheduleItem.startDate), asc(scheduleItem.endDate), asc(scheduleItem.createdAt), asc(scheduleItem.id));
   return rows.map(toRow);

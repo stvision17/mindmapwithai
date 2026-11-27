@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import * as Y from "yjs";
 import type { DB } from "@/server/db/client";
-import { folder, map, mapActivity, mapFavorite, mapMember, project, projectMember, user } from "@/server/db/schema";
+import { folder, map, mapActivity, mapFavorite, mapMember, project, projectMember, scheduleItem, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitAccessChanged } from "@/server/events";
 import { fromOutline } from "@/lib/mindmap/outline";
@@ -390,6 +390,8 @@ export async function moveMapToProject(db: DB, userId: string, mapId: string, ta
     const t = tx as unknown as DB;
     affected = await accessUserIds(t, mapId, m.projectId);
     await t.delete(mapMember).where(eq(mapMember.mapId, mapId));
+    // Schedule items belong to the old project: drop their link to the map that left it.
+    await t.update(scheduleItem).set({ mapId: null }).where(eq(scheduleItem.mapId, mapId));
     await t.update(map).set({ projectId: targetProjectId, folderId: null, updatedAt: new Date() }).where(eq(map.id, mapId));
   });
   for (const id of affected) emitAccessChanged({ userId: id, mapId });
