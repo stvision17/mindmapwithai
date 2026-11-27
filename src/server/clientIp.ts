@@ -28,6 +28,21 @@ export function parseTrustedProxies(value: string | undefined): string[] {
     .filter((s): s is string => !!s);
 }
 
+/** Startup diagnostics: what `parseTrustedProxies` kept and which non-empty entries it ignored. */
+export function describeTrustedProxies(value: string | undefined): {
+  proxies: string[];
+  dropped: string[];
+  source: "default" | "TRUSTED_PROXY_IPS";
+} {
+  if (value === undefined) return { proxies: [...DEFAULT_TRUSTED_PROXIES], dropped: [], source: "default" };
+  const entries = value.split(",").map((s) => s.trim()).filter(Boolean);
+  return {
+    proxies: parseTrustedProxies(value),
+    dropped: entries.filter((e) => !normalize(e)),
+    source: "TRUSTED_PROXY_IPS",
+  };
+}
+
 /**
  * The client address for a request. X-Forwarded-For is honoured only when the TCP peer is
  * a trusted proxy; then the rightmost hop that is not itself a trusted proxy wins, since

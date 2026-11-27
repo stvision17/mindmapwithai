@@ -19,7 +19,7 @@
       │ HTTP
       ▼
 앱 PC 192.168.0.51:9094  (이 PC, Windows)
-  npm run start:prod  →  tsx server.ts (Next 16 + 실시간 편집 /collab)
+  npm run start:prod  →  node --import tsx server.ts (Next 16 + 실시간 편집 /collab)
   Windows 방화벽: 9094는 192.168.0.10(NAS)에서 오는 접속만 허용
   업로드 이미지: E:\webServer\StvisionMindmap\runtime\uploads\
       │ PostgreSQL (사내망)
@@ -37,7 +37,7 @@
 
 | 파일 | 용도 | Git |
 |---|---|---|
-| `.env.prod` | **운영** 비밀값. `npm run start:prod`·`db:migrate`·`create-admin`이 `ENV_FILE=.env.prod`로 읽는다 | 제외 |
+| `.env.prod` | **운영** 비밀값. `npm run start:prod`·`db:migrate:prod`·`create-admin:prod`가 `ENV_FILE=.env.prod`로 읽는다 (스크립트가 직접 지정하므로 셸에 `ENV_FILE`을 남기지 않는다) | 제외 |
 | `.env` | 개발용(있다면). 운영 값을 두지 않는다 — 개발·테스트가 운영 DB에 닿지 않게 | 제외 |
 | `.env.e2e` | e2e 테스트 전용(임시 DB, 가짜 AI) | 포함 |
 
@@ -49,12 +49,15 @@
 | `BETTER_AUTH_SECRET` | 예 | 운영용 무작위값(32자 이상). 바꾸면 모든 로그인·실시간 토큰이 무효 |
 | `APP_URL` | 예 | `https://stvision.synology.me:9094` (끝에 `/` 없이) |
 | `PORT` | 아니오 | 기본 9094 |
-| `ANTHROPIC_API_KEY` | 아니오 | 없으면 AI는 CLI 대체(관리자 지정 1인)만 가능 |
+| `ANTHROPIC_API_KEY` | 아니오 | 없으면 AI 요청은 모두 "AI가 아직 설정되지 않았어요"(AI_UNAVAILABLE)로 거절된다. CLI 대체(관리자 지정 1인)는 **크레딧 소진 상태로 표시됐을 때만** 동작하며, 키가 없으면 그 상태가 자동으로 생기지 않는다(10장) |
 | `TRUSTED_PROXY_IPS` | 아니오 | 쉼표 구분. 기본 `192.168.0.10`. NAS IP가 바뀌면 함께 바꾼다 |
 | `HOSTNAME_BIND` | 아니오 | 기본 `0.0.0.0` |
 | `UPLOAD_DIR` | 아니오 | 기본 `runtime/uploads` |
 | `CLAUDE_CLI_PATH` | 아니오 | `claude.exe` 위치(PATH에서 못 찾을 때) |
-| `AUTH_RATE_LIMIT` | 아니오 | 운영에서는 **넣지 않는다** (`off`는 e2e 전용) |
+| `AUTH_RATE_LIMIT` | 아니오 | 운영에서는 **넣지 않는다** (`off`는 e2e 전용 — 로그인·가입 제한을 모두 끈다) |
+| `AUTH_SIGNIN_MAX` / `AUTH_SIGNIN_WINDOW_MIN` | 아니오 | 로그인 시도 제한. 기본 클라이언트 IP당 **15분에 10회**(성공 포함). 사내 여러 명이 같은 공인 IP로 보이면(공유기 헤어핀 NAT) 올린다 |
+| `SIGNUP_RATE_LIMIT_MAX` / `SIGNUP_RATE_LIMIT_WINDOW_MIN` | 아니오 | 가입 신청 제한. 기본 IP당 **60분에 5회**. 넘으면 429 "가입 신청이 너무 많습니다" |
+| `SIGNUP_PENDING_MAX` | 아니오 | 승인 대기 계정이 이 수(기본 **50**) 이상이면 초대 없는 새 가입 신청을 받지 않는다. 대기 계정을 승인·정리하면 다시 열린다. 초대 링크 가입은 영향 없음 |
 | `AI_FAKE` | 아니오 | 운영에서는 **넣지 않는다** (테스트 전용) |
 
 키 목록만 확인(값 숨김): Git Bash에서 `sed 's/=.*/=…/' .env.prod`
@@ -68,7 +71,7 @@ PowerShell에서는 실행 정책 때문에 `npm`(npm.ps1)이 막힐 수 있다 
 ```powershell
 cd E:\webServer\StvisionMindmap
 npm.cmd ci
-$env:ENV_FILE='.env.prod'; npm.cmd run db:migrate      # 이미 적용됐으면 아무것도 하지 않음
+npm.cmd run db:migrate:prod      # .env.prod의 DB에 적용. 이미 적용됐으면 아무것도 하지 않음
 npm.cmd run build
 ```
 
@@ -77,11 +80,10 @@ npm.cmd run build
 비밀번호는 터미널에서 직접 입력한다(화면에 표시되지 않음, 8자 이상).
 
 ```powershell
-$env:ENV_FILE='.env.prod'; npm.cmd run create-admin -- hoons hoons
-Remove-Item Env:ENV_FILE
+npm.cmd run create-admin:prod -- hoons hoons
 ```
 
-- 같은 PowerShell 창에서 이후 개발 명령을 실행할 수 있으므로 끝나면 `ENV_FILE`을 지운다.
+- `*:prod` 스크립트가 `ENV_FILE=.env.prod`를 그 명령에만 지정한다. 셸에 `$env:ENV_FILE`을 직접 설정하지 않는다(이후 개발·테스트 명령이 운영 DB에 닿을 수 있다). 예전에 설정했다면 `Remove-Item Env:ENV_FILE`.
 - 관리자는 `/admin/users`에서 가입 승인·정지·비밀번호 초기화를 한다.
 
 ## 4. 시작·종료
@@ -92,8 +94,12 @@ npm.cmd run start:prod
 ```
 
 - 확인: 이 PC에서 `http://localhost:9094/api/health` → `{"ok":true}`, 외부(LTE)에서 `https://stvision.synology.me:9094` 로그인·실시간 편집.
-- **종료는 Ctrl+C (또는 Ctrl+Break)**. 서버는 새 접속을 받지 않고, 실시간 편집 중 아직 저장되지 않은 내용(최대 약 2~10초분)을 DB에 저장한 뒤 DB 연결을 닫고 끝난다. 10초 안에 끝나지 않으면 강제 종료한다(종료 코드 1, 로그에 `forcing exit`).
-- 작업 관리자 "작업 끝내기"·`taskkill /F`·창 닫기는 신호 없이 즉시 죽이므로 저장 대기분을 잃을 수 있다. 가능하면 Ctrl+C로 끈다.
+- `start:prod`는 `node --import tsx server.ts`를 **직접** 실행한다(`tsx` CLI가 자식 node를 띄우는 중간 단계 없음) — Ctrl+C·창 닫기 신호가 서버 프로세스에 바로 간다.
+- 시작 로그에 `> trusted proxies (...): 192.168.0.10`이 찍힌다. `WARNING: ignored invalid TRUSTED_PROXY_IPS entries`가 보이면 `.env.prod`의 값을 IP 주소만으로 고친다(호스트 이름·CIDR 불가).
+- **종료는 Ctrl+C (또는 Ctrl+Break)**. 서버는 새 접속을 받지 않고, 실시간 편집 중 아직 저장되지 않은 내용(최대 약 2~10초분)을 DB에 저장한 뒤 DB 연결을 닫고 `> shutdown complete`를 출력하고 끝난다. 8초 안에 끝나지 않으면 강제 종료한다(종료 코드 1, 로그에 `forcing exit`).
+- 콘솔 **창 닫기(X)** 도 같은 저장 절차를 시도한다(SIGHUP). 다만 Windows가 약 10초 뒤 프로세스를 강제로 끝내므로 Ctrl+C가 더 안전하다.
+- 작업 관리자 "작업 끝내기"·`taskkill /F`는 신호 없이 즉시 죽이므로 저장 대기분을 잃을 수 있다.
+- DB가 잠깐 끊겨도(DB 재시작·네트워크 순단) 서버는 죽지 않는다. 로그에 `[db] idle client error`가 남고 다음 요청부터 다시 연결한다.
 
 ## 5. ServerTray 등록 (제안 — 사용자 승인 후 별도 작업)
 
@@ -171,7 +177,7 @@ DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가
    ```
    (컨테이너 안 로컬 소켓은 pg_hba에서 `trust`라 비밀번호 없이 된다. 전체를 새로 만들 때는 `docker compose down` → 볼륨 삭제는 하지 말고, 먼저 덤프 파일이 정상인지 `pg_restore -l`로 확인.)
 3. 업로드 이미지: 백업 위치에서 `runtime\uploads\`로 복사(`robocopy <백업> E:\webServer\StvisionMindmap\runtime\uploads /E`).
-4. 앱 PC에서 `$env:ENV_FILE='.env.prod'; npm.cmd run db:migrate` (덤프가 예전 스키마면 최신으로 올림) → `npm.cmd run start:prod`.
+4. 앱 PC에서 `npm.cmd run db:migrate:prod` (덤프가 예전 스키마면 최신으로 올림) → `npm.cmd run start:prod`.
 5. 확인: 로그인, 맵 열기, 이미지 표시, 버전 기록.
 
 ## 8. 업데이트
@@ -181,7 +187,7 @@ DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가
 cd E:\webServer\StvisionMindmap
 git pull
 npm.cmd ci
-$env:ENV_FILE='.env.prod'; npm.cmd run db:migrate; Remove-Item Env:ENV_FILE
+npm.cmd run db:migrate:prod
 npm.cmd run build
 npm.cmd run start:prod
 ```
@@ -199,7 +205,9 @@ npm.cmd run start:prod
 | 화면은 뜨는데 실시간 편집이 "연결 중"에서 멈춤 | NAS 역방향 프록시 → 해당 규칙 → 사용자 지정 헤더에 **WebSocket** 헤더(`Upgrade`, `Connection`)가 있는지. 없으면 `/collab` 연결이 실패한다 |
 | 로그인 후 다시 로그인 화면 / 쿠키 안 남음 | `http://` 주소나 IP로 접속하지 않았는지(반드시 `https://stvision.synology.me:9094`). `APP_URL`이 정확히 이 주소인지 |
 | 로그인 시 `Invalid origin` | 접속 주소가 `APP_URL`과 다르다(포트·https 포함 정확히 일치해야 함) |
-| 여러 사람이 동시에 로그인 거부(429 Too Many Requests) | NAS IP가 바뀌어 `TRUSTED_PROXY_IPS`와 다르면 모든 사용자가 NAS 주소 하나로 묶인다. NAS IP 확인 후 키 수정·재시작 |
+| 여러 사람이 동시에 로그인 거부(429 Too Many Requests) | NAS IP가 바뀌어 `TRUSTED_PROXY_IPS`와 다르면 모든 사용자가 NAS 주소 하나로 묶인다. NAS IP 확인 후 키 수정·재시작. 사내 사용자만 막히면 사내가 공인 IP 하나로 보이는 것 → `AUTH_SIGNIN_MAX`를 올린다(2장). 제한은 메모리에만 있어 재시작하면 풀린다 |
+| 저장·삭제 등 버튼이 403 `CROSS_ORIGIN_REQUEST` | 다른 주소(IP, http, 다른 포트)로 접속한 화면에서 보낸 요청이다. 반드시 `APP_URL`과 같은 주소로 접속 |
+| 가입 신청이 "지금은 받지 않고 있습니다" | 승인 대기 계정이 `SIGNUP_PENDING_MAX`(기본 50) 이상. `/admin/users`에서 대기 계정 승인·정리 |
 | DB 연결 실패 | 192.168.0.38에서 `docker compose ps`, pg_hba가 192.168.0.51만 허용하는지, 앱 PC IP 변경 여부 |
 
 ## 10. AI 크레딧·CLI 대체 운영 (`/admin/ai`)
@@ -220,7 +228,11 @@ npm.cmd run start:prod
 
 - [ ] 전체 브랜치(`phase1-mvp`) 검토 완료, 인터넷 노출 관련 보류 항목(가입 경쟁 조건, 마지막 관리자 보호 등) 정리
 - [ ] `.env.prod` 키 확인(2장), `AUTH_RATE_LIMIT`·`AI_FAKE` 없음
-- [ ] `npm.cmd run build` 성공, `npm.cmd run start:prod`로 시작해 health 정상
+- [ ] **`npm.cmd run db:migrate:prod`** (첫 시작 전 반드시), `npm.cmd run build` 성공, `npm.cmd run start:prod`로 시작해 health 정상, 시작 로그의 `trusted proxies`가 NAS IP이고 경고 없음
+- [ ] 수동 종료 확인: 서버 창에서 Ctrl+C → `> shutdown complete` 출력 후 종료되는지(`forcing exit`가 아니어야 함). 다시 `start:prod`
+- [ ] 공개 후 실제 클라이언트 IP 확인: 외부(LTE)에서 로그인한 뒤 DB에서 `select ip_address, created_at from session order by created_at desc limit 5;` → NAS 주소(192.168.0.10)가 아니라 실제 공인 IP여야 한다. NAS 주소만 보이면 `TRUSTED_PROXY_IPS`/NAS X-Forwarded-For 설정 확인
+- [ ] 큰 업로드 확인: 외부에서 약 9MB 이미지를 NAS를 거쳐 업로드 → 성공해야 한다(실패하면 DSM 역방향 프록시의 본문 크기 제한 확인)
+- [ ] 교차 출처 요청 거부 확인: 외부에서 `curl -s -o NUL -w "%{http_code}" -X POST -H "Origin: https://evil.example" https://stvision.synology.me:9094/api/account/logout` → `403`. 앱 화면에서 로그아웃·저장은 정상
 - [ ] 첫 관리자 생성, 외부(LTE)에서 로그인·실시간 편집·이미지 업로드 확인, 사내에서도 같은 주소로 확인
 - [ ] NAS 역방향 프록시 WebSocket 헤더, 방화벽 9094 = 192.168.0.10만
 - [ ] 업로드 폴더 백업 예약(6장)

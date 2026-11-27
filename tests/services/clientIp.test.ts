@@ -3,7 +3,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import type { AddressInfo } from "node:net";
 import type { DB } from "@/server/db/client";
 import { createAuth, type Auth } from "@/server/auth/auth";
-import { CLIENT_IP_HEADER, applyClientIp, parseTrustedProxies, resolveClientIp } from "@/server/clientIp";
+import { CLIENT_IP_HEADER, applyClientIp, describeTrustedProxies, parseTrustedProxies, resolveClientIp } from "@/server/clientIp";
 import { createTestDb } from "../helpers/testDb";
 
 describe("resolveClientIp", () => {
@@ -31,6 +31,15 @@ describe("resolveClientIp", () => {
   it("parses the configured list", () => {
     expect(parseTrustedProxies(undefined)).toEqual(["192.168.0.10"]);
     expect(parseTrustedProxies(" 10.0.0.1 , ::ffff:10.0.0.2 ,")).toEqual(["10.0.0.1", "10.0.0.2"]);
+  });
+
+  it("describeTrustedProxies reports the parsed list and the entries it dropped (startup log)", () => {
+    expect(describeTrustedProxies(undefined)).toEqual({ proxies: ["192.168.0.10"], dropped: [], source: "default" });
+    expect(describeTrustedProxies("192.168.0.10, nas.local, 10.0.0.0/8,")).toEqual({
+      proxies: ["192.168.0.10"],
+      dropped: ["nas.local", "10.0.0.0/8"],
+      source: "TRUSTED_PROXY_IPS",
+    });
   });
 });
 
@@ -98,7 +107,7 @@ describe("auth rate limit behind the NAS proxy", () => {
   it("rate-limits two forwarded clients via the trusted proxy independently", async () => {
     const srv = await startAuthServer(auth, ["127.0.0.1"]);
     try {
-      const a = await attempts(() => srv.failLogin({ "x-forwarded-for": "198.51.100.21" }), 6);
+      const a = await attempts(() => srv.failLogin({ "x-forwarded-for": "198.51.100.21" }), 12); // limit: 10 per 15 min
       expect(a).toContain(429);
       expect(a.filter((s) => s !== 429).every((s) => s === 401)).toBe(true);
       // another client behind the same proxy is not throttled by the first one's failures
@@ -114,7 +123,7 @@ describe("auth rate limit behind the NAS proxy", () => {
     const srv = await startAuthServer(auth, ["192.168.0.10"]);
     try {
       // rotating the header does not escape the limit: the socket address (127.0.0.1) is the key
-      const codes = await attempts((i) => srv.failLogin({ "x-forwarded-for": `203.0.113.${10 + i}` }), 6);
+      const codes = await attempts((i) => srv.failLogin({ "x-forwarded-for": `203.0.113.${10 + i}` }), 12);
       expect(codes).toContain(429);
       // and a forged private header is overwritten too
       expect(await srv.failLogin({ [CLIENT_IP_HEADER]: "203.0.113.99" })).toBe(429);

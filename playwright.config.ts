@@ -25,7 +25,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "npx next build && npx tsx server.ts",
+    command: "npx next build && node --import tsx server.ts", // same launch form as start:prod
     url: `http://localhost:${E2E_PORT}/api/health`,
     reuseExistingServer: false,
     timeout: 300_000,
