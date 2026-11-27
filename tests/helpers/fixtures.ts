@@ -10,7 +10,7 @@ export async function createUser(
     .values({
       id: crypto.randomUUID(),
       name: o.username,
-      email: `${o.username}@local.invalid`,
+      email: `${o.username}@users.mindmap.local`,
       username: o.username,
       displayUsername: o.username,
       role: o.role ?? "user",

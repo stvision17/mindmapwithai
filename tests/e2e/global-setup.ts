@@ -5,6 +5,9 @@ import EmbeddedPostgres from "embedded-postgres";
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
+import * as schema from "@/server/db/schema";
+import type { DB } from "@/server/db/client";
+import { seedUsers } from "./seed";
 
 export const E2E_PG_PORT = 54329;
 export const E2E_DB_NAME = "mindmap_e2e";
@@ -53,6 +56,7 @@ export default async function globalSetup() {
     });
     try {
       await migrate(drizzle(pool), { migrationsFolder: path.resolve(process.cwd(), "drizzle") });
+      await seedUsers(drizzle(pool, { schema }) as unknown as DB);
     } finally {
       await pool.end();
     }
@@ -68,5 +72,4 @@ export default async function globalSetup() {
     throw err;
   }
   globalThis.__e2ePg = pg;
-  // Seed (Task 3) is added later.
 }
