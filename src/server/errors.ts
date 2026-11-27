@@ -15,6 +15,8 @@ export type AppErrorCode =
   | "AI_EXHAUSTED"
   | "AI_UNAVAILABLE"
   | "AI_FAILED"
+  | "RATE_LIMITED"
+  | "SIGNUP_CLOSED"
   | "VALIDATION";
 
 export class AppError extends Error {

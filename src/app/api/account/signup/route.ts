@@ -2,11 +2,13 @@ import { getAuth } from "@/server/auth/auth";
 import { errorResponse, readJson } from "@/server/api";
 import { getRuntime } from "@/server/runtime";
 import { signUp } from "@/server/services/accounts";
+import { enforceSignupRate } from "@/server/signupGuard";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
   try {
+    enforceSignupRate(req.headers);
     const b = await readJson(req);
     const r = await signUp(getRuntime().db, getAuth(), {
       username: String(b.username ?? ""),

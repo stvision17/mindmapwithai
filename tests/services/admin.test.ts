@@ -56,6 +56,15 @@ describe("admin", () => {
     expect((await signIn("to_approve", base.password)).status).toBe(200);
   });
 
+  it("listUsers search treats _ and % literally", async () => {
+    await createUser(db, { username: "likeaxb" });
+    await createUser(db, { username: "like_b" });
+    const names = (await listUsers(db, { query: "like_" })).map((u) => u.username);
+    expect(names).toContain("like_b");
+    expect(names).not.toContain("likeaxb");
+    expect(await listUsers(db, { query: "%" })).toHaveLength(0);
+  });
+
   it("resetPassword returns temp password that works and forces change", async () => {
     const r = await createActiveUser(db, auth, { ...base, username: "rp_user" });
     const { tempPassword } = await resetPassword(db, auth, adminId, r.userId);

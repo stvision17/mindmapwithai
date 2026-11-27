@@ -10,6 +10,7 @@ import { CLIENT_IP_HEADER } from "@/server/clientIp";
 
 export const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 export const MIN_PASSWORD_LENGTH = 8;
+export const MAX_PASSWORD_LENGTH = 128;
 export const INTERNAL_EMAIL_DOMAIN = "users.mindmap.local";
 export const internalEmail = (u: string) => `${u}@${INTERNAL_EMAIL_DOMAIN}`;
 
@@ -34,6 +35,7 @@ export function createAuth(db: DB, opts: AuthOptions = {}) {
     emailAndPassword: {
       enabled: true,
       minPasswordLength: MIN_PASSWORD_LENGTH,
+      maxPasswordLength: MAX_PASSWORD_LENGTH,
       autoSignIn: false,
     },
     user: {

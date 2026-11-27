@@ -1,12 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { and, desc, eq, ilike, or } from "drizzle-orm";
+import { and, count, desc, eq, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import { account, session, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitUserBanned } from "@/server/events";
 import { ensurePersonalProject } from "@/server/services/projects";
 import { consumeSignupInvite, isSignupInviteValid } from "@/server/services/invites";
-import { internalEmail, MIN_PASSWORD_LENGTH, USERNAME_RE, type Auth } from "@/server/auth/auth";
+import { internalEmail, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, USERNAME_RE, type Auth } from "@/server/auth/auth";
 
 export interface SignUpInput {
   username: string;
@@ -18,16 +18,47 @@ export interface SignUpInput {
   inviteToken?: string;
 }
 
-function validate(input: Pick<SignUpInput, "username" | "password" | "nickname">) {
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Shared by signup and profile edits. */
+function validNickname(v: unknown): string {
+  const n = typeof v === "string" ? v.trim() : "";
+  if (!n || n.length > 40) throw new AppError("VALIDATION", "닉네임을 1~40자로 입력하세요");
+  return n;
+}
+
+/** Trimmed contact email, or null when blank. */
+function validContactEmail(v: unknown): string | null {
+  const e = typeof v === "string" ? v.trim() : "";
+  if (e && (e.length > 200 || !EMAIL_RE.test(e))) throw new AppError("VALIDATION", "이메일 형식을 확인하세요");
+  return e || null;
+}
+
+/** Trimmed phone, or null when blank. */
+function validPhone(v: unknown): string | null {
+  const p = typeof v === "string" ? v.trim() : "";
+  if (p.length > 40) throw new AppError("VALIDATION", "전화번호는 40자 이내로 입력하세요");
+  return p || null;
+}
+
+function validNewPassword(v: unknown): string {
+  if (typeof v !== "string" || v.length < MIN_PASSWORD_LENGTH) {
+    throw new AppError("VALIDATION", `비밀번호는 ${MIN_PASSWORD_LENGTH}자 이상이어야 합니다`);
+  }
+  if (v.length > MAX_PASSWORD_LENGTH) {
+    throw new AppError("VALIDATION", `비밀번호는 ${MAX_PASSWORD_LENGTH}자 이하여야 합니다`);
+  }
+  return v;
+}
+
+function validate(input: SignUpInput) {
   if (typeof input.username !== "string" || !USERNAME_RE.test(input.username)) {
     throw new AppError("VALIDATION", "아이디는 영문 소문자·숫자·_ 3~20자여야 합니다");
   }
-  if (typeof input.password !== "string" || input.password.length < MIN_PASSWORD_LENGTH) {
-    throw new AppError("VALIDATION", `비밀번호는 ${MIN_PASSWORD_LENGTH}자 이상이어야 합니다`);
-  }
-  if (typeof input.nickname !== "string" || !input.nickname.trim() || input.nickname.trim().length > 40) {
-    throw new AppError("VALIDATION", "닉네임을 1~40자로 입력하세요");
-  }
+  validNewPassword(input.password);
+  validNickname(input.nickname);
+  if (input.contactEmail !== undefined) validContactEmail(input.contactEmail);
+  if (input.phone !== undefined) validPhone(input.phone);
 }
 
 interface CreateOpts {
@@ -50,8 +81,8 @@ async function createAccount(db: DB, auth: Auth, input: SignUpInput, o: CreateOp
         name: input.nickname.trim(),
         username: input.username,
         displayUsername: input.username,
-        contactEmail: input.contactEmail?.trim() || undefined,
-        phone: input.phone?.trim() || undefined,
+        contactEmail: validContactEmail(input.contactEmail) ?? undefined,
+        phone: validPhone(input.phone) ?? undefined,
       },
     });
     userId = res.user.id;
@@ -71,9 +102,22 @@ async function createAccount(db: DB, auth: Auth, input: SignUpInput, o: CreateOp
   return { userId, status: o.status };
 }
 
-export async function signUp(db: DB, auth: Auth, input: SignUpInput) {
+/** Default cap on accounts awaiting approval before public signup closes (SIGNUP_PENDING_MAX). */
+export function maxPendingAccounts(): number {
+  const n = Number.parseInt(process.env.SIGNUP_PENDING_MAX ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : 50;
+}
+
+export async function signUp(db: DB, auth: Auth, input: SignUpInput, o: { maxPending?: number } = {}) {
   const token = input.inviteToken?.trim();
-  if (!token) return createAccount(db, auth, input, { status: "pending" });
+  if (!token) {
+    validate(input);
+    const [{ n }] = await db.select({ n: count() }).from(user).where(eq(user.status, "pending"));
+    if (n >= (o.maxPending ?? maxPendingAccounts())) {
+      throw new AppError("SIGNUP_CLOSED", "가입 신청이 많아 지금은 받지 않고 있습니다. 관리자에게 초대 링크를 요청하세요");
+    }
+    return createAccount(db, auth, input, { status: "pending" });
+  }
   if (!(await isSignupInviteValid(db, token))) {
     throw new AppError("INVITE_INVALID", "유효하지 않거나 만료된 초대입니다");
   }
@@ -105,9 +149,7 @@ export async function changeOwnPassword(
   current: string,
   next: string,
 ): Promise<void> {
-  if (typeof next !== "string" || next.length < MIN_PASSWORD_LENGTH) {
-    throw new AppError("VALIDATION", `비밀번호는 ${MIN_PASSWORD_LENGTH}자 이상이어야 합니다`);
-  }
+  validNewPassword(next);
   const ctx = await auth.$context;
   const [acc] = await db
     .select()
@@ -146,8 +188,8 @@ export async function listUsers(
   if (f.status) conds.push(eq(user.status, f.status));
   const q = f.query?.trim();
   if (q) {
-    const like = `%${q.replace(/[\%_]/g, "\$&")}%`;
-    conds.push(or(ilike(user.username, like), ilike(user.name, like))!);
+    const like = `%${q.replace(/[\\%_]/g, "\\$&")}%`;
+    conds.push(or(sql`${user.username} ilike ${like} escape '\\'`, sql`${user.name} ilike ${like} escape '\\'`)!);
   }
   const rows = await db
     .select({
@@ -268,8 +310,6 @@ export async function getProfile(db: DB, userId: string): Promise<Profile> {
   return { ...u, username: u.username ?? "" };
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 /** The user's own editable fields. Omitted fields stay as they are; blank contacts are cleared. */
 export async function updateProfile(db: DB, userId: string, input: ProfileInput): Promise<void> {
   const set: Partial<typeof user.$inferInsert> = {};
@@ -277,21 +317,9 @@ export async function updateProfile(db: DB, userId: string, input: ProfileInput)
     if (input.theme !== "default" && input.theme !== "kids") throw new AppError("VALIDATION", "잘못된 테마입니다");
     set.theme = input.theme;
   }
-  if (input.nickname !== undefined) {
-    const n = typeof input.nickname === "string" ? input.nickname.trim() : "";
-    if (!n || n.length > 40) throw new AppError("VALIDATION", "닉네임을 1~40자로 입력하세요");
-    set.name = n;
-  }
-  if (input.contactEmail !== undefined) {
-    const e = typeof input.contactEmail === "string" ? input.contactEmail.trim() : "";
-    if (e && (e.length > 200 || !EMAIL_RE.test(e))) throw new AppError("VALIDATION", "이메일 형식을 확인하세요");
-    set.contactEmail = e || null;
-  }
-  if (input.phone !== undefined) {
-    const p = typeof input.phone === "string" ? input.phone.trim() : "";
-    if (p.length > 40) throw new AppError("VALIDATION", "전화번호는 40자 이내로 입력하세요");
-    set.phone = p || null;
-  }
+  if (input.nickname !== undefined) set.name = validNickname(input.nickname);
+  if (input.contactEmail !== undefined) set.contactEmail = validContactEmail(input.contactEmail);
+  if (input.phone !== undefined) set.phone = validPhone(input.phone);
   if (!Object.keys(set).length) return;
   const res = await db.update(user).set(set).where(eq(user.id, userId)).returning({ id: user.id });
   if (!res.length) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
