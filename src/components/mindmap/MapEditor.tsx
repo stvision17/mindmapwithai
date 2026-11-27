@@ -56,6 +56,7 @@ import { BASE, colorVar, nodeWidth } from "./nodeVisuals";
 import { NoAccess } from "./NoAccess";
 import { CommentsPanel, type CommentItem } from "./CommentsPanel";
 import { VersionsPanel } from "./VersionsPanel";
+import { ExportMenu } from "./ExportMenu";
 import { buildFlowNodes, remoteMarks, type NodeCache } from "./flowNodes";
 import { AiPreviewDialog, type AiApply, type AiKind } from "./AiPreviewDialog";
 import { applyExpand, applyOrganize } from "@/lib/mindmap/aiApply";
@@ -849,6 +850,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           <IconButton label="버전 기록" onClick={() => setPanel((p) => (p === "versions" ? null : "versions"))}>
             <History aria-hidden className="size-5" />
           </IconButton>
+          <ExportMenu mapId={mapId} title={title} />
           {editable && <MapAiMenu onPick={(kind) => setAi({ kind })} />}
         </div>
         {editable && (
