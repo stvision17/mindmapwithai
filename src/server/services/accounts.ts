@@ -5,6 +5,7 @@ import { account, session, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitUserBanned } from "@/server/events";
 import { ensurePersonalProject } from "@/server/services/projects";
+import { consumeSignupInvite, isSignupInviteValid } from "@/server/services/invites";
 import { internalEmail, MIN_PASSWORD_LENGTH, USERNAME_RE, type Auth } from "@/server/auth/auth";
 
 export interface SignUpInput {
@@ -70,8 +71,21 @@ async function createAccount(db: DB, auth: Auth, input: SignUpInput, o: CreateOp
   return { userId, status: o.status };
 }
 
-export function signUp(db: DB, auth: Auth, input: SignUpInput) {
-  return createAccount(db, auth, input, { status: "pending" });
+export async function signUp(db: DB, auth: Auth, input: SignUpInput) {
+  const token = input.inviteToken?.trim();
+  if (!token) return createAccount(db, auth, input, { status: "pending" });
+  if (!(await isSignupInviteValid(db, token))) {
+    throw new AppError("INVITE_INVALID", "유효하지 않거나 만료된 초대입니다");
+  }
+  const r = await createAccount(db, auth, input, { status: "pending" });
+  try {
+    await consumeSignupInvite(db, token, r.userId);
+  } catch (e) {
+    // Lost a race for the token: don't leave a pending account behind.
+    await db.delete(user).where(eq(user.id, r.userId));
+    throw e;
+  }
+  return { userId: r.userId, status: "active" as const };
 }
 
 /** Admin-side / seed / CLI creation of an already-active account. */

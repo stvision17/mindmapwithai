@@ -159,6 +159,24 @@ export async function setMemberRole(
   emitAccessChanged({ userId: targetUserId, projectId });
 }
 
+/**
+ * System-side membership add (signup invites): same lock + checks as setMemberRole but no
+ * owner actor. Never downgrades an existing role.
+ */
+export async function addMemberLocked(db: DB, projectId: string, userId: string, role: ProjectRole): Promise<void> {
+  if (!ROLES.includes(role)) throw new AppError("VALIDATION", "잘못된 역할입니다");
+  await db.transaction(async (tx) => {
+    const t = tx as unknown as DB;
+    await lockProject(t, projectId);
+    const p = await mustGetProject(t, projectId);
+    if (p.deletedAt) throw new AppError("NOT_FOUND", "삭제된 프로젝트입니다");
+    if (p.isPersonal) throw personalError();
+    if (await rawRole(t, userId, projectId)) return;
+    await t.insert(projectMember).values({ projectId, userId, role });
+  });
+  emitAccessChanged({ userId, projectId });
+}
+
 /** Owner hands ownership to an existing member; the actor becomes editor. */
 export async function transferOwnership(db: DB, actorId: string, projectId: string, toUserId: string): Promise<void> {
   if (toUserId === actorId) throw new AppError("VALIDATION", "자기 자신에게는 넘길 수 없습니다");

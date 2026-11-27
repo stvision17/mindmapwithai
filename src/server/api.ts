@@ -8,6 +8,7 @@ const STATUS: Partial<Record<AppErrorCode, number>> = {
   ACCOUNT_BANNED: 403,
   PASSWORD_CHANGE_REQUIRED: 403,
   USERNAME_TAKEN: 409,
+  INVITE_INVALID: 400,
   VALIDATION: 400,
 };
 

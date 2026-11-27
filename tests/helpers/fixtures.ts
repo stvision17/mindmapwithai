@@ -1,5 +1,5 @@
 import type { DB } from "@/server/db/client";
-import { user, project, projectMember } from "@/server/db/schema";
+import { user, project, projectMember, map } from "@/server/db/schema";
 
 export async function createUser(
   db: DB,
@@ -24,4 +24,9 @@ export async function createProjectFor(db: DB, ownerId: string, name: string, is
   const [p] = await db.insert(project).values({ name, createdBy: ownerId, isPersonal }).returning();
   await db.insert(projectMember).values({ projectId: p.id, userId: ownerId, role: "owner" });
   return p;
+}
+
+export async function createMapRow(db: DB, projectId: string, createdBy: string, title = "map") {
+  const [m] = await db.insert(map).values({ projectId, createdBy, title }).returning();
+  return m;
 }
