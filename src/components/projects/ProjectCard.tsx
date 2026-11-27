@@ -33,7 +33,7 @@ export function ProjectCard({ p }: { p: ProjectCardData }) {
           <Icon className="size-5" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate font-semibold">{p.name}</span>
+          <span className="line-clamp-2 font-semibold">{p.name}</span>
           <span className="mt-0.5 block text-sm text-muted-foreground">
             {p.isPersonal ? "나만 보는 공간" : ROLE_LABEL[p.myRole]}
           </span>

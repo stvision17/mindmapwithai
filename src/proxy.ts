@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
 
 // Next 16 renamed the `middleware` file convention to `proxy`.
-const PUBLIC = ["/login", "/signup", "/invite", "/api/auth", "/api/account/signup", "/api/health"];
+const PUBLIC = ["/login", "/signup", "/invite", "/api/auth", "/api/account/signup", "/api/account/logout", "/api/health"];
 const isUnder = (p: string, base: string) => p === base || p.startsWith(base + "/");
 
 // Build the redirect from the Host header: the custom server binds 0.0.0.0, so req.url may not be reachable by the browser.

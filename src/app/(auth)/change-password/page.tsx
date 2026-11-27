@@ -40,7 +40,7 @@ export default function ChangePasswordPage() {
         <h1 className="text-2xl">비밀번호 변경</h1>
         <p className="mt-1.5 text-muted-foreground">안전을 위해 새 비밀번호를 정해 주세요.</p>
       </div>
-      <form onSubmit={onSubmit} className="space-y-4">
+      <form onSubmit={onSubmit} method="post" className="space-y-4">
         <Field label="현재 비밀번호" name="current" type="password" autoComplete="current-password" required />
         <Field label="새 비밀번호 (8자 이상)" name="next" type="password" autoComplete="new-password" minLength={8} required />
         <Field label="새 비밀번호 확인" name="confirm" type="password" autoComplete="new-password" minLength={8} required />

@@ -32,11 +32,11 @@ export default async function ProjectPage({ params }: PageProps<"/projects/[proj
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <p className="text-sm font-medium text-muted-foreground">
-            <Link href="/projects" className="hover:underline">
+            <Link href="/projects" className="inline-flex min-h-11 items-center hover:underline">
               프로젝트
             </Link>
           </p>
-          <h1 className="mt-1 flex flex-wrap items-center gap-2 text-[1.75rem]">
+          <h1 className="flex flex-wrap items-center gap-2 text-[1.75rem]">
             <span className="truncate">{p.name}</span>
             {role && <Badge tone="primary">{p.isPersonal ? "개인" : ROLE_LABEL[role]}</Badge>}
           </h1>

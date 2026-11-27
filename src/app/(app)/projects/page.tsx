@@ -27,7 +27,7 @@ export default async function ProjectsPage() {
         <CreateProjectForm />
       </Card>
 
-      <section aria-label="프로젝트 목록" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      <section aria-label="프로젝트 목록" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {cards.map((p) => (
           <ProjectCard key={p.id} p={p} />
         ))}

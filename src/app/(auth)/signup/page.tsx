@@ -54,7 +54,7 @@ export default function SignupPage() {
         <h1 className="text-2xl">가입 신청</h1>
         <p className="mt-1.5 text-muted-foreground">관리자가 승인하면 바로 쓸 수 있어요.</p>
       </div>
-      <form onSubmit={onSubmit} className="space-y-4">
+      <form onSubmit={onSubmit} method="post" className="space-y-4">
         <Field label="아이디 (영문 소문자·숫자·_ 3~20자)" name="username" autoComplete="username" required />
         <Field label="닉네임" name="nickname" required maxLength={40} />
         <Field label="비밀번호 (8자 이상)" name="password" type="password" autoComplete="new-password" minLength={8} required />

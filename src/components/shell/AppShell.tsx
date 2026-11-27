@@ -66,6 +66,11 @@ export function AppShell({
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
 
+  // Marks the page interactive (e2e waits on it before clicking client controls).
+  useEffect(() => {
+    document.documentElement.dataset.hydrated = "true";
+  }, []);
+
   // The drawer closes when a link inside it is followed, and on Escape.
   useEffect(() => {
     if (!open) return;
@@ -88,7 +93,7 @@ export function AppShell({
         )}
       >
         <div className="flex h-16 items-center justify-between px-5">
-          <Link href="/" className="rounded-md">
+          <Link href="/" aria-label="대시보드로" className="inline-flex min-h-11 items-center rounded-md">
             <Logo />
           </Link>
           <button
@@ -159,7 +164,7 @@ export function AppShell({
           >
             <Menu aria-hidden className="size-5" />
           </button>
-          <Link href="/" className="shrink-0 rounded-md lg:hidden">
+          <Link href="/" aria-label="대시보드로" className="grid size-11 shrink-0 place-items-center rounded-md lg:hidden">
             <Logo compact />
           </Link>
 
@@ -237,18 +242,17 @@ function SearchBox() {
 }
 
 function LogoutButton() {
+  // A real form so it works even before hydration.
   return (
-    <button
-      type="button"
-      aria-label="로그아웃"
-      title="로그아웃"
-      onClick={async () => {
-        await fetch("/api/auth/sign-out", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-        window.location.href = "/login";
-      }}
-      className="grid size-11 cursor-pointer place-items-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
-    >
-      <LogOut aria-hidden className="size-5" />
-    </button>
+    <form action="/api/account/logout" method="post">
+      <button
+        type="submit"
+        aria-label="로그아웃"
+        title="로그아웃"
+        className="grid size-11 cursor-pointer place-items-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground"
+      >
+        <LogOut aria-hidden className="size-5" />
+      </button>
+    </form>
   );
 }

@@ -55,7 +55,7 @@ export function InviteSignupForm({ token }: { token: string }) {
         <h1 className="text-2xl">초대받아 가입하기</h1>
         <p className="mt-1.5 text-muted-foreground">초대 링크로 가입하면 승인 없이 바로 시작해요.</p>
       </div>
-      <form onSubmit={onSubmit} className="space-y-4">
+      <form onSubmit={onSubmit} method="post" className="space-y-4">
         <Field label="아이디 (영문 소문자·숫자·_ 3~20자)" name="username" autoComplete="username" required />
         <Field label="닉네임" name="nickname" required maxLength={40} />
         <Field label="비밀번호 (8자 이상)" name="password" type="password" autoComplete="new-password" minLength={8} required />

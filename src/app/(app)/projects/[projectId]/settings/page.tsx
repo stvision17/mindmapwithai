@@ -25,12 +25,12 @@ export default async function ProjectSettingsPage({ params }: PageProps<"/projec
     <div className="space-y-6">
       <header>
         <p className="text-sm font-medium text-muted-foreground">
-          <Link href={`/projects/${p.id}`} className="hover:underline">
+          <Link href={`/projects/${p.id}`} className="inline-flex min-h-11 items-center hover:underline">
             프로젝트
           </Link>{" "}
           / 설정
         </p>
-        <div className="mt-1 flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-[1.75rem]">{p.name}</h1>
           <Badge tone="primary">{p.isPersonal ? "개인" : ROLE_LABEL[role]}</Badge>
         </div>

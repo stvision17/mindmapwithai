@@ -43,7 +43,7 @@ export default function LoginPage() {
         <h1 className="text-2xl">로그인</h1>
         <p className="mt-1.5 text-muted-foreground">다시 만나서 반가워요.</p>
       </div>
-      <form onSubmit={onSubmit} className="space-y-4">
+      <form onSubmit={onSubmit} method="post" className="space-y-4">
         <Field label="아이디" name="username" autoComplete="username" required />
         <Field label="비밀번호" name="password" type="password" autoComplete="current-password" required />
         {error && <p role="alert" className="rounded-lg bg-destructive-soft px-3 py-2 text-sm text-destructive">{error}</p>}

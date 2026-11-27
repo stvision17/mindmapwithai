@@ -18,6 +18,7 @@ async function login(page: Page, u: { username: string; password: string }) {
 
 async function settle(page: Page) {
   await page.waitForLoadState("load");
+  if (!page.url().includes("/login")) await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(600);
 }
@@ -95,7 +96,31 @@ test("capture design screenshots", async ({ page, browser }) => {
   await settle(page);
   await shot(page, "dashboard-kids-desktop");
 
+  // Tablet landscape (10" tablet held sideways).
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await settle(page);
+  await shot(page, "dashboard-kids-tablet-landscape");
   await setTheme(page, "default");
+  await page.goto("/");
+  await settle(page);
+  await shot(page, "dashboard-default-tablet-landscape");
+
+  // Touch-target audit at tablet-portrait width: report visible controls under 44px tall.
+  await page.setViewportSize({ width: 800, height: 1280 });
+  for (const url of ["/", `/projects/${team}/settings`, "/settings", "/projects"]) {
+    await page.goto(url);
+    await settle(page);
+    const small = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("a, button, select, input, [role=radio]")]
+        .filter((el) => el.offsetParent !== null && el.closest("[aria-hidden=true]") === null)
+        .map((el) => ({ el, r: el.getBoundingClientRect() }))
+        .filter(({ r }) => r.width > 0 && r.height < 44)
+        .map(({ el, r }) => `${el.tagName}:${(el.getAttribute("aria-label") ?? el.textContent ?? "").trim().slice(0, 20)}:${Math.round(r.height)}`),
+    );
+    console.log(`TOUCH ${url} ->`, small.length ? small.join(" | ") : "ok");
+  }
+
   await page.setViewportSize({ width: 800, height: 1280 });
   await page.goto("/");
   await settle(page);
