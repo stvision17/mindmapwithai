@@ -15,7 +15,8 @@
     "create-admin": "tsx scripts/create-admin.ts",
     "start:prod": "start-prod.cmd",
     "db:migrate:prod": "cross-env ENV_FILE=.env.prod tsx scripts/migrate.ts",
-    "create-admin:prod": "cross-env ENV_FILE=.env.prod tsx scripts/create-admin.ts"
+    "create-admin:prod": "cross-env ENV_FILE=.env.prod tsx scripts/create-admin.ts",
+    "set-password:prod": "cross-env ENV_FILE=.env.prod tsx scripts/set-password.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
