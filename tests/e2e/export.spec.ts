@@ -80,7 +80,7 @@ test("png draws the whole map, including nodes that are offscreen when exporting
   const y0 = Math.min(...rects.map((r) => r.y));
   const bw = Math.max(...rects.map((r) => r.x + r.w)) - x0;
   const bh = Math.max(...rects.map((r) => r.y + r.h)) - y0;
-  const target = rects.reduce((a, b) => (b.x > a.x ? b : a)); // the node farthest from the root
+  const target = rects.reduce((a, b) => (b.x > a.x ? b : a)); // the rightmost node (largest x), i.e. the one farthest from the root horizontally
   const targetFlow: Rect = { x: target.x, y: target.y, w: target.w, h: target.h };
 
   // Zoom in on the root until the target node is completely outside the viewport.
@@ -94,9 +94,11 @@ test("png draws the whole map, including nodes that are offscreen when exporting
       const r = el.getBoundingClientRect();
       return r.left >= window.innerWidth || r.right <= 0 || r.top >= window.innerHeight || r.bottom <= 0;
     }, target.text);
+  const viewportTransform = () => page.evaluate(() => document.querySelector<HTMLElement>(".react-flow__viewport")?.style.transform ?? "");
   for (let i = 0; i < 30 && !(await isOffscreen()); i++) {
+    const before = await viewportTransform();
     await page.mouse.wheel(0, -300);
-    await page.waitForTimeout(100);
+    await expect.poll(viewportTransform, { message: "wheel zoom is applied" }).not.toBe(before);
   }
   expect(await isOffscreen(), "target node is fully outside the viewport before exporting").toBe(true);
 
@@ -122,7 +124,11 @@ test("png draws the whole map, including nodes that are offscreen when exporting
       const iy = Math.round((t.y - y0 + 48) * ratio);
       const iw = Math.max(1, Math.round(t.w * ratio));
       const ih = Math.max(1, Math.round(t.h * ratio));
+      // getImageData returns transparent black outside the image, so check the rect is inside first
+      const inside = ix >= 0 && iy >= 0 && ix + iw <= bmp.width && iy + ih <= bmp.height;
       const area = ctx.getImageData(ix, iy, iw, ih).data;
+      let opaque = true;
+      for (let i = 3; i < area.length; i += 4) if (area[i] !== 255) opaque = false;
       let maxDiff = 0;
       let differing = 0;
       for (let i = 0; i < area.length; i += 4) {
@@ -139,13 +145,15 @@ test("png draws the whole map, including nodes that are offscreen when exporting
       ctx.clearRect(0, 0, 1, 1);
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, 1, 1);
-      return { corner, want: Array.from(ctx.getImageData(0, 0, 1, 1).data), maxDiff, share: differing / (area.length / 4) };
+      return { corner, want: Array.from(ctx.getImageData(0, 0, 1, 1).data), inside, opaque, maxDiff, share: differing / (area.length / 4) };
     },
     { b64: data.toString("base64"), t: targetFlow, x0, y0, ratio },
   );
   // opaque theme background in the corner
   expect(px.corner[3]).toBe(255);
   expect(px.corner).toEqual(px.want);
+  expect(px.inside, "sampled node rectangle lies inside the image").toBe(true);
+  expect(px.opaque, "sampled pixels are opaque").toBe(true);
   // the offscreen node was really drawn: its rectangle differs from the background
   expect(px.maxDiff).toBeGreaterThan(40);
   expect(px.share).toBeGreaterThan(0.1);
