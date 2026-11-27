@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/testDb";
 import type { DB } from "@/server/db/client";
-import { session, user } from "@/server/db/schema";
+import { project, session, user } from "@/server/db/schema";
 import { createAuth, type Auth } from "@/server/auth/auth";
 import { getSessionUserWith } from "@/server/auth/session";
 import {
@@ -14,7 +14,9 @@ import {
   setBanned,
   signUp,
 } from "@/server/services/accounts";
-import { getSetting, setSetting } from "@/server/services/settings";
+import { getAiMonthlyLimit, setSetting } from "@/server/services/settings";
+import { createProjectFor, createUser } from "../helpers/fixtures";
+import { listAllProjects } from "@/server/services/projects";
 import { EventEmitter } from "node:events";
 import { GET as usersGET } from "@/app/api/admin/users/route";
 import { GET as settingsGET } from "@/app/api/admin/settings/route";
@@ -106,9 +108,22 @@ describe("admin", () => {
   });
 
   it("ai.monthlyLimit defaults to 300", async () => {
-    expect(await getSetting(db, "ai.monthlyLimit", 300)).toBe(300);
+    expect(await getAiMonthlyLimit(db)).toBe(300);
     await setSetting(db, "ai.monthlyLimit", 50);
-    await setSetting(db, "ai.monthlyLimit", 80);
-    expect(await getSetting(db, "ai.monthlyLimit", 300)).toBe(80);
+    expect(await getAiMonthlyLimit(db)).toBe(50);
+  });
+
+  it("listAllProjects lists projects of multiple users incl. personal and deleted", async () => {
+    const a = await createUser(db, { username: "pl_a" });
+    const b = await createUser(db, { username: "pl_b" });
+    await createProjectFor(db, a.id, "A 개인", true);
+    await createProjectFor(db, b.id, "B 공유");
+    const del = await createProjectFor(db, b.id, "B 삭제");
+    await db.update(project).set({ deletedAt: new Date() }).where(eq(project.id, del.id));
+    const rows = await listAllProjects(db);
+    const by = Object.fromEntries(rows.map((r) => [r.name, r]));
+    expect(by["A 개인"]).toMatchObject({ isPersonal: true, ownerName: "pl_a" });
+    expect(by["B 공유"]).toMatchObject({ isPersonal: false, ownerName: "pl_b" });
+    expect(by["B 삭제"].deletedAt).not.toBeNull();
   });
 });

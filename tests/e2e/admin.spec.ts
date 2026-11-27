@@ -66,3 +66,10 @@ test("non-admin is kept out of admin pages and api", async ({ page }) => {
   await page.goto("/admin/users");
   await expect(page).toHaveURL(/\/$/);
 });
+
+test("admin sees the projects list", async ({ page }) => {
+  await login(page, E2E_USERS.admin.username, E2E_USERS.admin.password);
+  await expect(page.getByTestId("whoami")).toBeVisible();
+  await page.goto("/admin/projects");
+  await expect(page.getByRole("heading", { name: "프로젝트" })).toBeVisible();
+});
