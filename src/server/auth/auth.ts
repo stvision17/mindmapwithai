@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { getRuntime } from "@/server/runtime";
 import type { DB } from "@/server/db/client";
 import * as schema from "@/server/db/schema";
+import { CLIENT_IP_HEADER } from "@/server/clientIp";
 
 export const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 export const MIN_PASSWORD_LENGTH = 8;
@@ -17,11 +18,18 @@ export interface AuthOptions {
   baseURL?: string;
 }
 
+/** Local origins accepted besides APP_URL outside production (dev server, e2e harness). */
+const DEV_ORIGINS = ["http://localhost:9094", "http://127.0.0.1:9094", "http://localhost:9194", "http://127.0.0.1:9194"];
+
 export function createAuth(db: DB, opts: AuthOptions = {}) {
   const baseURL = opts.baseURL ?? process.env.APP_URL ?? "http://localhost:9094";
+  const appOrigin = new URL(baseURL).origin;
+  const trustedOrigins =
+    process.env.NODE_ENV === "production" ? [appOrigin] : [...new Set([appOrigin, ...DEV_ORIGINS])];
   return betterAuth({
     secret: opts.secret ?? process.env.BETTER_AUTH_SECRET,
     baseURL,
+    trustedOrigins,
     database: drizzleAdapter(db as never, { provider: "pg", schema }),
     emailAndPassword: {
       enabled: true,
@@ -46,8 +54,13 @@ export function createAuth(db: DB, opts: AuthOptions = {}) {
       admin({ defaultRole: "user", adminRoles: ["admin"] }),
     ],
     advanced: {
-      // Plain-http LAN deployments must still get a usable cookie.
+      // Secure (and __Secure- prefixed) whenever the public URL is https, e.g. behind the NAS.
+      // Keyed on the URL, not NODE_ENV: the e2e harness runs a production build over plain http.
       useSecureCookies: baseURL.startsWith("https://"),
+      // Rate-limit key = client address resolved by server.ts from the TCP peer, trusting
+      // X-Forwarded-For only from TRUSTED_PROXY_IPS (src/server/clientIp.ts). Never read
+      // X-Forwarded-For directly: any client can send it.
+      ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
     },
     rateLimit: { enabled: process.env.AUTH_RATE_LIMIT !== "off" },
     hooks: {

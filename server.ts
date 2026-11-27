@@ -8,12 +8,24 @@ import { getRuntime } from "./src/server/runtime";
 import { getAuth } from "./src/server/auth/auth";
 import { createCollabServer } from "./src/server/collab/server";
 import { getAi } from "./src/server/ai/runtime";
+import { applyClientIp, parseTrustedProxies } from "./src/server/clientIp";
+import { createGracefulShutdown } from "./src/server/shutdown";
 
 loadEnv({ path: path.resolve(process.cwd(), process.env.ENV_FILE ?? ".env") });
 
 const port = parseInt(process.env.PORT || "9094", 10);
 const dev = process.env.NODE_ENV !== "production";
 const hostname = process.env.HOSTNAME_BIND || "0.0.0.0";
+const trustedProxies = parseTrustedProxies(process.env.TRUSTED_PROXY_IPS);
+
+if (!dev) {
+  // No silent localhost fallback in production: auth origins, cookies and redirects use APP_URL.
+  const missing = ["APP_URL", "BETTER_AUTH_SECRET", "DATABASE_URL"].filter((k) => !process.env[k]);
+  if (missing.length) {
+    console.error(`> missing required settings: ${missing.join(", ")} (ENV_FILE=${process.env.ENV_FILE ?? ".env"})`);
+    process.exit(1);
+  }
+}
 
 const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
@@ -27,6 +39,7 @@ app.prepare().then(() => {
   getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)
 
   const server = createServer((req, res) => {
+    applyClientIp(req, trustedProxies);
     handle(req, res);
   });
 
@@ -44,6 +57,7 @@ app.prepare().then(() => {
   }) as typeof server.on;
 
   originalOn("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    applyClientIp(req, trustedProxies);
     if (!isCollab(req)) return;
     const collab = getRuntime().collab;
     if (collab) collab.handleUpgrade(req, socket, head);
@@ -53,4 +67,12 @@ app.prepare().then(() => {
   server.listen(port, hostname, () => {
     console.log(`> Ready on http://localhost:${port} (${dev ? "development" : "production"})`);
   });
+
+  const shutdown = createGracefulShutdown({
+    server,
+    getCollab: () => getRuntime().collab,
+    closeDb: async () => getRuntime().closeDb?.(),
+  });
+  // SIGBREAK = Ctrl+Break on Windows; SIGINT covers Ctrl+C there too.
+  for (const sig of ["SIGINT", "SIGTERM", "SIGBREAK"] as const) process.on(sig, () => void shutdown(sig));
 });

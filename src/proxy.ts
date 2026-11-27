@@ -5,11 +5,11 @@ import { getSessionUser } from "@/server/auth/session";
 const PUBLIC = ["/login", "/signup", "/invite", "/api/auth", "/api/account/signup", "/api/account/logout", "/api/health"];
 const isUnder = (p: string, base: string) => p === base || p.startsWith(base + "/");
 
-// Build the redirect from the Host header: the custom server binds 0.0.0.0, so req.url may not be reachable by the browser.
+// Redirects go to the configured public origin (APP_URL), never to the request's Host /
+// X-Forwarded-* headers, which any client can forge. Without APP_URL (local dev only — server.ts
+// refuses to start in production without it) the request URL Next built is used.
 function redirectTo(req: NextRequest, path: string) {
-  const host = req.headers.get("host") ?? req.nextUrl.host;
-  const proto = req.headers.get("x-forwarded-proto") ?? req.nextUrl.protocol.replace(":", "");
-  return NextResponse.redirect(new URL(path, `${proto}://${host}`));
+  return NextResponse.redirect(new URL(path, process.env.APP_URL || req.nextUrl.origin));
 }
 
 export async function proxy(req: NextRequest) {

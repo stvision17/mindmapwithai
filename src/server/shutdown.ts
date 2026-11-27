@@ -1,0 +1,64 @@
+import type { Server } from "node:http";
+
+export interface ShutdownDeps {
+  server: Server;
+  /** The realtime server, if started; `destroy` closes sockets and stores pending Yjs edits. */
+  getCollab: () => { destroy(): Promise<void> } | null | undefined;
+  /** Ends the DB pool (after the collab flush, which still writes). */
+  closeDb: () => Promise<void>;
+  exit?: (code: number) => void;
+  /** Hard limit for the whole sequence (default 10s); then exit(1). */
+  timeoutMs?: number;
+  log?: (msg: string) => void;
+}
+
+/**
+ * Returns an idempotent `shutdown(signal)`: stop accepting connections, store unsaved
+ * realtime edits, close the DB pool, exit 0 — or exit 1 when that takes longer than the
+ * hard timeout. Repeated signals (Ctrl+C twice) share the first run.
+ */
+export function createGracefulShutdown(deps: ShutdownDeps): (signal: string) => Promise<void> {
+  const exit = deps.exit ?? ((code: number) => process.exit(code));
+  const log = deps.log ?? ((m: string) => console.log(m));
+  const timeoutMs = deps.timeoutMs ?? 10_000;
+  let running: Promise<void> | null = null;
+
+  return (signal: string) => {
+    if (running) return running;
+    log(`> ${signal}: shutting down (saving realtime edits)…`);
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      log(`> shutdown did not finish within ${timeoutMs}ms; forcing exit`);
+      exit(1);
+    }, timeoutMs);
+    timer.unref?.();
+
+    running = (async () => {
+      let code = 0;
+      try {
+        const closed = new Promise<void>((resolve) => deps.server.close(() => resolve()));
+        deps.server.closeIdleConnections?.();
+        try {
+          await deps.getCollab()?.destroy();
+        } catch (e) {
+          code = 1;
+          console.error("[shutdown] realtime flush failed", e);
+        }
+        deps.server.closeAllConnections?.();
+        await closed;
+        await deps.closeDb();
+      } catch (e) {
+        code = 1;
+        console.error("[shutdown] failed", e);
+      }
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      log("> shutdown complete");
+      exit(code);
+    })();
+    return running;
+  };
+}

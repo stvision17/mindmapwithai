@@ -26,6 +26,8 @@ export interface Runtime {
   readonly db: DB;
   /** AI clients and the credit-recheck timer, created on first use (src/server/ai/runtime.ts). */
   ai?: AiRuntime;
+  /** Ends the DB pool if one was created (graceful shutdown). */
+  closeDb?(): Promise<void>;
 }
 
 declare global {
@@ -44,6 +46,11 @@ export function getRuntime(): Runtime {
       collab: null,
       get db() {
         return (db ??= createDb(process.env.DATABASE_URL));
+      },
+      async closeDb() {
+        const pool = (db as { $client?: { end?: () => Promise<void> } } | undefined)?.$client;
+        db = undefined;
+        await pool?.end?.();
       },
     };
   }

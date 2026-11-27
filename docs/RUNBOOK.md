@@ -1,0 +1,227 @@
+# 마인드맵 서비스 운영 안내 (RUNBOOK)
+
+이 문서는 운영 인스턴스를 띄우고, 멈추고, 백업·복구·업데이트하고, 문제가 생겼을 때 확인하는 절차를 정리한다.
+비밀값(비밀번호·키)은 이 문서에 적지 않는다. 키 **이름**만 적는다.
+
+---
+
+## 1. 구성
+
+```
+[인터넷 / 사내 기기]
+      │ https://stvision.synology.me:9094
+      ▼
+공유기 (외부 9094 → NAS)
+      ▼
+시놀로지 NAS 192.168.0.10
+  DSM 역방향 프록시 (nginx) — HTTPS 종료, Let's Encrypt 인증서(자동 갱신)
+  X-Forwarded-For / X-Forwarded-Proto, WebSocket(Upgrade/Connection) 헤더 전달
+      │ HTTP
+      ▼
+앱 PC 192.168.0.51:9094  (이 PC, Windows)
+  npm run start:prod  →  tsx server.ts (Next 16 + 실시간 편집 /collab)
+  Windows 방화벽: 9094는 192.168.0.10(NAS)에서 오는 접속만 허용
+  업로드 이미지: E:\webServer\StvisionMindmap\runtime\uploads\
+      │ PostgreSQL (사내망)
+      ▼
+내부 서버 192.168.0.38  ~/mindmap-db/ (Docker Compose, PostgreSQL 18, 포트 5433)
+  앱 PC만 접속 허용(pg_hba), 매일 03:00 덤프 → ~/mindmap-db/backups/ (14일 보관)
+  설정 원본: 저장소 deploy/db/
+```
+
+- 사내에서도 **같은 주소** `https://stvision.synology.me:9094`로 접속한다 (쿠키가 https 주소 기준이라 `http://192.168.0.51:9094`로는 로그인이 유지되지 않는다).
+- 클라이언트 IP: 앱은 TCP로 직접 붙은 상대가 `TRUSTED_PROXY_IPS`(기본 `192.168.0.10`)일 때만 `X-Forwarded-For`를 믿고, 그 외에는 소켓 주소를 쓴다. 로그인 시도 제한(Better Auth 레이트 리밋)은 이 주소 기준이라 한 사람의 로그인 실패가 다른 사람을 막지 않는다.
+- 인증: Better Auth `baseURL`·신뢰 출처 = `APP_URL`. `APP_URL`이 https이면 쿠키는 `Secure`(`__Secure-` 접두사). 로그인 후 이동(리다이렉트)도 `APP_URL` 기준이며 요청의 Host 헤더는 쓰지 않는다.
+
+## 2. 설정 파일과 키 (값은 적지 않음)
+
+| 파일 | 용도 | Git |
+|---|---|---|
+| `.env.prod` | **운영** 비밀값. `npm run start:prod`·`db:migrate`·`create-admin`이 `ENV_FILE=.env.prod`로 읽는다 | 제외 |
+| `.env` | 개발용(있다면). 운영 값을 두지 않는다 — 개발·테스트가 운영 DB에 닿지 않게 | 제외 |
+| `.env.e2e` | e2e 테스트 전용(임시 DB, 가짜 AI) | 포함 |
+
+`.env.prod` 키:
+
+| 키 | 필수 | 내용 |
+|---|---|---|
+| `DATABASE_URL` | 예 | `postgres://mindmap:…@192.168.0.38:5433/mindmap` |
+| `BETTER_AUTH_SECRET` | 예 | 운영용 무작위값(32자 이상). 바꾸면 모든 로그인·실시간 토큰이 무효 |
+| `APP_URL` | 예 | `https://stvision.synology.me:9094` (끝에 `/` 없이) |
+| `PORT` | 아니오 | 기본 9094 |
+| `ANTHROPIC_API_KEY` | 아니오 | 없으면 AI는 CLI 대체(관리자 지정 1인)만 가능 |
+| `TRUSTED_PROXY_IPS` | 아니오 | 쉼표 구분. 기본 `192.168.0.10`. NAS IP가 바뀌면 함께 바꾼다 |
+| `HOSTNAME_BIND` | 아니오 | 기본 `0.0.0.0` |
+| `UPLOAD_DIR` | 아니오 | 기본 `runtime/uploads` |
+| `CLAUDE_CLI_PATH` | 아니오 | `claude.exe` 위치(PATH에서 못 찾을 때) |
+| `AUTH_RATE_LIMIT` | 아니오 | 운영에서는 **넣지 않는다** (`off`는 e2e 전용) |
+| `AI_FAKE` | 아니오 | 운영에서는 **넣지 않는다** (테스트 전용) |
+
+키 목록만 확인(값 숨김): Git Bash에서 `sed 's/=.*/=…/' .env.prod`
+
+운영 모드(`NODE_ENV=production`)에서 `APP_URL`·`BETTER_AUTH_SECRET`·`DATABASE_URL` 중 하나라도 비면 서버는 시작하지 않고 빠진 키 이름을 출력한다.
+
+## 3. 최초 설치
+
+PowerShell에서는 실행 정책 때문에 `npm`(npm.ps1)이 막힐 수 있다 → **`npm.cmd`** 를 쓴다.
+
+```powershell
+cd E:\webServer\StvisionMindmap
+npm.cmd ci
+$env:ENV_FILE='.env.prod'; npm.cmd run db:migrate      # 이미 적용됐으면 아무것도 하지 않음
+npm.cmd run build
+```
+
+### 첫 관리자 만들기
+
+비밀번호는 터미널에서 직접 입력한다(화면에 표시되지 않음, 8자 이상).
+
+```powershell
+$env:ENV_FILE='.env.prod'; npm.cmd run create-admin -- hoons hoons
+Remove-Item Env:ENV_FILE
+```
+
+- 같은 PowerShell 창에서 이후 개발 명령을 실행할 수 있으므로 끝나면 `ENV_FILE`을 지운다.
+- 관리자는 `/admin/users`에서 가입 승인·정지·비밀번호 초기화를 한다.
+
+## 4. 시작·종료
+
+```powershell
+cd E:\webServer\StvisionMindmap
+npm.cmd run start:prod
+```
+
+- 확인: 이 PC에서 `http://localhost:9094/api/health` → `{"ok":true}`, 외부(LTE)에서 `https://stvision.synology.me:9094` 로그인·실시간 편집.
+- **종료는 Ctrl+C (또는 Ctrl+Break)**. 서버는 새 접속을 받지 않고, 실시간 편집 중 아직 저장되지 않은 내용(최대 약 2~10초분)을 DB에 저장한 뒤 DB 연결을 닫고 끝난다. 10초 안에 끝나지 않으면 강제 종료한다(종료 코드 1, 로그에 `forcing exit`).
+- 작업 관리자 "작업 끝내기"·`taskkill /F`·창 닫기는 신호 없이 즉시 죽이므로 저장 대기분을 잃을 수 있다. 가능하면 Ctrl+C로 끈다.
+
+## 5. ServerTray 등록 (제안 — 사용자 승인 후 별도 작업)
+
+`E:\webServer\ServerTray`를 읽어 본 결과, **현재 ServerTray 코드로는 이 서비스를 등록할 수 없다. 코드 수정이 필요하다.**
+
+| 걸리는 곳 | 현재 동작 | 이 서비스와 맞지 않는 점 |
+|---|---|---|
+| `Settings.Validate` | `Kind`는 `static`·`hanja`·`seupjak`·`suno`만 허용, `WebRoot\index.html` 필수 | Next 앱에는 `index.html`이 없다(`public` 폴더도 없음). 새 `Kind`가 필요 |
+| `Server.Child()` | 종류별로 실행 파일·인수·환경변수가 고정 | `ENV_FILE=.env.prod`, `NODE_ENV=production`을 넘길 방법이 없다 |
+| `Server.Healthy()` | `/api/health` 응답에 `ok:true` **와** `instance == Instance` 가 있어야 "실행 중" | 우리 응답은 `{ "ok": true }` 뿐 → 계속 "응답 확인 필요", `Start()`는 15초 후 실패 처리 |
+| `Server.Stop()` / `HiddenServer` | 중지 이벤트 → 작업자 종료 → Job Object(`KILL_ON_JOB_CLOSE`)가 자식 프로세스를 **강제 종료** (seupjak만 사전 HTTP 중지 요청) | Node에 SIGINT/SIGTERM이 가지 않아 그레이스풀 종료가 실행되지 않는다 → 끄기 때마다 실시간 편집 미저장분 유실 가능 |
+
+### 제안하는 등록 항목 (`servers.json`에 추가할 내용, ServerTray 수정 후)
+
+```json
+{
+  "Id": "mindmap",
+  "Name": "마인드맵",
+  "Kind": "mindmap",
+  "WebRoot": "E:\\webServer\\StvisionMindmap",
+  "ServerRoot": "E:\\webServer\\StvisionMindmap",
+  "Port": 9094,
+  "AutoStart": true,
+  "NetworkAccess": true,
+  "Executable": "C:\\Program Files\\nodejs\\node.exe",
+  "BasePath": "",
+  "Instance": "stvision-mindmap",
+  "DataRoot": "E:\\webServer\\StvisionMindmap\\runtime"
+}
+```
+
+(`Executable`은 실제 설치된 Node 24 경로로 맞춘다. `where.exe node`로 확인.)
+
+### 필요한 ServerTray 수정 (요약)
+
+1. **`Kind = "mindmap"` 추가** — `Validate`: `ServerRoot\server.ts`, `ServerRoot\.env.prod`, `ServerRoot\.next\BUILD_ID`(빌드 완료) 존재 확인, `index.html` 검사 제외. `SettingsWindow`의 종류 목록·`presets.json`에도 추가.
+2. **`Child()`** — `FileName = Executable`, `Arguments = "--import tsx server.ts"`, `WorkingDirectory = ServerRoot`, 환경변수 `NODE_ENV=production`, `ENV_FILE=.env.prod`, `PORT`, `HOSTNAME_BIND`(NetworkAccess에 따라 `0.0.0.0`/`127.0.0.1`), `APP_INSTANCE=<Instance>`.
+3. **헬스 체크** — 앱 쪽 `/api/health`가 `APP_INSTANCE`가 있을 때 `instance`를 함께 돌려주도록 한 줄 추가(앱 작업), 또는 ServerTray에서 `mindmap` 종류는 `ok:true`만 확인.
+4. **그레이스풀 종료** — 강제 종료 전에 Node가 저장할 기회를 줘야 한다. 둘 중 하나:
+   - (권장) `RedirectStandardInput = true`로 자식을 띄우고, 중지 시 자식의 stdin을 닫은 뒤 최대 12초 기다렸다가 Job 종료. 앱 쪽은 `SHUTDOWN_ON_STDIN_END=1`일 때만 stdin 종료를 종료 신호로 처리(앱 작업, 이 환경변수 없이는 동작 안 함 — stdin이 처음부터 닫혀 있는 실행 환경에서 즉시 꺼지는 사고 방지).
+   - 또는 seupjak처럼 루프백 전용·토큰 보호 중지 API(`POST /api/_control/stop`)를 두고 `Stop()`에서 먼저 호출.
+5. 로그는 기존처럼 `ServerTray\logs\mindmap.log`.
+
+ServerTray 수정과 앱 쪽 3·4번 연결은 이 작업에 포함하지 않았다(사용자 승인 후 별도 작업). 그 전까지는 4장의 수동 실행을 쓴다.
+
+## 6. 백업
+
+| 대상 | 위치 | 방식 |
+|---|---|---|
+| PostgreSQL | 192.168.0.38 `~/mindmap-db/backups/mindmap-YYYYMMDD.dump` | `backup` 컨테이너가 매일 03:00 `pg_dump -Fc`, 14일 보관 (자동) |
+| 업로드 이미지 | 앱 PC `E:\webServer\StvisionMindmap\runtime\uploads\` | **아직 자동 백업 없음 → 아래 제안** |
+| 설정 | 앱 PC `.env.prod`, DB 서버 `~/mindmap-db/.env` | 바뀔 때 수동으로 안전한 곳(암호 관리자 등)에 보관 |
+
+### 업로드 폴더 백업 제안
+
+DB 덤프 직후 시간에 맞춰 NAS 공유 폴더로 복사한다(덮어쓰기만, 삭제는 따라 하지 않음 — 지워진 이미지도 과거 버전 복원에 필요할 수 있다).
+
+```powershell
+# 수동 실행
+robocopy E:\webServer\StvisionMindmap\runtime\uploads \\192.168.0.10\backup\mindmap\uploads /E /XO /R:2 /W:5 /NP /LOG+:E:\webServer\StvisionMindmap\runtime\uploads-backup.log
+
+# 매일 03:30 예약 (사용자가 직접 등록, NAS 공유 폴더 이름은 실제에 맞게)
+schtasks /Create /TN "Mindmap uploads backup" /SC DAILY /ST 03:30 /TR "robocopy E:\webServer\StvisionMindmap\runtime\uploads \\192.168.0.10\backup\mindmap\uploads /E /XO /R:2 /W:5 /NP"
+```
+
+DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가 192.168.0.38의 `~/mindmap-db/backups`를 주기적으로 가져오기).
+
+## 7. 복구
+
+1. 앱 중지(Ctrl+C).
+2. DB 서버(192.168.0.38)에서:
+   ```bash
+   cd ~/mindmap-db
+   docker compose exec -T db pg_restore -U mindmap -d mindmap --clean --if-exists < backups/mindmap-YYYYMMDD.dump
+   ```
+   (전체를 새로 만들 때는 `docker compose down` → 볼륨 삭제는 하지 말고, 먼저 덤프 파일이 정상인지 `pg_restore -l`로 확인.)
+3. 업로드 이미지: 백업 위치에서 `runtime\uploads\`로 복사(`robocopy <백업> E:\webServer\StvisionMindmap\runtime\uploads /E`).
+4. 앱 PC에서 `$env:ENV_FILE='.env.prod'; npm.cmd run db:migrate` (덤프가 예전 스키마면 최신으로 올림) → `npm.cmd run start:prod`.
+5. 확인: 로그인, 맵 열기, 이미지 표시, 버전 기록.
+
+## 8. 업데이트
+
+```powershell
+cd E:\webServer\StvisionMindmap
+git pull
+npm.cmd ci
+$env:ENV_FILE='.env.prod'; npm.cmd run db:migrate; Remove-Item Env:ENV_FILE
+npm.cmd run build
+# 실행 중인 서버를 Ctrl+C로 끈 뒤
+npm.cmd run start:prod
+```
+
+- 빌드는 서버가 켜진 채로 해도 되지만, 재시작 전까지는 예전 화면이 나간다.
+- 마이그레이션은 되돌리기 어렵다. 큰 변경 전에는 그날 DB 덤프가 있는지 확인한다.
+
+## 9. 문제 해결
+
+| 증상 | 확인할 것 |
+|---|---|
+| 외부에서 **502 Bad Gateway** | NAS는 살아 있고 앱이 꺼져 있다. 앱 PC에서 `http://localhost:9094/api/health` 확인 → 안 되면 `npm.cmd run start:prod` 후 출력 확인 |
+| 서버가 바로 꺼지며 `missing required settings` | `.env.prod`에 해당 키가 없다(2장) |
+| 502인데 앱 PC에서는 health 정상 | Windows 방화벽 인바운드 9094가 192.168.0.10만 허용인지, 앱 PC IP가 192.168.0.51 그대로인지, NAS 역방향 프록시 대상이 `http://192.168.0.51:9094`인지 |
+| 화면은 뜨는데 실시간 편집이 "연결 중"에서 멈춤 | NAS 역방향 프록시 → 해당 규칙 → 사용자 지정 헤더에 **WebSocket** 헤더(`Upgrade`, `Connection`)가 있는지. 없으면 `/collab` 연결이 실패한다 |
+| 로그인 후 다시 로그인 화면 / 쿠키 안 남음 | `http://` 주소나 IP로 접속하지 않았는지(반드시 `https://stvision.synology.me:9094`). `APP_URL`이 정확히 이 주소인지 |
+| 로그인 시 `Invalid origin` | 접속 주소가 `APP_URL`과 다르다(포트·https 포함 정확히 일치해야 함) |
+| 여러 사람이 동시에 로그인 거부(429 Too Many Requests) | NAS IP가 바뀌어 `TRUSTED_PROXY_IPS`와 다르면 모든 사용자가 NAS 주소 하나로 묶인다. NAS IP 확인 후 키 수정·재시작 |
+| DB 연결 실패 | 192.168.0.38에서 `docker compose ps`, pg_hba가 192.168.0.51만 허용하는지, 앱 PC IP 변경 여부 |
+
+## 10. AI 크레딧·CLI 대체 운영 (`/admin/ai`)
+
+- `/admin/ai`에서 이번 달 예상 비용(API만), 예산, 기능별 모델, 사용자별·기능별 사용량을 본다.
+- API 계정 크레딧이 떨어지면 서비스가 자동으로 "크레딧 소진" 상태가 되고, 일반 사용자의 AI 요청은 막힌다. 서버가 1시간마다 다시 확인해 충전되면 자동으로 풀린다.
+- 소진 중에는 `/admin/ai`의 **CLI 대체 사용자**로 지정한 1명(마스터)의 요청만 이 PC의 `claude` CLI(Claude Code)로 처리한다. 그 외 사용자의 요청은 CLI에 절대 가지 않는다.
+- CLI 대체 조건: 서버를 실행한 Windows 계정에서 `claude`가 로그인돼 있어야 한다. PATH에서 못 찾으면 `.env.prod`에 `CLAUDE_CLI_PATH`를 지정. ServerTray 등 다른 계정/서비스로 띄우면 그 계정 기준이다.
+- 충전 후 바로 풀려면 `/admin/ai`의 **충전 확인** 버튼을 누른다(1시간 자동 재확인을 기다리지 않음).
+- `ANTHROPIC_API_KEY`가 없으면 자동 재확인도 없다.
+
+## 11. 한글(HWPX) 내보내기 주의
+
+- 한글(.hwpx) 내보내기는 자동 테스트에서 파일 구조(ZIP·XML)와 내용만 검증했다. **실제 한컴오피스 한글에서 열어 확인하기 전까지는 "미검증"으로 취급한다.**
+- 운영 공개 후 처음 몇 개 파일은 관리자가 한글에서 직접 열어 보고, 깨지면 Word(.docx) 내보내기를 안내한다.
+
+## 12. 공개 전 체크리스트
+
+- [ ] 전체 브랜치(`phase1-mvp`) 검토 완료, 인터넷 노출 관련 보류 항목(가입 경쟁 조건, 마지막 관리자 보호 등) 정리
+- [ ] `.env.prod` 키 확인(2장), `AUTH_RATE_LIMIT`·`AI_FAKE` 없음
+- [ ] `npm.cmd run build` 성공, `npm.cmd run start:prod`로 시작해 health 정상
+- [ ] 첫 관리자 생성, 외부(LTE)에서 로그인·실시간 편집·이미지 업로드 확인, 사내에서도 같은 주소로 확인
+- [ ] NAS 역방향 프록시 WebSocket 헤더, 방화벽 9094 = 192.168.0.10만
+- [ ] 업로드 폴더 백업 예약(6장)
+- [ ] ServerTray 등록 여부 결정(5장)
