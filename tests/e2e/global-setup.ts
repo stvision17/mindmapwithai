@@ -2,11 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import EmbeddedPostgres from "embedded-postgres";
-import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import * as schema from "@/server/db/schema";
-import type { DB } from "@/server/db/client";
+import { createPool, type DB } from "@/server/db/client";
 import { seedUsers } from "./seed";
 
 export const E2E_PG_PORT = 54329;
@@ -51,9 +50,7 @@ export default async function globalSetup() {
     await client.connect();
     await client.query(`CREATE DATABASE ${E2E_DB_NAME}`);
     await client.end();
-    const pool = new Pool({
-      connectionString: `postgres://postgres:postgres@localhost:${E2E_PG_PORT}/${E2E_DB_NAME}`,
-    });
+    const pool = createPool(`postgres://postgres:postgres@localhost:${E2E_PG_PORT}/${E2E_DB_NAME}`);
     try {
       await migrate(drizzle(pool), { migrationsFolder: path.resolve(process.cwd(), "drizzle") });
       await seedUsers(drizzle(pool, { schema }) as unknown as DB);

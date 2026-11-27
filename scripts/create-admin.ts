@@ -1,9 +1,8 @@
 import path from "node:path";
 import { config as loadEnv } from "dotenv";
-import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import * as schema from "../src/server/db/schema";
-import type { DB } from "../src/server/db/client";
+import { createPool, type DB } from "../src/server/db/client";
 import { createAuth } from "../src/server/auth/auth";
 import { createActiveUser } from "../src/server/services/accounts";
 
@@ -60,7 +59,7 @@ async function main() {
     process.exit(1);
   }
 
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+  const pool = createPool(process.env.DATABASE_URL!);
   try {
     const db = drizzle(pool, { schema }) as unknown as DB;
     const r = await createActiveUser(db, createAuth(db), { username, nickname, password }, { role: "admin" });
