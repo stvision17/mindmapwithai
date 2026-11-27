@@ -179,7 +179,7 @@ DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가
    ```
    (컨테이너 안 로컬 소켓은 pg_hba에서 `trust`라 비밀번호 없이 된다. 전체를 새로 만들 때는 `docker compose down` → 볼륨 삭제는 하지 말고, 먼저 덤프 파일이 정상인지 `pg_restore -l`로 확인.)
 3. 업로드 이미지: 백업 위치에서 `runtime\uploads\`로 복사(`robocopy <백업> E:\webServer\StvisionMindmap\runtime\uploads /E`).
-4. 앱 PC에서 `npm.cmd run db:migrate:prod` (덤프가 예전 스키마면 최신으로 올림) → `.start-prod.cmd`.
+4. 앱 PC에서 `npm.cmd run db:migrate:prod` (덤프가 예전 스키마면 최신으로 올림) → `.\start-prod.cmd`.
 5. 확인: 로그인, 맵 열기, 이미지 표시, 버전 기록.
 
 ## 8. 업데이트
@@ -191,7 +191,7 @@ git pull
 npm.cmd ci
 npm.cmd run db:migrate:prod
 npm.cmd run build
-.start-prod.cmd
+.\start-prod.cmd
 ```
 
 - **반드시 서버를 끈 뒤에** 업데이트한다. Windows에서는 실행 중인 프로세스가 `node_modules` 파일을 잠가 `npm ci`가 실패할 수 있고, `npm run build`는 실행 중인 서버가 쓰는 `.next`를 덮어쓴다.
@@ -201,7 +201,7 @@ npm.cmd run build
 
 | 증상 | 확인할 것 |
 |---|---|
-| 외부에서 **502 Bad Gateway** | NAS는 살아 있고 앱이 꺼져 있다. 앱 PC에서 `http://localhost:9094/api/health` 확인 → 안 되면 `.start-prod.cmd` 후 출력 확인 |
+| 외부에서 **502 Bad Gateway** | NAS는 살아 있고 앱이 꺼져 있다. 앱 PC에서 `http://localhost:9094/api/health` 확인 → 안 되면 `.\start-prod.cmd` 후 출력 확인 |
 | 서버가 바로 꺼지며 `missing required settings` | `.env.prod`에 해당 키가 없다(2장) |
 | 502인데 앱 PC에서는 health 정상 | Windows 방화벽 인바운드 9094가 192.168.0.10만 허용인지, 앱 PC IP가 192.168.0.51 그대로인지, NAS 역방향 프록시 대상이 `http://192.168.0.51:9094`인지 |
 | 화면은 뜨는데 실시간 편집이 "연결 중"에서 멈춤 | NAS 역방향 프록시 → 해당 규칙 → 사용자 지정 헤더에 **WebSocket** 헤더(`Upgrade`, `Connection`)가 있는지. 없으면 `/collab` 연결이 실패한다 |
