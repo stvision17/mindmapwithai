@@ -2,6 +2,9 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import EmbeddedPostgres from "embedded-postgres";
+import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
 
 export const E2E_PG_PORT = 54329;
 export const E2E_DB_NAME = "mindmap_e2e";
@@ -40,10 +43,30 @@ export default async function globalSetup() {
   } else {
     await pg.start();
   }
-  const client = pg.getPgClient("postgres");
-  await client.connect();
-  await client.query(`CREATE DATABASE ${E2E_DB_NAME}`);
-  await client.end();
+  try {
+    const client = pg.getPgClient("postgres");
+    await client.connect();
+    await client.query(`CREATE DATABASE ${E2E_DB_NAME}`);
+    await client.end();
+    const pool = new Pool({
+      connectionString: `postgres://postgres:postgres@localhost:${E2E_PG_PORT}/${E2E_DB_NAME}`,
+    });
+    try {
+      await migrate(drizzle(pool), { migrationsFolder: path.resolve(process.cwd(), "drizzle") });
+    } finally {
+      await pool.end();
+    }
+  } catch (err) {
+    // Don't leak a running Postgres if post-start setup fails.
+    if (process.platform === "win32") {
+      try {
+        execFileSync(winPgCtl(), ["stop", "-m", "immediate", "-D", E2E_PG_DIR], { stdio: "ignore" });
+      } catch {}
+    } else {
+      await pg.stop().catch(() => {});
+    }
+    throw err;
+  }
   globalThis.__e2ePg = pg;
-  // Migrations (Task 2) and seed (Task 3) are added later.
+  // Seed (Task 3) is added later.
 }
