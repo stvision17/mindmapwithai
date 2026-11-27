@@ -12,10 +12,15 @@ const nextConfig: NextConfig = {
         source: "/:path*",
         headers: [
           { key: "X-Frame-Options", value: "DENY" },
-          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
           { key: "X-Content-Type-Options", value: "nosniff" },
         ],
+      },
+      {
+        // Config headers replace a route's own header of the same name, so uploaded images keep
+        // their stricter route CSP (`default-src 'none'; sandbox; frame-ancestors 'none'`).
+        source: "/((?!api/uploads/).*)",
+        headers: [{ key: "Content-Security-Policy", value: "frame-ancestors 'none'" }],
       },
     ];
   },

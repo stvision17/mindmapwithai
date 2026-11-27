@@ -412,6 +412,11 @@ test("uploads: images only, editors upload, viewers can see, others cannot", asy
   expect(got.status()).toBe(200);
   expect(got.headers()["content-type"]).toBe("image/png");
   expect(got.headers()["x-content-type-options"]).toBe("nosniff");
+  // the route's own sandbox CSP survives the global security headers from next.config.ts
+  expect(got.headers()["content-security-policy"]).toContain("sandbox");
+  expect(got.headers()["content-security-policy"]).toContain("default-src 'none'");
+  expect(got.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
+  expect(got.headers()["x-frame-options"]).toBe("DENY");
 
   // A script dressed up as a PNG is refused (magic bytes, not the mime type or name).
   expect((await up(page, "x.png", "image/png", Buffer.from("<svg onload=alert(1)>"))).status()).toBe(400);

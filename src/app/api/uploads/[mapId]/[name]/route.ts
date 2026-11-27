@@ -29,7 +29,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ mapId: string; 
         "Content-Length": String(bytes.length),
         "Cache-Control": "private, max-age=86400",
         "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Security-Policy": "default-src 'none'; sandbox; frame-ancestors 'none'",
         "Content-Disposition": "inline",
       },
     });
