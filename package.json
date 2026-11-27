@@ -11,7 +11,8 @@
     "e2e": "playwright test",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
-    "create-admin": "tsx scripts/create-admin.ts"
+    "create-admin": "tsx scripts/create-admin.ts",
+    "start:prod": "cross-env NODE_ENV=production ENV_FILE=.env.prod tsx server.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

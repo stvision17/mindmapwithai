@@ -568,6 +568,9 @@ StvisionMindmap/
 - **마스터 전용 CLI 대체**: 소진 중이고 요청자가 `ai.cliFallbackUserId`(관리자 화면에서 지정, 기본 없음)와 같으면 `createClaudeCliClient()`로 처리: 이 PC의 `claude` CLI를 `-p` 헤드리스로, **모든 도구 비활성화**(`--tools ""` 등 현재 CLI 문서로 확인), 빈 전용 작업 폴더(`runtime/ai-cli/`), JSON 출력 → zod 검증, 동시 1건 큐, 120초 시간 제한, 로그 `via='cli'`. 다른 사용자의 요청은 절대 CLI로 보내지 않는다(약관). 테스트에서는 CLI 실행 함수를 주입해 가짜로 대체.
 - 추가 테스트: `exhausted error flips state and non-master gets AI_EXHAUSTED`, `master request goes to CLI client when exhausted`, `non-master never reaches CLI client`, `recheck clears exhausted state`, `usage log records tokens and estimated cost`, `per-feature model setting is used`.
 - 실제 API 호출 확인(Step 5)과 실제 CLI 호출 확인은 사용자 동의 후에만.
+- **CLI 격리 강화**: 도구 끔 + 빈 폴더로는 부족. 헤드리스 `claude`가 사용자 수준 hooks·plugins·MCP 서버·`~/.claude/rules`·메모리 플러그인(claude-mem 등)을 불러오지 않도록 하는 플래그를 **`claude --help`/공식 문서에서 확인**(기억에 의존 금지)하고, 실제 실행으로 아무것도 로드되지 않음을 증명(보고서에 근거). 프롬프트는 **stdin**으로만 전달(명령줄 인자 금지, Windows `.cmd` shim에서 `shell: true` 금지 — 맵 텍스트는 다른 사용자 입력).
+- **소진 감지는 정확한 오류만**: claude-api 스킬의 error-codes 문서에서 크레딧 부족 오류의 정확한 형태를 확인해 그것만 소진으로 판정. 429·401·5xx·네트워크 오류는 소진으로 바꾸지 않는다(테스트 포함).
+- `AI_FAKE=1`이면 실제 클라이언트도, 1시간 재확인 타이머도 만들지 않는다.
 
 ---
 
@@ -592,7 +595,7 @@ StvisionMindmap/
 - 라우트 `GET /api/maps/[mapId]/export?format=md|docx|pptx|hwpx` (view 이상), 올바른 Content-Type·한글 파일명(`Content-Disposition` RFC 5987).
 - 내보내기 메뉴: Markdown / PNG / Word / PowerPoint / 한글.
 - 검증 테스트: 생성 파일을 다시 읽어 모든 노드 텍스트가 들어 있는지 확인 — docx·pptx는 zip 안 XML 파싱(또는 MarkItDown), hwpx는 kordoc 파싱. e2e: 세 형식 다운로드가 비어 있지 않은 유효한 zip.
-- 한글 프로그램에서 실제로 열리는지는 사용자 확인 항목(✋)으로 남긴다.
+- 한글 프로그램에서 실제로 열리는지는 사용자 확인 항목(✋)으로 남긴다. kordoc으로 만든 HWPX를 kordoc으로 다시 읽는 검증은 순환이므로, 사용자가 한글에서 열어 보기 전까지 HWPX는 "미검증"으로 표시. kordoc을 서버 의존성으로 넣기 전에 설치 크기·하위 의존성(PDF/OCR 등)을 확인하고, 무거우면 필요한 부분만 쓰거나 템플릿 방식으로.
 - 커밋 `feat(export): word, powerpoint and hwpx export`
 
 ---
@@ -620,3 +623,6 @@ StvisionMindmap/
 - 서버 종료 시 실시간 편집 미저장분을 먼저 저장(SIGINT/SIGTERM → `collab.destroy()` 후 종료) — Task 9 보류 항목.
 - `BETTER_AUTH_SECRET`(운영용 무작위값)은 `.env`에 생성해 넣되 출력하지 않는다.
 - ServerTray 등록과 운영 서버 상시 실행은 사용자 승인 후.
+- **운영 비밀값은 `.env.prod`** (gitignore, Next 자동 로드 대상 아님). 운영 실행은 `npm run start:prod`(ENV_FILE=.env.prod). `.env`에는 운영 값을 두지 않는다 — 개발·테스트 실행이 운영 DB·API 키·공개 포트에 닿지 않게.
+- **NAS 뒤 레이트 리밋**: 모든 접속이 192.168.0.10에서 오므로 Better Auth가 클라이언트 IP를 어떻게 정하는지 확인하고, X-Forwarded-For는 NAS(192.168.0.10)에서 온 요청일 때만 신뢰. 한 사람의 로그인 실패가 모두를 막지 않는지 테스트.
+- **공개 전 순서**: 전체 브랜치 검토와 보류된 Minor 정리(특히 Host 헤더 리다이렉트, 가입 경쟁 조건, 마지막 관리자 보호 등 인터넷 노출 항목)를 운영 인스턴스 공개 **전에** 끝낸다.
