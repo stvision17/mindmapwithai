@@ -1,0 +1,243 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { eq } from "drizzle-orm";
+import * as Y from "yjs";
+import { createTestDb } from "../helpers/testDb";
+import type { DB } from "@/server/db/client";
+import { map, mapMember, projectMember } from "@/server/db/schema";
+import {
+  createFolder,
+  createMap,
+  listMapActivity,
+  listMaps,
+  listTrash,
+  moveMapToFolder,
+  moveMapToProject,
+  purgeMap,
+  recordMapEdited,
+  renameMap,
+  restoreMap,
+  setFavorite,
+  setMapTags,
+  softDeleteMap,
+} from "@/server/services/maps";
+import { ensurePersonalProject } from "@/server/services/projects";
+import { onAccessChanged } from "@/server/events";
+import { toOutline } from "@/lib/mindmap/outline";
+import { TEMPLATES } from "@/lib/mindmap/templates";
+import { createProjectFor, createUser } from "../helpers/fixtures";
+
+let db: DB;
+beforeAll(async () => {
+  db = await createTestDb();
+});
+
+const mk = (name: string, o: { role?: "user" | "admin" } = {}) =>
+  createUser(db, { username: `${name}_${Math.random().toString(36).slice(2, 7)}`, ...o });
+const addPM = (projectId: string, userId: string, role: "owner" | "editor" | "viewer") =>
+  db.insert(projectMember).values({ projectId, userId, role });
+const addMM = (mapId: string, userId: string, role: "editor" | "viewer") =>
+  db.insert(mapMember).values({ mapId, userId, role });
+const nm = (p: string) => `${p}-${Math.random().toString(36).slice(2, 7)}`;
+
+describe("maps service", () => {
+  it("createMap without project goes to personal project", async () => {
+    const u = await mk("u");
+    const m = await createMap(db, u.id, { title: "첫 맵", templateKey: "blank" });
+    const personal = await ensurePersonalProject(db, u.id);
+    expect(m.projectId).toBe(personal.id);
+  });
+
+  it("createMap from template has template outline", async () => {
+    const u = await mk("u");
+    const m = await createMap(db, u.id, { title: "아이디어", templateKey: "brainstorm" });
+    const [row] = await db.select().from(map).where(eq(map.id, m.id));
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, row.ydoc!);
+    expect(toOutline(doc)).toBe(TEMPLATES.brainstorm.outline);
+  });
+
+  it("createMap blank uses the title as root text", async () => {
+    const u = await mk("u");
+    const m = await createMap(db, u.id, { title: "내 주제", templateKey: "blank" });
+    const [row] = await db.select().from(map).where(eq(map.id, m.id));
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, row.ydoc!);
+    expect(toOutline(doc)).toBe("- 내 주제");
+  });
+
+  it("map-only editor cannot create map in that project", async () => {
+    const owner = await mk("o");
+    const p = await createProjectFor(db, owner.id, "P");
+    const m = await createMap(db, owner.id, { projectId: p.id, title: "m", templateKey: "blank" });
+    const ed = await mk("e");
+    await addMM(m.id, ed.id, "editor");
+    await expect(createMap(db, ed.id, { projectId: p.id, title: "x", templateKey: "blank" })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+  });
+
+  it("listMaps shows shared map with sharedWithMe=true", async () => {
+    const owner = await mk("o");
+    const guest = await mk("g");
+    const p = await createProjectFor(db, owner.id, "P");
+    const m = await createMap(db, owner.id, { projectId: p.id, title: "공유", templateKey: "blank" });
+    await addMM(m.id, guest.id, "viewer");
+    const g = await listMaps(db, guest.id, { sort: "updated" });
+    expect(g).toHaveLength(1);
+    expect(g[0]).toMatchObject({ id: m.id, sharedWithMe: true, access: "viewer", projectName: "P", isFavorite: false });
+    const o = await listMaps(db, owner.id, { sort: "updated" });
+    expect(o.find((x) => x.id === m.id)).toMatchObject({ sharedWithMe: false, access: "owner" });
+  });
+
+  it("search by title and tag", async () => {
+    const u = await mk("u");
+    const a = await createMap(db, u.id, { title: "Alpha Plan", templateKey: "blank" });
+    const b = await createMap(db, u.id, { title: "Other", templateKey: "blank" });
+    await setMapTags(db, u.id, b.id, ["Roadmap", "100%"]);
+    const ids = async (query: string) => (await listMaps(db, u.id, { sort: "updated", query })).map((x) => x.id);
+    expect(await ids("alpha")).toEqual([a.id]);
+    expect(await ids("roadmap")).toEqual([b.id]);
+    expect(await ids("100%")).toEqual([b.id]);
+    expect(await ids("%")).toEqual([b.id]);
+    expect(await ids("_")).toEqual([]);
+    const byTag = await listMaps(db, u.id, { sort: "updated", tag: "roadmap" });
+    expect(byTag.map((x) => x.id)).toEqual([b.id]);
+  });
+
+  it("favorites filter", async () => {
+    const u = await mk("u");
+    const a = await createMap(db, u.id, { title: "a", templateKey: "blank" });
+    await createMap(db, u.id, { title: "b", templateKey: "blank" });
+    await setFavorite(db, u.id, a.id, true);
+    const fav = await listMaps(db, u.id, { sort: "created", favoritesOnly: true });
+    expect(fav.map((x) => x.id)).toEqual([a.id]);
+    expect(fav[0].isFavorite).toBe(true);
+    await setFavorite(db, u.id, a.id, false);
+    expect(await listMaps(db, u.id, { sort: "created", favoritesOnly: true })).toHaveLength(0);
+  });
+
+  it("edit at KST morning is recorded on KST day", async () => {
+    const u = await mk("u");
+    const m = await createMap(db, u.id, { title: "t", templateKey: "blank" });
+    await recordMapEdited(db, m.id, u.id, new Date("2026-11-26T23:30:00Z"));
+    const acts = await listMapActivity(db, u.id, { from: "2026-11-27", to: "2026-11-27" });
+    expect(acts).toContainEqual({ day: "2026-11-27", mapId: m.id, title: "t", kind: "edited" });
+    const [row] = await db.select().from(map).where(eq(map.id, m.id));
+    expect(row.updatedAt.toISOString()).toBe("2026-11-26T23:30:00.000Z");
+  });
+
+  it("multiple edits same day produce one edited activity", async () => {
+    const u = await mk("u");
+    const m = await createMap(db, u.id, { title: "t", templateKey: "blank" });
+    await recordMapEdited(db, m.id, u.id, new Date("2026-03-01T01:00:00Z"));
+    await recordMapEdited(db, m.id, u.id, new Date("2026-03-01T05:00:00Z"));
+    const acts = await listMapActivity(db, u.id, { from: "2026-03-01", to: "2026-03-01" });
+    expect(acts.filter((a) => a.mapId === m.id && a.kind === "edited")).toHaveLength(1);
+  });
+
+  it("listMapActivity hides maps the user cannot access", async () => {
+    const a = await mk("a");
+    const b = await mk("b");
+    const m = await createMap(db, a.id, { title: "secret", templateKey: "blank" });
+    await recordMapEdited(db, m.id, a.id, new Date("2026-04-01T01:00:00Z"));
+    const acts = await listMapActivity(db, b.id, { from: "2026-01-01", to: "2026-12-31" });
+    expect(acts.find((x) => x.mapId === m.id)).toBeUndefined();
+  });
+
+  it("viewer cannot delete map", async () => {
+    const owner = await mk("o");
+    const v = await mk("v");
+    const p = await createProjectFor(db, owner.id, "P");
+    await addPM(p.id, v.id, "viewer");
+    const m = await createMap(db, owner.id, { projectId: p.id, title: "m", templateKey: "blank" });
+    await expect(softDeleteMap(db, v.id, m.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("soft-deleted map leaves list and appears in trash; restore brings it back", async () => {
+    const u = await mk("u");
+    const m = await createMap(db, u.id, { title: "gone", templateKey: "blank" });
+    await softDeleteMap(db, u.id, m.id);
+    expect((await listMaps(db, u.id, { sort: "updated" })).find((x) => x.id === m.id)).toBeUndefined();
+    expect((await listTrash(db, u.id)).map((x) => x.id)).toContain(m.id);
+    await restoreMap(db, u.id, m.id);
+    expect((await listMaps(db, u.id, { sort: "updated" })).find((x) => x.id === m.id)).toBeDefined();
+    expect((await listTrash(db, u.id)).map((x) => x.id)).not.toContain(m.id);
+  });
+
+  it("purgeMap is project-owner only and requires trash", async () => {
+    const owner = await mk("o");
+    const ed = await mk("e");
+    const p = await createProjectFor(db, owner.id, "P");
+    await addPM(p.id, ed.id, "editor");
+    const m = await createMap(db, owner.id, { projectId: p.id, title: "m", templateKey: "blank" });
+    await expect(purgeMap(db, owner.id, m.id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await softDeleteMap(db, ed.id, m.id);
+    await expect(purgeMap(db, ed.id, m.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await purgeMap(db, owner.id, m.id);
+    expect(await db.select().from(map).where(eq(map.id, m.id))).toHaveLength(0);
+  });
+
+  it("map-only editor cannot delete map", async () => {
+    const owner = await mk("o");
+    const ed = await mk("e");
+    const p = await createProjectFor(db, owner.id, "P");
+    const m = await createMap(db, owner.id, { projectId: p.id, title: "m", templateKey: "blank" });
+    await addMM(m.id, ed.id, "editor");
+    await expect(softDeleteMap(db, ed.id, m.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(renameMap(db, ed.id, m.id, "renamed")).resolves.toBeUndefined();
+  });
+
+  it("map-only editor cannot move map to their own project", async () => {
+    const owner = await mk("o");
+    const ed = await mk("e");
+    const p = await createProjectFor(db, owner.id, "P");
+    const mine = await createProjectFor(db, ed.id, "Mine");
+    const m = await createMap(db, owner.id, { projectId: p.id, title: "m", templateKey: "blank" });
+    await addMM(m.id, ed.id, "editor");
+    await expect(moveMapToProject(db, ed.id, m.id, mine.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("moveMapToProject removes map invites and emits accessChanged for each removed user", async () => {
+    const owner = await mk("o");
+    const g1 = await mk("g1");
+    const g2 = await mk("g2");
+    const src = await createProjectFor(db, owner.id, "Src");
+    const dst = await createProjectFor(db, owner.id, "Dst");
+    const m = await createMap(db, owner.id, { projectId: src.id, title: "m", templateKey: "blank" });
+    await addMM(m.id, g1.id, "viewer");
+    await addMM(m.id, g2.id, "editor");
+    const seen: string[] = [];
+    const off = onAccessChanged((c) => {
+      if (c.mapId === m.id) seen.push(c.userId);
+    });
+    await moveMapToProject(db, owner.id, m.id, dst.id);
+    off();
+    expect(seen).toEqual(expect.arrayContaining([g1.id, g2.id]));
+    expect(await db.select().from(mapMember).where(eq(mapMember.mapId, m.id))).toHaveLength(0);
+    const [row] = await db.select().from(map).where(eq(map.id, m.id));
+    expect(row.projectId).toBe(dst.id);
+  });
+
+  it("folders: create and move within the same project only", async () => {
+    const owner = await mk("o");
+    const p = await createProjectFor(db, owner.id, "P");
+    const other = await createProjectFor(db, owner.id, "Q");
+    const f = await createFolder(db, owner.id, p.id, "폴더");
+    const fo = await createFolder(db, owner.id, other.id, "다른");
+    const m = await createMap(db, owner.id, { projectId: p.id, folderId: f.id, title: "m", templateKey: "blank" });
+    expect((await listMaps(db, owner.id, { sort: "updated", folderId: f.id })).map((x) => x.id)).toEqual([m.id]);
+    await expect(moveMapToFolder(db, owner.id, m.id, fo.id)).rejects.toMatchObject({ code: "VALIDATION" });
+    await moveMapToFolder(db, owner.id, m.id, null);
+    expect(await listMaps(db, owner.id, { sort: "updated", folderId: f.id })).toHaveLength(0);
+  });
+
+  it("admin sees all non-deleted maps", async () => {
+    const admin = await mk("adm", { role: "admin" });
+    const u = await mk("u");
+    const m = await createMap(db, u.id, { title: nm("adm-visible"), templateKey: "blank" });
+    expect((await listMaps(db, admin.id, { sort: "updated" })).find((x) => x.id === m.id)).toMatchObject({
+      access: "admin",
+      sharedWithMe: false,
+    });
+  });
+});

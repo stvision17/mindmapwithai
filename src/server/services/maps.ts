@@ -1,0 +1,401 @@
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
+import * as Y from "yjs";
+import type { DB } from "@/server/db/client";
+import { folder, map, mapActivity, mapFavorite, mapMember, project, projectMember, user } from "@/server/db/schema";
+import { AppError } from "@/server/errors";
+import { emitAccessChanged } from "@/server/events";
+import { fromOutline } from "@/lib/mindmap/outline";
+import { TEMPLATES, type TemplateKey } from "@/lib/mindmap/templates";
+import { toKstDay } from "@/server/time";
+import {
+  can,
+  canCreateMapInProject,
+  getMapAccess,
+  resolveMapAccess,
+  type Access,
+  type Action,
+  type MapAccess,
+} from "@/server/authz/permissions";
+import { ensurePersonalProject, getProjectRole } from "@/server/services/projects";
+
+/** Map row without the (large) Yjs state. */
+export type MapRow = Omit<typeof map.$inferSelect, "ydoc">;
+export type FolderRow = typeof folder.$inferSelect;
+
+export interface MapListItem {
+  id: string;
+  title: string;
+  projectId: string;
+  projectName: string;
+  templateKey: string | null;
+  tags: string[];
+  createdAt: Date;
+  updatedAt: Date;
+  isFavorite: boolean;
+  access: Access;
+  sharedWithMe: boolean;
+}
+
+export interface MapFilter {
+  projectId?: string;
+  folderId?: string;
+  tag?: string;
+  favoritesOnly?: boolean;
+  query?: string;
+  sort: "updated" | "created";
+}
+
+const { ydoc: _omitYdoc, ...mapColumns } = getTableColumns(map);
+void _omitYdoc;
+
+const forbidden = () => new AppError("FORBIDDEN", "권한이 없습니다");
+const notFound = () => new AppError("NOT_FOUND", "맵을 찾을 수 없습니다");
+
+function validTitle(title: unknown): string {
+  const t = typeof title === "string" ? title.replace(/\s+/g, " ").trim() : "";
+  if (!t || t.length > 200) throw new AppError("VALIDATION", "맵 제목을 1~200자로 입력하세요");
+  return t;
+}
+
+function validTags(tags: unknown): string[] {
+  if (!Array.isArray(tags)) throw new AppError("VALIDATION", "잘못된 태그입니다");
+  const out: string[] = [];
+  for (const t of tags) {
+    const s = typeof t === "string" ? t.trim() : "";
+    if (!s || s.length > 30) throw new AppError("VALIDATION", "태그는 1~30자여야 합니다");
+    if (!out.includes(s)) out.push(s);
+  }
+  if (out.length > 20) throw new AppError("VALIDATION", "태그는 최대 20개입니다");
+  return out;
+}
+
+/** Admin flag of an active, non-banned user; null when the user may not use the service. */
+async function activeUser(db: DB, userId: string): Promise<{ isAdmin: boolean } | null> {
+  const [u] = await db
+    .select({ role: user.role, status: user.status, banned: user.banned })
+    .from(user)
+    .where(eq(user.id, userId))
+    .limit(1);
+  if (!u || u.status !== "active" || u.banned) return null;
+  return { isAdmin: u.role === "admin" };
+}
+
+async function requireAccess(db: DB, userId: string, mapId: string, action: Action): Promise<MapAccess> {
+  const access = await getMapAccess(db, userId, mapId);
+  if (!access) throw notFound();
+  if (!can(access, action)) throw forbidden();
+  return access;
+}
+
+/** Like getMapAccess but also resolves for soft-deleted maps (trash operations). */
+async function trashAccess(db: DB, userId: string, mapId: string): Promise<{ access: MapAccess; deleted: boolean }> {
+  const u = await activeUser(db, userId);
+  if (!u) throw notFound();
+  const [m] = await db
+    .select({ projectId: map.projectId, deletedAt: map.deletedAt })
+    .from(map)
+    .where(eq(map.id, mapId))
+    .limit(1);
+  if (!m) throw notFound();
+  const projectRole = await getProjectRole(db, userId, m.projectId);
+  const [mm] = await db
+    .select({ role: mapMember.role })
+    .from(mapMember)
+    .where(and(eq(mapMember.mapId, mapId), eq(mapMember.userId, userId)))
+    .limit(1);
+  const access = resolveMapAccess({ isAdmin: u.isAdmin, projectRole, mapRole: mm?.role ?? null });
+  if (!access) throw notFound();
+  return { access, deleted: !!m.deletedAt };
+}
+
+/** Everyone with access to the map: project members and map invitees. */
+async function accessUserIds(db: DB, mapId: string, projectId: string): Promise<string[]> {
+  const pm = await db.select({ id: projectMember.userId }).from(projectMember).where(eq(projectMember.projectId, projectId));
+  const mm = await db.select({ id: mapMember.userId }).from(mapMember).where(eq(mapMember.mapId, mapId));
+  return [...new Set([...pm, ...mm].map((r) => r.id))];
+}
+
+const likeEscape = (s: string) => s.replace(/[\\%_]/g, "\\$&");
+
+// ---------------------------------------------------------------- create
+
+export async function createMap(
+  db: DB,
+  userId: string,
+  input: { projectId?: string; title: string; templateKey: TemplateKey; folderId?: string },
+): Promise<MapRow> {
+  const title = validTitle(input?.title);
+  const tpl = Object.prototype.hasOwnProperty.call(TEMPLATES, input?.templateKey) ? TEMPLATES[input.templateKey] : null;
+  if (!tpl) throw new AppError("VALIDATION", "알 수 없는 템플릿입니다");
+  const u = await activeUser(db, userId);
+  if (!u) throw forbidden();
+
+  const projectId = input.projectId ?? (await ensurePersonalProject(db, userId)).id;
+  const role = await getProjectRole(db, userId, projectId);
+  if (!canCreateMapInProject(u.isAdmin, role)) throw forbidden();
+  const [p] = await db.select({ deletedAt: project.deletedAt }).from(project).where(eq(project.id, projectId)).limit(1);
+  if (!p || p.deletedAt) throw new AppError("NOT_FOUND", "프로젝트를 찾을 수 없습니다");
+
+  if (input.folderId) {
+    const [f] = await db.select({ projectId: folder.projectId }).from(folder).where(eq(folder.id, input.folderId)).limit(1);
+    if (!f || f.projectId !== projectId) throw new AppError("VALIDATION", "폴더가 이 프로젝트에 없습니다");
+  }
+
+  const doc = new Y.Doc();
+  fromOutline(doc, input.templateKey === "blank" ? `- ${title}` : tpl.outline);
+  const ydoc = Buffer.from(Y.encodeStateAsUpdate(doc));
+  doc.destroy();
+
+  const now = new Date();
+  return db.transaction(async (tx) => {
+    const t = tx as unknown as DB;
+    const [row] = await t
+      .insert(map)
+      .values({
+        projectId,
+        folderId: input.folderId ?? null,
+        title,
+        templateKey: input.templateKey,
+        createdBy: userId,
+        createdAt: now,
+        updatedAt: now,
+        ydoc,
+      })
+      .returning(mapColumns);
+    await t
+      .insert(mapActivity)
+      .values({ mapId: row.id, userId, kind: "created", day: toKstDay(now) })
+      .onConflictDoNothing();
+    return row;
+  });
+}
+
+// ---------------------------------------------------------------- list
+
+export async function listMaps(db: DB, userId: string, filter: MapFilter): Promise<MapListItem[]> {
+  const u = await activeUser(db, userId);
+  if (!u) return [];
+
+  const conds: (SQL | undefined)[] = [isNull(map.deletedAt), isNull(project.deletedAt)];
+  if (!u.isAdmin) conds.push(or(isNotNull(projectMember.role), isNotNull(mapMember.role)));
+  if (filter.projectId) conds.push(eq(map.projectId, filter.projectId));
+  if (filter.folderId) conds.push(eq(map.folderId, filter.folderId));
+  if (filter.favoritesOnly) conds.push(isNotNull(mapFavorite.mapId));
+  if (filter.tag) {
+    conds.push(sql`exists (select 1 from unnest(${map.tags}) as tg where lower(tg) = lower(${filter.tag}))`);
+  }
+  const q = filter.query?.trim();
+  if (q) {
+    const pat = `%${likeEscape(q)}%`;
+    conds.push(
+      or(
+        sql`${map.title} ilike ${pat} escape '\\'`,
+        sql`exists (select 1 from unnest(${map.tags}) as tg where tg ilike ${pat} escape '\\')`,
+      ),
+    );
+  }
+
+  const rows = await db
+    .select({
+      id: map.id,
+      title: map.title,
+      projectId: map.projectId,
+      projectName: project.name,
+      templateKey: map.templateKey,
+      tags: map.tags,
+      createdAt: map.createdAt,
+      updatedAt: map.updatedAt,
+      favorite: mapFavorite.mapId,
+      projectRole: projectMember.role,
+      mapRole: mapMember.role,
+    })
+    .from(map)
+    .innerJoin(project, eq(project.id, map.projectId))
+    .leftJoin(projectMember, and(eq(projectMember.projectId, map.projectId), eq(projectMember.userId, userId)))
+    .leftJoin(mapMember, and(eq(mapMember.mapId, map.id), eq(mapMember.userId, userId)))
+    .leftJoin(mapFavorite, and(eq(mapFavorite.mapId, map.id), eq(mapFavorite.userId, userId)))
+    .where(and(...conds))
+    .orderBy(filter.sort === "created" ? desc(map.createdAt) : desc(map.updatedAt), asc(map.id));
+
+  return rows.map((r) => {
+    const access = resolveMapAccess({ isAdmin: u.isAdmin, projectRole: r.projectRole, mapRole: r.mapRole })!;
+    return {
+      id: r.id,
+      title: r.title,
+      projectId: r.projectId,
+      projectName: r.projectName,
+      templateKey: r.templateKey,
+      tags: r.tags,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+      isFavorite: r.favorite !== null,
+      access: access.level,
+      sharedWithMe: r.projectRole === null && r.mapRole !== null,
+    };
+  });
+}
+
+// ---------------------------------------------------------------- activity
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+export async function listMapActivity(
+  db: DB,
+  userId: string,
+  range: { from: string; to: string },
+): Promise<{ day: string; mapId: string; title: string; kind: "created" | "edited" }[]> {
+  if (!DAY.test(range?.from ?? "") || !DAY.test(range?.to ?? "")) {
+    throw new AppError("VALIDATION", "날짜 형식은 YYYY-MM-DD 입니다");
+  }
+  const u = await activeUser(db, userId);
+  if (!u) return [];
+  const conds: (SQL | undefined)[] = [
+    isNull(map.deletedAt),
+    isNull(project.deletedAt),
+    gte(mapActivity.day, range.from),
+    lte(mapActivity.day, range.to),
+  ];
+  if (!u.isAdmin) conds.push(or(isNotNull(projectMember.role), isNotNull(mapMember.role)));
+  return db
+    .selectDistinct({ day: mapActivity.day, mapId: map.id, title: map.title, kind: mapActivity.kind })
+    .from(mapActivity)
+    .innerJoin(map, eq(map.id, mapActivity.mapId))
+    .innerJoin(project, eq(project.id, map.projectId))
+    .leftJoin(projectMember, and(eq(projectMember.projectId, map.projectId), eq(projectMember.userId, userId)))
+    .leftJoin(mapMember, and(eq(mapMember.mapId, map.id), eq(mapMember.userId, userId)))
+    .where(and(...conds))
+    .orderBy(asc(mapActivity.day), asc(map.id), asc(mapActivity.kind));
+}
+
+/** Called by realtime persistence: bumps updatedAt and records one 'edited' row per KST day. */
+export async function recordMapEdited(db: DB, mapId: string, userId: string, at: Date): Promise<void> {
+  await db.transaction(async (tx) => {
+    const t = tx as unknown as DB;
+    await t.update(map).set({ updatedAt: at }).where(eq(map.id, mapId));
+    await t
+      .insert(mapActivity)
+      .values({ mapId, userId, kind: "edited", day: toKstDay(at) })
+      .onConflictDoNothing();
+  });
+}
+
+// ---------------------------------------------------------------- edit
+
+export async function renameMap(db: DB, userId: string, mapId: string, title: string): Promise<void> {
+  const t = validTitle(title);
+  await requireAccess(db, userId, mapId, "edit");
+  await db.update(map).set({ title: t, updatedAt: new Date() }).where(eq(map.id, mapId));
+}
+
+export async function setMapTags(db: DB, userId: string, mapId: string, tags: string[]): Promise<void> {
+  const clean = validTags(tags);
+  await requireAccess(db, userId, mapId, "edit");
+  await db.update(map).set({ tags: clean, updatedAt: new Date() }).where(eq(map.id, mapId));
+}
+
+export async function setFavorite(db: DB, userId: string, mapId: string, on: boolean): Promise<void> {
+  await requireAccess(db, userId, mapId, "view");
+  if (on) {
+    await db.insert(mapFavorite).values({ userId, mapId }).onConflictDoNothing();
+  } else {
+    await db.delete(mapFavorite).where(and(eq(mapFavorite.userId, userId), eq(mapFavorite.mapId, mapId)));
+  }
+}
+
+export async function createFolder(db: DB, userId: string, projectId: string, name: string): Promise<FolderRow> {
+  const n = typeof name === "string" ? name.trim() : "";
+  if (!n || n.length > 100) throw new AppError("VALIDATION", "폴더 이름을 1~100자로 입력하세요");
+  const u = await activeUser(db, userId);
+  if (!u) throw forbidden();
+  const role = await getProjectRole(db, userId, projectId);
+  if (!canCreateMapInProject(u.isAdmin, role)) throw forbidden();
+  const [p] = await db.select({ deletedAt: project.deletedAt }).from(project).where(eq(project.id, projectId)).limit(1);
+  if (!p || p.deletedAt) throw new AppError("NOT_FOUND", "프로젝트를 찾을 수 없습니다");
+  const [f] = await db.insert(folder).values({ projectId, name: n }).returning();
+  return f;
+}
+
+export async function listFolders(db: DB, userId: string, projectId: string): Promise<FolderRow[]> {
+  const u = await activeUser(db, userId);
+  const role = u ? await getProjectRole(db, userId, projectId) : null;
+  if (!u || (!role && !u.isAdmin)) throw forbidden();
+  return db.select().from(folder).where(eq(folder.projectId, projectId)).orderBy(asc(folder.name));
+}
+
+export async function moveMapToFolder(db: DB, userId: string, mapId: string, folderId: string | null): Promise<void> {
+  await requireAccess(db, userId, mapId, "moveMap");
+  if (folderId) {
+    const [m] = await db.select({ projectId: map.projectId }).from(map).where(eq(map.id, mapId)).limit(1);
+    const [f] = await db.select({ projectId: folder.projectId }).from(folder).where(eq(folder.id, folderId)).limit(1);
+    if (!m || !f || f.projectId !== m.projectId) throw new AppError("VALIDATION", "폴더가 이 프로젝트에 없습니다");
+  }
+  await db.update(map).set({ folderId }).where(eq(map.id, mapId));
+}
+
+/**
+ * Moves a map to another project. Map invites are dropped (they were scoped to the old
+ * location); everyone who had access before gets an accessChanged so live sessions re-check.
+ */
+export async function moveMapToProject(db: DB, userId: string, mapId: string, targetProjectId: string): Promise<void> {
+  const access = await requireAccess(db, userId, mapId, "moveMap");
+  const targetRole = await getProjectRole(db, userId, targetProjectId);
+  if (!canCreateMapInProject(access.isAdmin, targetRole)) throw forbidden();
+  const [target] = await db.select({ deletedAt: project.deletedAt }).from(project).where(eq(project.id, targetProjectId)).limit(1);
+  if (!target || target.deletedAt) throw new AppError("NOT_FOUND", "프로젝트를 찾을 수 없습니다");
+
+  const [m] = await db.select({ projectId: map.projectId }).from(map).where(eq(map.id, mapId)).limit(1);
+  if (!m) throw notFound();
+  if (m.projectId === targetProjectId) return;
+
+  let affected: string[] = [];
+  await db.transaction(async (tx) => {
+    const t = tx as unknown as DB;
+    affected = await accessUserIds(t, mapId, m.projectId);
+    await t.delete(mapMember).where(eq(mapMember.mapId, mapId));
+    await t.update(map).set({ projectId: targetProjectId, folderId: null, updatedAt: new Date() }).where(eq(map.id, mapId));
+  });
+  for (const id of affected) emitAccessChanged({ userId: id, mapId });
+}
+
+// ---------------------------------------------------------------- trash
+
+export async function softDeleteMap(db: DB, userId: string, mapId: string): Promise<void> {
+  await requireAccess(db, userId, mapId, "deleteMap");
+  const [m] = await db.select({ projectId: map.projectId }).from(map).where(eq(map.id, mapId)).limit(1);
+  if (!m) throw notFound();
+  const users = await accessUserIds(db, mapId, m.projectId);
+  await db.update(map).set({ deletedAt: new Date() }).where(eq(map.id, mapId));
+  for (const id of users) emitAccessChanged({ userId: id, mapId });
+}
+
+export async function restoreMap(db: DB, userId: string, mapId: string): Promise<void> {
+  const { access, deleted } = await trashAccess(db, userId, mapId);
+  if (!deleted) throw notFound();
+  if (!can(access, "deleteMap")) throw forbidden();
+  const [m] = await db.select({ projectId: map.projectId }).from(map).where(eq(map.id, mapId)).limit(1);
+  await db.update(map).set({ deletedAt: null }).where(eq(map.id, mapId));
+  for (const id of await accessUserIds(db, mapId, m.projectId)) emitAccessChanged({ userId: id, mapId });
+}
+
+/** Deleted maps in live projects the user may restore (project owner/editor, or admin). */
+export async function listTrash(db: DB, userId: string): Promise<(MapRow & { projectName: string })[]> {
+  const u = await activeUser(db, userId);
+  if (!u) return [];
+  const conds: (SQL | undefined)[] = [isNotNull(map.deletedAt), isNull(project.deletedAt)];
+  if (!u.isAdmin) conds.push(inArray(projectMember.role, ["owner", "editor"]));
+  return db
+    .select({ ...mapColumns, projectName: project.name })
+    .from(map)
+    .innerJoin(project, eq(project.id, map.projectId))
+    .leftJoin(projectMember, and(eq(projectMember.projectId, map.projectId), eq(projectMember.userId, userId)))
+    .where(and(...conds))
+    .orderBy(desc(map.deletedAt));
+}
+
+/** Permanently deletes a trashed map. Project owners (or admins) only. */
+export async function purgeMap(db: DB, userId: string, mapId: string): Promise<void> {
+  const { access, deleted } = await trashAccess(db, userId, mapId);
+  if (!deleted) throw notFound();
+  if (!can(access, "manageProject")) throw forbidden();
+  await db.delete(map).where(eq(map.id, mapId));
+}
