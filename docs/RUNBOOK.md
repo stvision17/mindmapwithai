@@ -205,7 +205,7 @@ npm.cmd run start:prod
 | 화면은 뜨는데 실시간 편집이 "연결 중"에서 멈춤 | NAS 역방향 프록시 → 해당 규칙 → 사용자 지정 헤더에 **WebSocket** 헤더(`Upgrade`, `Connection`)가 있는지. 없으면 `/collab` 연결이 실패한다 |
 | 로그인 후 다시 로그인 화면 / 쿠키 안 남음 | `http://` 주소나 IP로 접속하지 않았는지(반드시 `https://stvision.synology.me:9094`). `APP_URL`이 정확히 이 주소인지 |
 | 로그인 시 `Invalid origin` | 접속 주소가 `APP_URL`과 다르다(포트·https 포함 정확히 일치해야 함) |
-| 여러 사람이 동시에 로그인 거부(429 Too Many Requests) | NAS IP가 바뀌어 `TRUSTED_PROXY_IPS`와 다르면 모든 사용자가 NAS 주소 하나로 묶인다. NAS IP 확인 후 키 수정·재시작. 사내 사용자만 막히면 사내가 공인 IP 하나로 보이는 것 → `AUTH_SIGNIN_MAX`를 올린다(2장). 제한은 메모리에만 있어 재시작하면 풀린다 |
+| 여러 사람이 동시에 로그인 거부(429 Too Many Requests) | NAS IP가 바뀌어 `TRUSTED_PROXY_IPS`와 다르면 모든 사용자가 NAS 주소 하나로 묶인다. NAS IP 확인 후 키 수정·재시작. 사내 사용자만 막히면 사내가 공인 IP 하나로 보이는 것 → `AUTH_SIGNIN_MAX`를 올린다(2장). 초대 링크 가입이 429면 `SIGNUP_RATE_LIMIT_MAX`도 같은 이유(가입 제한은 초대 가입도 센다). 제한은 메모리에만 있어 재시작하면 풀린다 |
 | 저장·삭제 등 버튼이 403 `CROSS_ORIGIN_REQUEST` | 다른 주소(IP, http, 다른 포트)로 접속한 화면에서 보낸 요청이다. 반드시 `APP_URL`과 같은 주소로 접속 |
 | 가입 신청이 "지금은 받지 않고 있습니다" | 승인 대기 계정이 `SIGNUP_PENDING_MAX`(기본 50) 이상. `/admin/users`에서 대기 계정 승인·정리 |
 | DB 연결 실패 | 192.168.0.38에서 `docker compose ps`, pg_hba가 192.168.0.51만 허용하는지, 앱 PC IP 변경 여부 |
@@ -232,7 +232,7 @@ npm.cmd run start:prod
 - [ ] 수동 종료 확인: 서버 창에서 Ctrl+C → `> shutdown complete` 출력 후 종료되는지(`forcing exit`가 아니어야 함). 다시 `start:prod`
 - [ ] 공개 후 실제 클라이언트 IP 확인: 외부(LTE)에서 로그인한 뒤 DB에서 `select ip_address, created_at from session order by created_at desc limit 5;` → NAS 주소(192.168.0.10)가 아니라 실제 공인 IP여야 한다. NAS 주소만 보이면 `TRUSTED_PROXY_IPS`/NAS X-Forwarded-For 설정 확인
 - [ ] 큰 업로드 확인: 외부에서 약 9MB 이미지를 NAS를 거쳐 업로드 → 성공해야 한다(실패하면 DSM 역방향 프록시의 본문 크기 제한 확인)
-- [ ] 교차 출처 요청 거부 확인: 외부에서 `curl -s -o NUL -w "%{http_code}" -X POST -H "Origin: https://evil.example" https://stvision.synology.me:9094/api/account/logout` → `403`. 앱 화면에서 로그아웃·저장은 정상
+- [ ] 교차 출처 요청 거부 확인: 외부에서 `curl.exe -s -o NUL -w "%{http_code}" -X POST -H "Origin: https://evil.example" https://stvision.synology.me:9094/api/account/logout` → `403`. 앱 화면에서 로그아웃·저장은 정상
 - [ ] 첫 관리자 생성, 외부(LTE)에서 로그인·실시간 편집·이미지 업로드 확인, 사내에서도 같은 주소로 확인
 - [ ] NAS 역방향 프록시 WebSocket 헤더, 방화벽 9094 = 192.168.0.10만
 - [ ] 업로드 폴더 백업 예약(6장)

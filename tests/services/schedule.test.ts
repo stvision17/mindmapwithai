@@ -163,6 +163,7 @@ describe("schedule service", () => {
     await db.update(scheduleItem).set({ mapId: other.id }).where(eq(scheduleItem.id, item.id)); // stale link
     const [row] = await listScheduleItems(db, u.id, { projectId: p1.id, from: "2026-06-02", to: "2026-06-02" });
     expect(row.mapTitle).toBeNull();
+    expect(row.mapId).toBeNull(); // no link to the foreign map either
     expect((await updateScheduleItem(db, u.id, item.id, { title: "t2" })).mapTitle).toBeNull();
   });
 });

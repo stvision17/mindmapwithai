@@ -80,10 +80,18 @@ async function requireEditor(db: DB, userId: string, projectId: string) {
 /** The linked map, only while it still lives in the item's project (a moved map is never shown). */
 const mapOfItem = and(eq(map.id, scheduleItem.mapId), eq(map.projectId, scheduleItem.projectId));
 
-const rowSelect = { item: scheduleItem, projectName: project.name, mapTitle: map.title, mapDeleted: map.deletedAt };
+const rowSelect = { item: scheduleItem, projectName: project.name, mapJoined: map.id, mapTitle: map.title, mapDeleted: map.deletedAt };
 
-function toRow(r: { item: ScheduleRaw; projectName: string; mapTitle: string | null; mapDeleted: Date | null }): ScheduleRow {
-  return { ...r.item, projectName: r.projectName, mapTitle: r.mapDeleted ? null : r.mapTitle };
+function toRow(r: {
+  item: ScheduleRaw;
+  projectName: string;
+  mapJoined: string | null;
+  mapTitle: string | null;
+  mapDeleted: Date | null;
+}): ScheduleRow {
+  // A link to a map outside the item's project (stale) is dropped entirely: no title, no href.
+  const mapId = r.mapJoined ? r.item.mapId : null;
+  return { ...r.item, mapId, projectName: r.projectName, mapTitle: r.mapDeleted ? null : r.mapTitle };
 }
 
 async function loadRow(db: DB, id: string): Promise<ScheduleRow | null> {
