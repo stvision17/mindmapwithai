@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getSessionUser } from "@/server/auth/session";
+import { allowedWriteOrigins, isCrossSiteApiWrite } from "@/server/csrf";
 
 // Next 16 renamed the `middleware` file convention to `proxy`.
 const PUBLIC = ["/login", "/signup", "/invite", "/api/auth", "/api/account/signup", "/api/account/logout", "/api/health"];
@@ -14,6 +15,19 @@ function redirectTo(req: NextRequest, path: string) {
 
 export async function proxy(req: NextRequest) {
   const path = req.nextUrl.pathname;
+  // CSRF: before the public-path shortcut, so logout and signup are covered too.
+  const crossSite = isCrossSiteApiWrite(
+    {
+      method: req.method,
+      path,
+      origin: req.headers.get("origin"),
+      secFetchSite: req.headers.get("sec-fetch-site"),
+    },
+    allowedWriteOrigins(process.env.APP_URL, process.env.NODE_ENV),
+  );
+  if (crossSite) {
+    return Response.json({ code: "FORBIDDEN", message: "CROSS_ORIGIN_REQUEST" }, { status: 403 });
+  }
   if (PUBLIC.some((b) => isUnder(path, b))) return NextResponse.next();
 
   const isApi = isUnder(path, "/api");

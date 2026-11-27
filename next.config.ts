@@ -5,6 +5,20 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["pptxgenjs", "docx", "jszip"],
   // e2e builds into a separate dir so it never collides with a running dev/prod server.
   distDir: process.env.NEXT_DIST_DIR || ".next",
+  // Clickjacking / sniffing / referrer hardening for every route (pages, API, uploads).
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+        ],
+      },
+    ];
+  },
   turbopack: {
     rules: {
       "*.css": {

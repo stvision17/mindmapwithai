@@ -7,6 +7,7 @@ import { getRuntime } from "@/server/runtime";
 import type { DB } from "@/server/db/client";
 import * as schema from "@/server/db/schema";
 import { CLIENT_IP_HEADER } from "@/server/clientIp";
+import { DEV_ORIGINS } from "@/server/csrf";
 
 export const USERNAME_RE = /^[a-z0-9_]{3,20}$/;
 export const MIN_PASSWORD_LENGTH = 8;
@@ -19,8 +20,6 @@ export interface AuthOptions {
   baseURL?: string;
 }
 
-/** Local origins accepted besides APP_URL outside production (dev server, e2e harness). */
-const DEV_ORIGINS = ["http://localhost:9094", "http://127.0.0.1:9094", "http://localhost:9194", "http://127.0.0.1:9194"];
 
 /**
  * Better Auth endpoints refused over HTTP. The app has its own routes for these (signup,
