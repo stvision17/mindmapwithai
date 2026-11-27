@@ -1,0 +1,84 @@
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { cn } from "@/lib/utils";
+import { monthGrid } from "@/lib/calendar";
+import { daysWithin, STATUS_LABEL } from "@/lib/schedule";
+import type { CalendarEntry, ScheduleRow } from "@/server/services/schedule";
+import { CalendarGrid } from "@/components/calendar/CalendarGrid";
+import { MapActivityEntry } from "@/components/maps/MapCalendar";
+
+const STATUS_TONE = {
+  planned: "border border-border bg-card text-foreground",
+  in_progress: "bg-primary-soft font-semibold text-primary-soft-foreground",
+  done: "bg-muted text-muted-foreground line-through",
+} as const;
+
+function ScheduleEntry({ item, day }: { item: ScheduleRow; day: string }) {
+  const cls = cn(
+    "flex min-h-7 items-center gap-1 rounded-md px-1.5 text-xs leading-tight pointer-coarse:min-h-11 sm:text-[0.8125rem]",
+    STATUS_TONE[item.status],
+  );
+  const body = (
+    <>
+      <span aria-hidden className="shrink-0">
+        {day === item.startDate ? "▸" : "·"}
+      </span>
+      <span className="sr-only">{`${STATUS_LABEL[item.status]}: `}</span>
+      <span className="truncate">{item.title}</span>
+    </>
+  );
+  const common = {
+    "data-testid": "schedule-entry",
+    "data-status": item.status,
+    title: `${item.title} (${STATUS_LABEL[item.status]}${item.assignee ? ` · ${item.assignee}` : ""})`,
+    className: cls,
+  };
+  return item.mapId ? (
+    <Link href={`/maps/${item.mapId}`} {...common} className={cn(cls, "hover:brightness-95")}>
+      {body}
+    </Link>
+  ) : (
+    <div {...common}>{body}</div>
+  );
+}
+
+/** Month calendar of schedule items (every covered day) plus, optionally, map created/edited records. */
+export function ScheduleCalendar({
+  month,
+  entries,
+  hrefFor,
+  toolbar,
+}: {
+  month: string;
+  entries: CalendarEntry[];
+  hrefFor: (month: string | null) => string;
+  toolbar?: ReactNode;
+}) {
+  const { from, to } = monthGrid(month);
+  const byDay = new Map<string, ReactNode[]>();
+  const push = (day: string, node: ReactNode) => byDay.set(day, [...(byDay.get(day) ?? []), node]);
+  // Schedule items first, then created maps, then edited maps.
+  for (const e of entries) {
+    if (e.kind !== "schedule") continue;
+    for (const day of daysWithin(e.item, from, to)) push(day, <ScheduleEntry key={`s-${e.item.id}`} item={e.item} day={day} />);
+  }
+  for (const kind of ["mapCreated", "mapEdited"] as const) {
+    for (const e of entries) {
+      if (e.kind !== kind) continue;
+      push(e.day, <MapActivityEntry key={`${e.mapId}-${kind}`} a={{ day: e.day, mapId: e.mapId, title: e.title, kind: kind === "mapCreated" ? "created" : "edited" }} />);
+    }
+  }
+  return (
+    <CalendarGrid
+      month={month}
+      entriesByDay={byDay}
+      hrefFor={hrefFor}
+      toolbar={toolbar}
+      legend={
+        <>
+          <span aria-hidden>▸</span> 일정 시작 · <span aria-hidden>🧠</span> 만든 맵 · <span aria-hidden>·</span> 고친 맵 — 맵이 연결된 일정은 누르면 맵이 열려요.
+        </>
+      }
+    />
+  );
+}

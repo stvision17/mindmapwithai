@@ -1,0 +1,58 @@
+import { EventEmitter } from "node:events";
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
+import type { Hocuspocus } from "@hocuspocus/server";
+import { createDb, type DB } from "@/server/db/client";
+import type { AiRuntime } from "@/server/ai/runtime";
+
+/** The running realtime server (src/server/collab/server.ts), set by server.ts. */
+export interface CollabHandle {
+  hocuspocus: Hocuspocus;
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void;
+  /** Cuts the user's live connections (all, or only those to a map / any map of a project). */
+  disconnectUser(userId: string, scope?: { mapId?: string; projectId?: string }): void;
+  /** Replaces the map's content for every connected client and persists it. */
+  replaceDocument(mapId: string, snapshot: Uint8Array): Promise<void>;
+  /** Current in-memory state of a loaded map document, or null when nobody has it open. */
+  getLiveState(mapId: string): Uint8Array | null;
+  /** Unsubscribes from runtime events, closes sockets and flushes pending stores. */
+  destroy(): Promise<void>;
+}
+
+export interface Runtime {
+  events: EventEmitter;
+  collab: CollabHandle | null;
+  /** Lazily created from DATABASE_URL on first access, then cached. */
+  readonly db: DB;
+  /** AI clients and the credit-recheck timer, created on first use (src/server/ai/runtime.ts). */
+  ai?: AiRuntime;
+  /** Ends the DB pool if one was created (graceful shutdown). */
+  closeDb?(): Promise<void>;
+}
+
+declare global {
+  var __mindmapRuntime: Runtime | undefined;
+}
+
+/**
+ * Single per-process runtime. Stored on globalThis so the custom server (tsx)
+ * and Next's bundled route handlers share one instance.
+ */
+export function getRuntime(): Runtime {
+  if (!globalThis.__mindmapRuntime) {
+    let db: DB | undefined;
+    globalThis.__mindmapRuntime = {
+      events: new EventEmitter(),
+      collab: null,
+      get db() {
+        return (db ??= createDb(process.env.DATABASE_URL));
+      },
+      async closeDb() {
+        const pool = (db as { $client?: { end?: () => Promise<void> } } | undefined)?.$client;
+        db = undefined;
+        await pool?.end?.();
+      },
+    };
+  }
+  return globalThis.__mindmapRuntime;
+}

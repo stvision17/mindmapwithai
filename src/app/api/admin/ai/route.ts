@@ -1,0 +1,80 @@
+import { eq } from "drizzle-orm";
+import { requireAdmin } from "@/server/auth/session";
+import { errorResponse, readJson } from "@/server/api";
+import { AppError } from "@/server/errors";
+import { getRuntime } from "@/server/runtime";
+import { user } from "@/server/db/schema";
+import { getSetting, setSetting } from "@/server/services/settings";
+import { AI_BUDGET_DEFAULT, AI_KEYS, getExhausted, modelFor } from "@/server/ai/service";
+import { DEFAULT_MODELS, type BranchFeature } from "@/server/ai/branch";
+import { isSelectableModel, monthlyAiReport, SELECTABLE_MODELS } from "@/server/ai/usage";
+import { getAi } from "@/server/ai/runtime";
+
+export const dynamic = "force-dynamic";
+
+const FEATURES = Object.keys(DEFAULT_MODELS) as BranchFeature[];
+
+async function snapshot() {
+  const db = getRuntime().db;
+  const ai = getAi();
+  const models = Object.fromEntries(await Promise.all(FEATURES.map(async (f) => [f, await modelFor(db, f)])));
+  return {
+    report: await monthlyAiReport(db),
+    budgetUsd: await getSetting<number>(db, AI_KEYS.budget, AI_BUDGET_DEFAULT),
+    exhausted: await getExhausted(db),
+    cliFallbackUserId: await getSetting<string | null>(db, AI_KEYS.cliUser, null),
+    models,
+    defaultModels: DEFAULT_MODELS,
+    selectableModels: SELECTABLE_MODELS,
+    apiConfigured: !!ai.api,
+    fake: ai.fake,
+  };
+}
+
+export async function GET(req: Request) {
+  try {
+    await requireAdmin(req.headers);
+    return Response.json(await snapshot());
+  } catch (e) {
+    return errorResponse(e);
+  }
+}
+
+/** Body: any of { budgetUsd, cliFallbackUserId (id | null), models: { feature: model } }. */
+export async function PUT(req: Request) {
+  try {
+    await requireAdmin(req.headers);
+    const db = getRuntime().db;
+    const b = await readJson(req);
+    if (b.budgetUsd !== undefined) {
+      const n = b.budgetUsd;
+      if (typeof n !== "number" || !Number.isFinite(n) || n < 0 || n > 1_000_000) {
+        throw new AppError("VALIDATION", "예산은 0 이상의 숫자여야 합니다");
+      }
+      await setSetting(db, AI_KEYS.budget, n);
+    }
+    if (b.cliFallbackUserId !== undefined) {
+      const id = b.cliFallbackUserId;
+      if (id === null || id === "") {
+        await setSetting(db, AI_KEYS.cliUser, null);
+      } else {
+        if (typeof id !== "string") throw new AppError("VALIDATION", "잘못된 사용자입니다");
+        const [u] = await db.select({ id: user.id, role: user.role }).from(user).where(eq(user.id, id)).limit(1);
+        // Only an administrator account can be the CLI master (it runs on this PC's own login).
+        if (!u || u.role !== "admin") throw new AppError("VALIDATION", "관리자 계정만 지정할 수 있어요");
+        await setSetting(db, AI_KEYS.cliUser, id);
+      }
+    }
+    if (b.models !== undefined) {
+      if (!b.models || typeof b.models !== "object") throw new AppError("VALIDATION", "잘못된 모델 설정입니다");
+      for (const [f, m] of Object.entries(b.models as Record<string, unknown>)) {
+        if (!FEATURES.includes(f as BranchFeature)) throw new AppError("VALIDATION", `알 수 없는 기능: ${f}`);
+        if (!isSelectableModel(m)) throw new AppError("VALIDATION", `쓸 수 없는 모델: ${String(m)}`);
+        await setSetting(db, AI_KEYS.model(f as BranchFeature), m === DEFAULT_MODELS[f as BranchFeature] ? null : m);
+      }
+    }
+    return Response.json(await snapshot());
+  } catch (e) {
+    return errorResponse(e);
+  }
+}

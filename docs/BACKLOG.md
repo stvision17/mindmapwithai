@@ -1,0 +1,113 @@
+# Backlog (Phase 1 deferred review items)
+
+Collected from per-task and final reviews on 2026-11-27/28. Items are small polish, test gaps or low-risk edge cases; none blocked go-live per the final review triage. Grouped by originating task.
+
+- [T1] server.ts monkeypatches server.on for /collab routing, untested (Task 9 will exercise /collab)
+- [T1] src/lib/utils.ts uses npm `cn` pkg instead of clsx+tailwind-merge; `shadcn` CLI in dependencies
+- [T1] src/app/page.tsx is create-next-app boilerplate (Task 10 replaces)
+- [T1] tests/e2e/global-setup.ts leaves postgres running if CREATE DATABASE throws after start
+- [T2] DB type double-cast over pg/PGlite; raw execute() result typing differs
+- [T2] createTestDb never closes PGlite instances
+- [T2] fixtures placeholder email @local.invalid vs spec @users.mindmap.local (Task 3 to align)
+- [T2] package-lock pruned non-Windows optional deps (Linux npm ci unverified)
+- [T2] map.updatedAt has no $onUpdate — services must set it
+- [T3] proxy redirect trusts Host/X-Forwarded-Proto (comma list → 500); prefer APP_URL/relative
+- [T3] ban check ignores banExpires (auth.ts:718, session.ts)
+- [T3] no test for HTTP /sign-up/email block
+- [T3] changeOwnPassword skips max length 128 and doesn't revoke other sessions
+- [T3] signup username race → unique violation 500 instead of USERNAME_TAKEN
+- [T3] create-admin drops chars after first newline in pasted chunk
+- [T3] e2e secret duplicated in seed.ts and .env.e2e
+- [T3] window.location.href lint warnings in auth pages
+- [T3] Better Auth origin check vs LAN host differing from APP_URL — check at Task 17 tablet access
+- [T3] proxy matcher _next/static|_next/image|favicon.ico alternatives lack trailing boundary
+- [T3] no positive e2e that /logo.png still excluded from proxy
+- [T4] LIKE escape "\$&" no-op in accounts.ts:520 (should be "\$&")
+- [T4] resetPassword/setBanned writes not in a transaction
+- [T4] admin can ban/reset other admins; no last-admin guard
+- [T4] eslint flags _-prefixed unused params; build dirs not ignored in lint config
+- [T4] getSetting casts jsonb without validation
+- [T4] setBanned unused _auth param; ban reason not enterable in UI
+- [T4] e2e teardown prints 'terminating connection' errors from web server (noise)
+- [T4] admin projects e2e asserts only heading; no non-admin block test for /admin/projects
+- [T5] test "admin reassignOwner works when owner is banned" never bans
+- [T5] event emission tests miss setMemberRole/transfer/leave/restore
+- [T5] requireOwner check outside write tx (likely closed by Important #1 fix)
+- [T5] ensurePersonalProject race → duplicate personal projects; no partial unique index
+- [T5] LAST_OWNER/PERSONAL_PROJECT map to 400; consider 409
+- [T5] setMemberRole/reassignOwner don't check target status (pending/banned)
+- [T5] admin projects page N+1 listMembers
+- [T5] createAccount status update + onUserActivated not atomic
+- [T5] leaveProject allowed on soft-deleted project
+- [T6] addMemberLocked emits access event before outer tx commits
+- [T6] searchUsers/activeUserByUsername don't filter banned
+- [T6] can(admin,'invite') true but invite services reject non-member admins (align or document)
+- [T6] APP_URL fallback "" → relative invite URL silently
+- [T6] stale inviteToken doc comment in accounts.ts
+- [T6] "concurrently" invite test isn't concurrent on PGlite (rename)
+- [T6] missing tests: invite whose project deleted/personal after creation; combined project+map role edit/delete
+- [T6] issuer check not row-locked (narrow ban/demote race)
+- [T6] invite consume on now-personal/deleted project surfaces NOT_FOUND/PERSONAL_PROJECT not INVITE_INVALID
+- [T6] invite expiry up to 365d, no list/revoke endpoint
+- [T7] midpoint order precision exhaustion after ~50 same-gap inserts; no rebalancing
+- [T7] sortedChildren rebuilds full index per mutation (fromOutline O(n²))
+- [T7] moveNode doesn't validate index; can move under unreachable parent
+- [T7] getTree recursion depth on very deep chains
+- [T7] getTree throws NOT_FOUND when no rootId (UI must handle pre-sync empty doc) — carry to Task 11
+- [T7] stale second root (concurrent initDoc) can't be deleted (ROOT_NODE)
+- [T7] outline trims leading/trailing spaces; tabs / "-text" rejected
+- [T7] fromOutline emptiness check only looks at meta.rootId
+- [T7] orphans/cycle subtrees remain as invisible garbage, unrecoverable
+- [T7] cross-reparent test doesn't assert converged tree shape
+- [T8] recordMapEdited updatedAt not monotonic — use greatest(); test locks current behavior
+- [T8] moveMapToProject over-emits accessChanged to users who keep access (needless reconnect in Task 9)
+- [T8] move checks/read outside tx (stale source project race)
+- [T8] admins can modify/re-delete trashed maps; restore into deleted project
+- [T8] route input gaps (folders projectId undefined, favorite on:"false", PATCH non-atomic, invalid date → 500, unbounded range)
+- [T8] unused readJson imports in 4 routes
+- [T8] no test that softDeleteMap emits accessChanged; move test uses arrayContaining
+- [T9] queued edits from user revoked mid-auth still applied (ms window); guard untested
+- [T9] no collab.destroy() flush on SIGTERM/SIGINT — up to 10s edits lost on restart
+- [T9] revokedAt map never pruned
+- [T9] auto version createdBy may be null (direct connection store)
+- [T9] restoreVersion malformed id → 500 (validate in route, Task 12)
+- [T9] no collab tests for map soft-delete / removeMapInvite disconnect; misleading comment in another-project test
+- [T9] createCollabServer doesn't validate secret at startup
+- [T10] logout route swallows all errors; no same-origin check
+- [T10] mobile drawer lacks focus trap/role=dialog/focus return
+- [T10] theme save error only in title attr (invisible on touch); rapid toggle revert race
+- [T10] transfer errors shown in members panel
+- [T10] co-owner can't leave from UI (must demote first)
+- [T10] settings page malformed projectId → 500 (no uuid validation)
+- [T10] profile route ignores wrong-type fields instead of VALIDATION
+- [T10] hard-coded colors in ProjectSettings delete button
+- [T10] lint error react-hooks/set-state-in-effect in admin/users page (touched file)
+- [T10] stale invite suggestions; static themeColor; repeated session lookups; untested logout/profile mass-assignment/LAST_OWNER UI
+- [T11] Tab/Enter/Space with focus on body acts on root (keyboard users)
+- [T11] uploads buffer body before access check; chunked bypasses early size check
+- [T11] image cache max-age 1d outlives revoked access; uploads never cleaned up
+- [T11] transient server-side auth refusal → permanent noAccess
+- [T11] offline edits by demoted editor silently lost; no demotion e2e
+- [T11] long-press arms for viewers
+- [T11] Y.Doc/UndoManager not destroyed on unmount
+- [T11] map page loads twice (generateMetadata + page) — React cache()
+- [T11] MapEditor.tsx ~1000 lines; extract gesture hook
+- [T11] admin.spec flake = missing hydration wait
+- [T11] macOS Chrome IME double keydown commits edit (manual IME check)
+- [T11] NODE_KEYS hand-maintained (add exhaustiveness check); remoteMarks prev branch dead in prod; NO_REMOTE readonly cast; MapEditor wiring (selectionKey/edges) not covered by tests
+- [T11] Escape on new node relies on undoStack (no fallback remove); undo may drop concurrent remote edits on brand-new node; Shift+Tab/Shift+Space preventDefault unverified
+- [T12] viewer long-press to 댓글 untested on touch; badge hit ~42px, version 복원 Button sm <44px; SidePanel doesn't restore focus on close (shortcuts stop until click); jump to collapsed node silent; nodeId not validated vs map; missing collab → NOT_FOUND (should be 503); no deleted-map comment/version test; comments not realtime; panel overlays zoom controls
+- [T13] formatDateTime hour12 → hourCycle h23; ?month year 0000-0099; ViewSwitch always writes month; admin activity vs list inconsistency; NewMapDialog state not reset; card confirm buttons overlap title; restore shown to all/generic errors, purge no e2e; no non-today calendar entry test; no folders POST 400 test
+- [T13] in-page search drops tag/fav; aria-pressed on links; MapTable formatting; empty-folder select; NewFolderButton no Escape; folder chips only on project pages; dashboard ?q= unreachable
+- [T14] weak UUID regex in schedule routes (use shared strict helper); ScheduleTable row state stale after refresh; failed delete leaves ghost row/no busy guard; client KST today duplicated; start-date-first edit awkward; create validates before authz (existence leak); admin dashboard upcoming shows all projects; test gaps (deleted project/map, admin edit, invitee upcoming); unused parseStatusFilter, duplicate imports
+- [T15] organize new group labels not capped to MAX_TEXT; prompt fence closable via </map> in map text; organize applies to newer doc (deleted node may return); AiPreviewDialog no focus trap; aiAdmin.test leaks globals; demoted master no hint in /admin/ai; prompt caching below min tokens (no effect)
+- [T15] watchdog can orphan child for custom exec; truncated stdout → unhelpful SyntaxError; POSIX group-kill path untested; taskkill fallback kills direct child only
+- [T16] pptx ignores map theme/node colors; filename slice can split surrogate/cut extension; 2000-node cap blocks md; PrvText separator/entities; hwpx headings not outline styles; weak e2e regex; ExportMenu no arrow keys/focus return; client filename ignores Content-Disposition; pptxgenjs pulls empty `https` pkg; pptx shrink flag only
+- [T16] docProps/core.xml & PrvText.txt not covered by invalid-char test; 16M refusal path untested; kids theme gradient bg may differ in PNG
+- [T17] Windows Ctrl+C through cross-env/tsx may return prompt before flush — use `node --import tsx server.ts` for start:prod and handle SIGHUP; RUNBOOK leaves ENV_FILE set (add *:prod scripts); TRUSTED_PROXY_IPS typos silent (log at startup); backup schtasks/robocopy notes; grace timer not cleared; Next signal handlers unverified
+
+## Residual from final review (parked/mitigated)
+- Ruling: I-2 parked — real, rare (DB restart mid-transaction); next round add pool.on('connect', c=>c.on('error')) — cost: possible process exit needing manual restart.
+- Ruling: I-3 mitigated by config — set SIGNUP_RATE_LIMIT_MAX / AUTH_SIGNIN_MAX higher in .env.prod for launch day; verify office IP in morning — cost: weaker brute-force budget until verified.
+- Final review minors: proxy matcher skips *.png paths for CSRF guard; own password change leaves other sessions' realtime sockets ≤5 min; sign-in limit has two buckets (username/email); in-memory limiters reset on restart; schedule/invite/project-settings admin powers vs spec §3.5 table; uploads not deleted on purge; transient collab auth error → permanent noAccess.
+- ServerTray integration needs ServerTray code changes (see RUNBOOK §5) — awaiting user decision.

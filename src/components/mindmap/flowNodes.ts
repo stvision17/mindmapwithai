@@ -1,0 +1,182 @@
+import type { NodeData } from "@/lib/mindmap/doc";
+import type { Position as LayoutPosition } from "@/lib/mindmap/layout";
+import type { MindNodeData, RemoteMark } from "./editorContext";
+import type { MindFlowNode } from "./MindNode";
+
+/**
+ * Builds React Flow nodes while keeping every unchanged node object (and its `data`)
+ * referentially identical to the previous build. React Flow and `memo(MindNode)` then
+ * skip those nodes, so a peer's cursor, a drag move or a press only re-renders the
+ * nodes it actually affects — important with hundreds of nodes on a tablet.
+ */
+
+export const NO_REMOTE: readonly RemoteMark[] = Object.freeze([]);
+
+export interface NodeInfo {
+  node: NodeData;
+  parentId: string | null;
+  depth: number;
+  hue: string;
+  descendants: number;
+}
+
+export interface BuildInput {
+  positions: Record<string, LayoutPosition>;
+  index: Map<string, NodeInfo>;
+  widths: Map<string, number>;
+  /** Pixel heights for the root and other nodes. */
+  rootHeight: number;
+  nodeHeight: number;
+  fallbackWidth: number;
+  selectedId: string | null;
+  editingId: string | null;
+  editable: boolean;
+  remoteByNode: Map<string, readonly RemoteMark[]>;
+  drag: { subtree: Set<string>; dx: number; dy: number; target: string | null } | null;
+  pressingId: string | null;
+  /** Unresolved comments per node. */
+  commentCounts?: ReadonlyMap<string, number>;
+}
+
+export type NodeCache = Map<string, MindFlowNode>;
+
+const NODE_KEYS: (keyof NodeData)[] = [
+  "id",
+  "parentId",
+  "text",
+  "order",
+  "collapsed",
+  "color",
+  "emoji",
+  "icon",
+  "note",
+  "link",
+  "imageUrl",
+  "checked",
+];
+
+function sameNodeData(a: NodeData, b: NodeData): boolean {
+  if (a === b) return true;
+  for (const k of NODE_KEYS) if (a[k] !== b[k]) return false;
+  return true;
+}
+
+function sameMarks(a: readonly RemoteMark[], b: readonly RemoteMark[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  return a.every((m, i) => m.clientId === b[i].clientId && m.name === b[i].name && m.color === b[i].color);
+}
+
+function sameData(a: MindNodeData, b: MindNodeData): boolean {
+  return (
+    a.depth === b.depth &&
+    a.side === b.side &&
+    a.hue === b.hue &&
+    a.width === b.width &&
+    a.height === b.height &&
+    a.selected === b.selected &&
+    a.editing === b.editing &&
+    a.editable === b.editable &&
+    a.childCount === b.childCount &&
+    a.comments === b.comments &&
+    a.dropTarget === b.dropTarget &&
+    a.dragging === b.dragging &&
+    a.pressing === b.pressing &&
+    sameMarks(a.remote, b.remote) &&
+    sameNodeData(a.n, b.n)
+  );
+}
+
+export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNode[] {
+  const out: MindFlowNode[] = [];
+  const seen = new Set<string>();
+  const { drag } = input;
+  for (const [id, p] of Object.entries(input.positions)) {
+    const info = input.index.get(id);
+    if (!info) continue;
+    seen.add(id);
+    const width = input.widths.get(id) ?? input.fallbackWidth;
+    const height = info.depth === 0 ? input.rootHeight : input.nodeHeight;
+    const dragging = !!drag?.subtree.has(id);
+    const x = p.x + (dragging ? drag!.dx : 0);
+    const y = p.y - height / 2 + (dragging ? drag!.dy : 0);
+    const zIndex = dragging ? 20 : id === input.selectedId ? 5 : 0;
+    const data: MindNodeData = {
+      n: info.node,
+      depth: info.depth,
+      side: p.side,
+      hue: info.hue,
+      width,
+      height,
+      selected: id === input.selectedId,
+      editing: id === input.editingId,
+      editable: input.editable,
+      childCount: info.descendants,
+      remote: (input.remoteByNode.get(id) ?? NO_REMOTE) as RemoteMark[],
+      dropTarget: drag?.target === id,
+      dragging,
+      pressing: id === input.pressingId,
+      comments: input.commentCounts?.get(id) ?? 0,
+    };
+
+    const prev = cache.get(id);
+    if (prev && prev.position.x === x && prev.position.y === y && prev.zIndex === zIndex && sameData(prev.data, data)) {
+      out.push(prev);
+      continue;
+    }
+    const prevData = prev && sameData(prev.data, data) ? prev.data : data;
+    const node: MindFlowNode = {
+      id,
+      type: "mind",
+      position: { x, y },
+      width,
+      height,
+      draggable: false,
+      selectable: false,
+      connectable: false,
+      focusable: false,
+      zIndex,
+      data: prevData,
+    };
+    cache.set(id, node);
+    out.push(node);
+  }
+  for (const id of cache.keys()) if (!seen.has(id)) cache.delete(id);
+  return out;
+}
+
+export interface SelectionPeer {
+  clientId: number;
+  name: string;
+  color: string;
+  selectedNodeId: string | null;
+}
+
+/**
+ * Remote selection marks per node. Returns `prev` itself when nobody's selection,
+ * name or colour changed — so cursor-only awareness updates change nothing downstream.
+ */
+export function remoteMarks(
+  peers: readonly SelectionPeer[],
+  prev: Map<string, readonly RemoteMark[]> | null,
+): Map<string, readonly RemoteMark[]> {
+  const next = new Map<string, RemoteMark[]>();
+  for (const p of peers) {
+    if (!p.selectedNodeId) continue;
+    const list = next.get(p.selectedNodeId) ?? [];
+    list.push({ clientId: p.clientId, name: p.name, color: p.color });
+    next.set(p.selectedNodeId, list);
+  }
+  if (prev && prev.size === next.size) {
+    let same = true;
+    for (const [id, marks] of next) {
+      const old = prev.get(id);
+      if (!old || !sameMarks(old, marks)) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return prev;
+  }
+  return next;
+}

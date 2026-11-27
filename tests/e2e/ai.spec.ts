@@ -1,0 +1,74 @@
+import { expect, test, type Page } from "@playwright/test";
+import { E2E_USERS } from "./seed";
+
+// The e2e server runs with AI_FAKE=1: a deterministic fake client, no network.
+
+const unique = (p: string) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
+async function login(page: Page) {
+  await page.goto("/login");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  await page.getByLabel("아이디").fill(E2E_USERS.alice.username);
+  await page.getByLabel("비밀번호").fill(E2E_USERS.alice.password);
+  await page.getByRole("button", { name: "로그인" }).click();
+  await expect(page.getByTestId("whoami")).toBeVisible();
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+}
+
+async function openNewMap(page: Page) {
+  const res = await page.request.post("/api/maps", { data: { title: unique("AI맵"), templateKey: "blank" } });
+  expect(res.status()).toBe(201);
+  const mapId = (await res.json()).map.id as string;
+  await page.goto(`/maps/${mapId}`);
+  await expect(page.getByTestId("collab-status")).toHaveAttribute("data-status", "connected", { timeout: 15_000 });
+  await expect(rootNode(page)).toBeVisible();
+  return mapId;
+}
+
+const nodes = (page: Page) => page.getByTestId("mind-node");
+const rootNode = (page: Page) => page.locator('[data-testid="mind-node"][data-root="true"]');
+
+test.beforeEach(async ({ page }) => {
+  await login(page);
+  await openNewMap(page);
+});
+
+test("가지 확장 shows preview and apply adds children", async ({ page }) => {
+  await rootNode(page).click();
+  await page.getByRole("button", { name: "AI 가지 확장" }).click();
+  const dialog = page.getByRole("dialog", { name: "AI 가지 확장" });
+  await expect(dialog.getByText("AI 아이디어 1")).toBeVisible();
+  await expect(nodes(page)).toHaveCount(1);
+  // Keys typed in the dialog never reach the editor shortcuts.
+  await page.keyboard.press(" ");
+  await expect(nodes(page)).toHaveCount(1);
+  await dialog.getByRole("button", { name: "적용" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(nodes(page)).toHaveCount(6);
+  await expect(nodes(page).filter({ hasText: "AI 아이디어 5" })).toBeVisible();
+  // The keyboard still works on the canvas afterwards: Space adds a child.
+  await rootNode(page).click();
+  await page.keyboard.press(" ");
+  await expect(page.getByRole("textbox", { name: "노드 텍스트" })).toBeFocused();
+});
+
+test("cancel leaves map unchanged", async ({ page }) => {
+  await rootNode(page).click();
+  await page.getByRole("button", { name: "AI 가지 확장" }).click();
+  const dialog = page.getByRole("dialog", { name: "AI 가지 확장" });
+  await expect(dialog.getByText("AI 아이디어 1")).toBeVisible();
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(nodes(page)).toHaveCount(1);
+});
+
+test("요약 opens a read-only preview", async ({ page }) => {
+  await page.getByRole("button", { name: "AI 정리" }).click();
+  await page.getByRole("menuitem", { name: "맵 요약" }).click();
+  const dialog = page.getByRole("dialog", { name: "AI 맵 요약" });
+  await expect(dialog.getByText("가짜 요약")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "복사" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(nodes(page)).toHaveCount(1);
+});

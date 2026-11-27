@@ -1,0 +1,260 @@
+import * as Y from "yjs";
+import { AppError } from "@/server/errors";
+
+export type NodeData = {
+  id: string;
+  parentId: string | null;
+  text: string;
+  order: number;
+  collapsed: boolean;
+  color: string | null;
+  emoji: string | null;
+  icon: string | null;
+  note: string;
+  link: string | null;
+  imageUrl: string | null;
+  checked: boolean | null;
+};
+
+export type TreeNode = NodeData & { children: TreeNode[] };
+
+const NODE_KEYS: (keyof NodeData)[] = [
+  "id",
+  "parentId",
+  "text",
+  "order",
+  "collapsed",
+  "color",
+  "emoji",
+  "icon",
+  "note",
+  "link",
+  "imageUrl",
+  "checked",
+];
+
+function nodesMap(doc: Y.Doc): Y.Map<Y.Map<unknown>> {
+  return doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+}
+
+export function newId(): string {
+  const c = globalThis.crypto;
+  // randomUUID only exists in secure contexts (https/localhost); getRandomValues always does.
+  if (typeof c.randomUUID === "function") return c.randomUUID();
+  const b = c.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function getRootId(doc: Y.Doc): string | null {
+  return (doc.getMap("meta").get("rootId") as string | undefined) ?? null;
+}
+
+function requireRootId(doc: Y.Doc): string {
+  const id = getRootId(doc);
+  if (!id) throw new AppError("NOT_FOUND", "map has no root");
+  return id;
+}
+
+function requireNode(doc: Y.Doc, id: string): Y.Map<unknown> {
+  const n = nodesMap(doc).get(id);
+  if (!n) throw new AppError("NOT_FOUND", `node ${id} not found`);
+  return n;
+}
+
+function createNodeMap(data: Pick<NodeData, "id" | "parentId" | "text" | "order">): Y.Map<unknown> {
+  const m = new Y.Map<unknown>();
+  const full: NodeData = {
+    collapsed: false,
+    color: null,
+    emoji: null,
+    icon: null,
+    note: "",
+    link: null,
+    imageUrl: null,
+    checked: null,
+    ...data,
+  };
+  for (const k of NODE_KEYS) m.set(k, full[k]);
+  return m;
+}
+
+function str(v: unknown, d: string): string {
+  return typeof v === "string" ? v : d;
+}
+function strOrNull(v: unknown): string | null {
+  return typeof v === "string" ? v : null;
+}
+
+/** Reads a node defensively: peers may write malformed fields. The map key is the id. */
+function readNode(key: string, m: Y.Map<unknown>): NodeData {
+  const order = m.get("order");
+  const checked = m.get("checked");
+  return {
+    id: key,
+    parentId: strOrNull(m.get("parentId")),
+    text: str(m.get("text"), ""),
+    order: typeof order === "number" && Number.isFinite(order) ? order : 0,
+    collapsed: m.get("collapsed") === true,
+    color: strOrNull(m.get("color")),
+    emoji: strOrNull(m.get("emoji")),
+    icon: strOrNull(m.get("icon")),
+    note: str(m.get("note"), ""),
+    link: strOrNull(m.get("link")),
+    imageUrl: strOrNull(m.get("imageUrl")),
+    checked: typeof checked === "boolean" ? checked : null,
+  };
+}
+
+function compareNodes(a: NodeData, b: NodeData): number {
+  if (a.order !== b.order) return a.order - b.order;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function childrenIndex(doc: Y.Doc): Map<string, NodeData[]> {
+  const index = new Map<string, NodeData[]>();
+  nodesMap(doc).forEach((m, key) => {
+    const n = readNode(key, m);
+    if (n.parentId === null) return;
+    const list = index.get(n.parentId);
+    if (list) list.push(n);
+    else index.set(n.parentId, [n]);
+  });
+  for (const list of index.values()) list.sort(compareNodes);
+  return index;
+}
+
+function sortedChildren(doc: Y.Doc, parentId: string): NodeData[] {
+  return childrenIndex(doc).get(parentId) ?? [];
+}
+
+/** Order value placed between two neighbours (either may be absent). */
+function orderBetween(prev: number | undefined, next: number | undefined): number {
+  if (prev === undefined && next === undefined) return 1;
+  if (prev === undefined) return next! - 1;
+  if (next === undefined) return prev + 1;
+  return (prev + next) / 2;
+}
+
+export function initDoc(doc: Y.Doc, rootText: string): string {
+  const id = newId();
+  doc.transact(() => {
+    nodesMap(doc).set(id, createNodeMap({ id, parentId: null, text: rootText, order: 0 }));
+    doc.getMap("meta").set("rootId", id);
+  });
+  return id;
+}
+
+export function addChild(doc: Y.Doc, parentId: string, text = ""): string {
+  requireNode(doc, parentId);
+  const id = newId();
+  doc.transact(() => {
+    const kids = sortedChildren(doc, parentId);
+    const order = orderBetween(kids.at(-1)?.order, undefined);
+    nodesMap(doc).set(id, createNodeMap({ id, parentId, text, order }));
+  });
+  return id;
+}
+
+export function addSibling(doc: Y.Doc, nodeId: string, text = ""): string {
+  const node = readNode(nodeId, requireNode(doc, nodeId));
+  if (node.parentId === null) throw new AppError("ROOT_NODE", "root has no siblings");
+  const parentId = node.parentId;
+  const id = newId();
+  doc.transact(() => {
+    const kids = sortedChildren(doc, parentId);
+    const i = kids.findIndex((k) => k.id === nodeId);
+    const order = orderBetween(kids[i]?.order ?? node.order, kids[i + 1]?.order);
+    nodesMap(doc).set(id, createNodeMap({ id, parentId, text, order }));
+  });
+  return id;
+}
+
+export function updateNode(
+  doc: Y.Doc,
+  id: string,
+  patch: Partial<Omit<NodeData, "id" | "parentId">>,
+): void {
+  const m = requireNode(doc, id);
+  doc.transact(() => {
+    for (const [k, v] of Object.entries(patch)) {
+      if (k === "id" || k === "parentId" || v === undefined) continue;
+      m.set(k, v);
+    }
+  });
+}
+
+function collectSubtree(doc: Y.Doc, id: string): string[] {
+  const index = childrenIndex(doc);
+  const seen = new Set<string>();
+  const stack = [id];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    for (const c of index.get(cur) ?? []) stack.push(c.id);
+  }
+  return [...seen];
+}
+
+export function deleteSubtree(doc: Y.Doc, id: string): void {
+  const node = readNode(id, requireNode(doc, id));
+  if (node.parentId === null || id === getRootId(doc)) {
+    throw new AppError("ROOT_NODE", "cannot delete the root node");
+  }
+  doc.transact(() => {
+    const nodes = nodesMap(doc);
+    for (const d of collectSubtree(doc, id)) nodes.delete(d);
+  });
+}
+
+export function moveNode(doc: Y.Doc, id: string, newParentId: string, index: number): void {
+  const node = readNode(id, requireNode(doc, id));
+  if (node.parentId === null || id === getRootId(doc)) {
+    throw new AppError("ROOT_NODE", "cannot move the root node");
+  }
+  requireNode(doc, newParentId);
+  // Walk up from the new parent; reaching `id` means it is our own descendant.
+  const nodes = nodesMap(doc);
+  const seen = new Set<string>();
+  let cur: string | null = newParentId;
+  while (cur !== null && !seen.has(cur)) {
+    if (cur === id) throw new AppError("CYCLE", "cannot move a node into its own subtree");
+    seen.add(cur);
+    const m = nodes.get(cur);
+    cur = m ? ((m.get("parentId") as string | null) ?? null) : null;
+  }
+  doc.transact(() => {
+    const siblings = sortedChildren(doc, newParentId).filter((s) => s.id !== id);
+    const i = Math.max(0, Math.min(index, siblings.length));
+    const order = orderBetween(siblings[i - 1]?.order, siblings[i]?.order);
+    const m = requireNode(doc, id);
+    m.set("parentId", newParentId);
+    m.set("order", order);
+  });
+}
+
+/**
+ * Builds the tree by walking down from the root. Nodes whose parent vanished,
+ * or that sit in a cycle not reachable from the root, are left out; a visited
+ * set guarantees termination.
+ */
+export function getTree(doc: Y.Doc): TreeNode {
+  const rootId = requireRootId(doc);
+  const rootMap = nodesMap(doc).get(rootId);
+  if (!rootMap) throw new AppError("NOT_FOUND", "root node missing");
+  const index = childrenIndex(doc);
+  const visited = new Set<string>();
+  const build = (n: NodeData): TreeNode => {
+    visited.add(n.id);
+    const children: TreeNode[] = [];
+    for (const c of index.get(n.id) ?? []) {
+      if (visited.has(c.id)) continue;
+      children.push(build(c));
+    }
+    return { ...n, children };
+  };
+  return build(readNode(rootId, rootMap));
+}

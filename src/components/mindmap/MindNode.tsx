@@ -1,0 +1,271 @@
+"use client";
+
+import { memo, useLayoutEffect, useRef } from "react";
+import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
+import { Check, ExternalLink, StickyNote } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { resolveKey } from "@/lib/mindmap/keyboard";
+import { useEditorActions, type MindNodeData } from "./editorContext";
+import { NODE_ICONS, safeImage, safeLink } from "./nodeVisuals";
+
+export type MindFlowNode = Node<MindNodeData, "mind">;
+
+const hidden = "!pointer-events-none !opacity-0 !size-px !min-w-0 !min-h-0 !border-0";
+
+function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
+  const a = useEditorActions();
+  const { n, depth, side, hue, width, height, selected, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments } =
+    data;
+  const isRoot = depth === 0;
+  const Icon = n.icon ? NODE_ICONS[n.icon]?.Icon : undefined;
+  const image = safeImage(n.imageUrl);
+  const link = safeLink(n.link);
+  const label = n.text.replace(/\s+/g, " ").trim();
+  const outer = side === "left" ? "left" : "right";
+
+  return (
+    <div
+      data-testid="mind-node"
+      data-node-id={id}
+      data-root={isRoot ? "true" : undefined}
+      data-selected={selected ? "true" : "false"}
+      data-drop-target={dropTarget ? "true" : undefined}
+      title={label || undefined}
+      onPointerDown={(e) => a.nodePointerDown(e, id)}
+      onClick={(e) => a.nodeClick(e, id)}
+      onDoubleClick={(e) => a.nodeDoubleClick(e, id)}
+      onContextMenu={(e) => a.nodeContextMenu(e, id)}
+      style={{ width, height, "--hue": hue } as React.CSSProperties}
+      className={cn(
+        "mind-node group/node relative flex cursor-pointer items-center gap-[0.4rem] select-none",
+        "transition-[outline-color,box-shadow,background-color,opacity,transform] duration-150 [-webkit-touch-callout:none]",
+        isRoot
+          ? "rounded-2xl bg-(--hue) px-[1.5rem] text-[1.125rem] font-bold text-primary-foreground shadow-raised"
+          : depth === 1
+            ? "rounded-xl border-[1.5px] border-[color-mix(in_oklab,var(--hue)_55%,transparent)] bg-[color-mix(in_oklab,var(--hue)_15%,var(--card))] px-[1rem] text-[0.9375rem] font-semibold text-card-foreground shadow-card"
+            : "rounded-lg border border-border bg-card px-[0.875rem] text-[0.9375rem] font-medium text-card-foreground shadow-card",
+        selected && "outline-[2.5px] outline-offset-[3px] outline-ring outline-solid",
+        dropTarget && "outline-2 outline-offset-4 outline-primary outline-dashed",
+        dragging && "opacity-85 shadow-raised",
+        pressing && "scale-[1.04]",
+      )}
+    >
+      {/* Connection points for the branch lines (not interactive). */}
+      <Handle type="target" position={Position.Left} id="l-tgt" isConnectable={false} className={hidden} />
+      <Handle type="target" position={Position.Right} id="r-tgt" isConnectable={false} className={hidden} />
+      <Handle type="source" position={Position.Left} id="l-src" isConnectable={false} className={hidden} />
+      <Handle type="source" position={Position.Right} id="r-src" isConnectable={false} className={hidden} />
+
+      {depth >= 2 && (
+        <span
+          aria-hidden
+          className={cn("absolute inset-y-[22%] w-(--stripe) rounded-full bg-(--hue)", side === "left" ? "right-0" : "left-0")}
+        />
+      )}
+
+      {n.checked !== null && (
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={n.checked}
+          aria-label="완료 표시"
+          disabled={!editable}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            a.toggleChecked(id);
+          }}
+          className={cn(
+            "relative grid size-[1.25rem] shrink-0 place-items-center rounded-md border-2 transition-colors",
+            "before:absolute before:-inset-3 before:content-['']",
+            n.checked ? "border-success bg-success text-primary-foreground" : "border-input bg-card",
+            editable ? "cursor-pointer" : "cursor-default",
+          )}
+        >
+          {n.checked && <Check aria-hidden className="size-3.5" strokeWidth={3} />}
+        </button>
+      )}
+      {n.emoji && (
+        <span aria-hidden className="shrink-0 text-[1.1em] leading-none">
+          {n.emoji}
+        </span>
+      )}
+      {Icon && <Icon aria-hidden className={cn("size-[1.05em] shrink-0", isRoot ? "" : "text-(--hue)")} />}
+      {image && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={image} alt="" draggable={false} className="size-8 shrink-0 rounded-md object-cover" />
+      )}
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate leading-snug",
+          isRoot && "text-center",
+          !label && "font-normal text-muted-foreground",
+          n.checked === true && "text-muted-foreground line-through decoration-2",
+        )}
+      >
+        {label || (isRoot ? "중심 주제" : "새 생각")}
+      </span>
+      {n.note && <StickyNote aria-label="메모 있음" className="size-4 shrink-0 opacity-70" />}
+      {link && (
+        <a
+          href={link}
+          target="_blank"
+          rel="noopener noreferrer nofollow"
+          aria-label="링크 열기"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="relative shrink-0 rounded-sm opacity-75 before:absolute before:-inset-3 before:content-[''] hover:opacity-100"
+        >
+          <ExternalLink aria-hidden className="size-4" />
+        </a>
+      )}
+
+      {childCount > 0 && !isRoot && (n.collapsed || selected) && editable && (
+        <button
+          type="button"
+          aria-label={n.collapsed ? `펼치기 (${childCount}개)` : "접기"}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            a.toggleCollapse(id);
+          }}
+          className={cn(
+            "absolute top-1/2 z-10 grid h-[1.375rem] min-w-[1.375rem] -translate-y-1/2 cursor-pointer place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold text-foreground shadow-card",
+            "before:absolute before:-inset-3 before:content-['']",
+            outer === "right" ? "-right-[0.7rem] translate-x-1/2" : "-left-[0.7rem] -translate-x-1/2",
+          )}
+        >
+          {n.collapsed ? childCount : "−"}
+        </button>
+      )}
+      {childCount > 0 && !isRoot && n.collapsed && !editable && (
+        <span
+          aria-label={`접힌 생각 ${childCount}개`}
+          className={cn(
+            "absolute top-1/2 grid h-[1.375rem] min-w-[1.375rem] -translate-y-1/2 place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold",
+            outer === "right" ? "-right-[0.7rem] translate-x-1/2" : "-left-[0.7rem] -translate-x-1/2",
+          )}
+        >
+          {childCount}
+        </span>
+      )}
+
+      {comments > 0 && (
+        <button
+          type="button"
+          data-testid="comment-badge"
+          aria-label={`댓글 ${comments}개 보기`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            a.openComments(id);
+          }}
+          className="absolute -top-2.5 -right-2 z-10 inline-flex h-[1.375rem] min-w-[1.375rem] cursor-pointer items-center justify-center gap-0.5 rounded-full border border-border bg-card px-1.5 text-[0.6875rem] font-bold text-foreground shadow-card before:absolute before:-inset-2.5 before:content-['']"
+        >
+          <span aria-hidden>💬</span>
+          <span>{comments}</span>
+        </button>
+      )}
+
+      {remote.map((r, i) => (
+        <span
+          key={r.clientId}
+          data-testid="remote-selection"
+          aria-hidden
+          className="pointer-events-none absolute -inset-[6px] rounded-[inherit] border-2 border-dashed"
+          style={{ borderColor: r.color, inset: -6 - i * 4 }}
+        >
+          {i === 0 && (
+            <span
+              className="absolute -top-[1.35rem] left-1 rounded-md px-1.5 py-px text-[0.6875rem] leading-4 font-semibold whitespace-nowrap text-primary-foreground"
+              style={{ background: `color-mix(in oklab, ${r.color}, black 22%)` }}
+            >
+              {remote.map((x) => x.name).join(", ")}
+            </span>
+          )}
+        </span>
+      ))}
+
+      {editing && <NodeTextEditor id={id} initial={n.text} depth={depth} minWidth={width} />}
+      {dropTarget && (
+        <span
+          aria-hidden
+          className="pointer-events-none absolute -bottom-[1.6rem] left-1/2 -translate-x-1/2 rounded-full bg-primary px-2 py-0.5 text-[0.6875rem] font-semibold whitespace-nowrap text-primary-foreground"
+        >
+          여기에 넣기
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** Grows the text field with its content (Shift+Enter adds lines). */
+function fitHeight(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+}
+
+function NodeTextEditor({ id, initial, depth, minWidth }: { id: string; initial: string; depth: number; minWidth: number }) {
+  const a = useEditorActions();
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const done = useRef(false);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+    fitHeight(el);
+  }, []);
+
+  const finish = (commit: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    if (commit) a.commitEdit(id, ref.current?.value ?? initial);
+    else a.cancelEdit(id);
+  };
+
+  return (
+    <textarea
+      ref={ref}
+      aria-label="노드 텍스트"
+      defaultValue={initial}
+      rows={1}
+      maxLength={500}
+      enterKeyHint="done"
+      spellCheck={false}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onInput={(e) => fitHeight(e.currentTarget)}
+      onBlur={() => finish(true)}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        const cmd = resolveKey(
+          {
+            key: e.key,
+            isComposing: e.nativeEvent.isComposing || e.keyCode === 229,
+            shiftKey: e.shiftKey,
+            ctrlKey: e.ctrlKey,
+            metaKey: e.metaKey,
+          },
+          "edit",
+        );
+        if (cmd === "commitEdit") {
+          e.preventDefault();
+          finish(true);
+        } else if (cmd === "cancelEdit") {
+          e.preventDefault();
+          finish(false);
+        }
+      }}
+      style={{ minWidth: Math.max(minWidth, 200) }}
+      className={cn(
+        "nodrag nopan nowheel absolute top-0 left-0 z-20 resize-none overflow-hidden rounded-[inherit] border-2 border-ring bg-card leading-snug text-card-foreground shadow-raised outline-none",
+        depth === 0 ? "px-[1.5rem] py-[0.95rem] text-[1.125rem] font-bold" : "px-[0.875rem] py-[0.6rem] text-[0.9375rem] font-medium",
+      )}
+    />
+  );
+}
+
+export const MindNode = memo(MindNodeImpl);

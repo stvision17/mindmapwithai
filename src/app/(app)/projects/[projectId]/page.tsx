@@ -1,0 +1,110 @@
+import Link from "next/link";
+import { headers } from "next/headers";
+import { notFound } from "next/navigation";
+import { Settings } from "lucide-react";
+import { requireUser } from "@/server/auth/session";
+import { getRuntime } from "@/server/runtime";
+import { getActiveProject, getProjectRole } from "@/server/services/projects";
+import { listFolders, listMaps } from "@/server/services/maps";
+import { loadViewData } from "@/server/mapViewData";
+import { canCreateMapInProject } from "@/server/authz/permissions";
+import { buttonVariants } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { MapFilterBar } from "@/components/maps/MapFilterBar";
+import { filterMaps, parseFilters, tagsOf } from "@/lib/mapFilters";
+import { MapListView, ViewSwitch } from "@/components/maps/MapListView";
+import { NewMapDialog } from "@/components/maps/NewMapDialog";
+import { ROLE_LABEL } from "@/lib/format";
+
+export const dynamic = "force-dynamic";
+
+const UUID = /^[0-9a-f-]{36}$/i;
+
+export default async function ProjectPage({ params, searchParams }: PageProps<"/projects/[projectId]">) {
+  const me = await requireUser(await headers());
+  const { projectId } = await params;
+  if (!UUID.test(projectId)) notFound();
+  const db = getRuntime().db;
+  const [p, role] = await Promise.all([getActiveProject(db, projectId), getProjectRole(db, me.id, projectId)]);
+  if (!p || (!role && me.role !== "admin")) notFound();
+  const sp = await searchParams;
+  const [everything, folders] = await Promise.all([listMaps(db, me.id, { projectId, sort: "updated" }), listFolders(db, me.id, projectId)]);
+  const filters = parseFilters(sp);
+  const maps = filterMaps(everything, filters);
+  const { view, month, activity } = await loadViewData(db, me.id, sp, new Set(maps.map((m) => m.id)));
+  const extra = { tag: filters.tag, fav: filters.fav ? "1" : undefined, folder: filters.folder };
+  const basePath = `/projects/${p.id}`;
+  const canCreate = canCreateMapInProject(me.role === "admin", role);
+
+  return (
+    <div className="space-y-6">
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-muted-foreground">
+            <Link href="/projects" className="inline-flex min-h-11 items-center hover:underline">
+              프로젝트
+            </Link>
+          </p>
+          <h1 className="flex flex-wrap items-center gap-2 text-[1.75rem]">
+            <span className="truncate">{p.name}</span>
+            {role && <Badge tone="primary">{p.isPersonal ? "개인" : ROLE_LABEL[role]}</Badge>}
+          </h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {role && (
+            <Link href={`/projects/${p.id}/settings`} className={buttonVariants({ variant: "outline" })}>
+              <Settings aria-hidden />
+              {p.isPersonal ? "정보" : "멤버·설정"}
+            </Link>
+          )}
+          {canCreate && <NewMapDialog projects={[{ id: p.id, name: p.name, isPersonal: p.isPersonal }]} lockedProjectId={p.id} />}
+        </div>
+      </header>
+
+      {role && (
+        <nav aria-label="프로젝트 화면" className="inline-flex rounded-control border border-input bg-card p-0.5">
+          <span
+            aria-current="page"
+            className="inline-flex h-10 min-w-20 items-center justify-center rounded-[calc(var(--control-radius)-2px)] bg-primary-soft px-3 text-sm font-semibold text-primary-soft-foreground pointer-coarse:h-11"
+          >
+            맵
+          </span>
+          <Link
+            href={`/schedule?project=${p.id}`}
+            className="inline-flex h-10 min-w-20 items-center justify-center rounded-[calc(var(--control-radius)-2px)] px-3 text-sm font-semibold text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:h-11"
+          >
+            일정
+          </Link>
+        </nav>
+      )}
+
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-muted-foreground">{everything.length ? `맵 ${maps.length}개 · 최근에 고친 순서` : "맵이 아직 없어요"}</p>
+        <ViewSwitch view={view} basePath={basePath} month={month} extra={extra} />
+      </div>
+
+      <MapFilterBar
+        basePath={basePath}
+        view={view}
+        filters={filters}
+        tags={tagsOf(everything)}
+        folders={folders.map((f) => ({ id: f.id, name: f.name }))}
+        projectId={p.id}
+        canCreateFolder={canCreate}
+      />
+
+      <MapListView
+        view={view}
+        maps={maps}
+        activity={activity}
+        month={month}
+        basePath={basePath}
+        extra={extra}
+        folders={canCreate ? { [p.id]: folders.map((f) => ({ id: f.id, name: f.name })) } : undefined}
+        showProject={false}
+        emptyTitle={everything.length ? "조건에 맞는 맵이 없어요" : "이 프로젝트에는 아직 맵이 없어요"}
+        emptyHint={canCreate ? "‘새 맵’을 눌러 템플릿으로 바로 시작해 보세요." : undefined}
+      />
+    </div>
+  );
+}
