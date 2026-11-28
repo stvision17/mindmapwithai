@@ -90,6 +90,18 @@ test.describe("desktop", () => {
     await expect(nodes(page)).toHaveCount(3);
   });
 
+  test("when the primary disappears (undo), the remaining selected node becomes primary", async ({ page }) => {
+    await node(page, "가").click();
+    await node(page, "다").click({ modifiers: ["ControlOrMeta"] });
+    await expect(node(page, "다")).toHaveAttribute("data-primary", "true");
+    await page.keyboard.press("ControlOrMeta+z"); // takes back 다's creation
+    await expect(node(page, "다")).toHaveCount(0);
+    await expect(node(page, "가")).toHaveAttribute("data-primary", "true");
+    await page.keyboard.press("Delete");
+    await expect(node(page, "가")).toHaveCount(0);
+    await expect(nodes(page)).toHaveCount(2);
+  });
+
   test("the root is never deleted; a plain click goes back to one node; Esc clears", async ({ page }) => {
     await rootNode(page).click();
     await node(page, "나").click({ modifiers: ["ControlOrMeta"] });

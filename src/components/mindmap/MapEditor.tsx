@@ -303,12 +303,15 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     return () => clearTimeout(t);
   }, [toast]);
 
-  const sel = selection.primary && positions[selection.primary] ? selection.primary : null;
   const selIds = useMemo(() => {
     const out = new Set<string>();
     for (const id of selection.ids) if (positions[id]) out.add(id);
     return out;
   }, [selection.ids, positions]);
+  // If the primary disappears (undo, a peer's delete) while others stay selected, the last
+  // remaining one takes over, so the selection is never outlined without a primary.
+  const sel =
+    selection.primary && positions[selection.primary] ? selection.primary : ([...selIds].pop() ?? null);
   const multi = selIds.size > 1;
   const edit = editable && editing && positions[editing.id] ? editing : null;
   const menuFor = menu && index.has(menu.id) ? menu : null;
@@ -840,10 +843,10 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       const b = boxRef.current;
       if (!b || e.pointerId !== b.pointerId) return;
       set(null);
-      suppressPaneClickUntil.current = Date.now() + 300; // the click that ends the drag must not clear it
       const [l, r] = [Math.min(b.x0, e.clientX), Math.max(b.x0, e.clientX)];
       const [t, btm] = [Math.min(b.y0, e.clientY), Math.max(b.y0, e.clientY)];
-      if (r - l < 4 && btm - t < 4) return;
+      if (r - l < 4 && btm - t < 4) return; // a Shift+click: the pane click behaves as usual
+      suppressPaneClickUntil.current = Date.now() + 300; // the click that ends the drag must not clear it
       const inside: string[] = [];
       wrap.querySelectorAll<HTMLElement>('[data-testid="mind-node"]').forEach((el) => {
         const n = el.getBoundingClientRect();
