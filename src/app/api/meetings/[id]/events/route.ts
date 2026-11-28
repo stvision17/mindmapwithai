@@ -1,3 +1,4 @@
+import { assertMeetingsEnabled } from "@/server/meetings/flag";
 import { requireUser } from "@/server/auth/session";
 import { errorResponse } from "@/server/api";
 import { getRuntime } from "@/server/runtime";
@@ -13,6 +14,7 @@ const HEARTBEAT_MS = 20_000;
 /** Server-sent events for one meeting: a `status` event on connect, then live events; comment heartbeat every 20 s. */
 export async function GET(req: Request, { params }: Ctx) {
   try {
+    assertMeetingsEnabled();
     const me = await requireUser(req.headers);
     const { id } = await params;
     const rt = getRuntime();

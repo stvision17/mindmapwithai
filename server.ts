@@ -10,6 +10,7 @@ import { createCollabServer } from "./src/server/collab/server";
 import { collabSecret } from "./src/server/collab/auth";
 import { createMeetingAudioServer } from "./src/server/meetings/audio-socket";
 import { sttClientFromEnv } from "./src/server/meetings/stt-client";
+import { meetingsEnabled } from "./src/server/meetings/flag";
 import { getAi } from "./src/server/ai/runtime";
 import { applyClientIp, describeTrustedProxies } from "./src/server/clientIp";
 import { createGracefulShutdown } from "./src/server/shutdown";
@@ -43,7 +44,8 @@ app.prepare().then(() => {
   const runtime = getRuntime();
   runtime.collab = createCollabServer({ db: runtime.db, auth: getAuth() });
   runtime.stt = sttClientFromEnv();
-  runtime.meetingAudio = createMeetingAudioServer({
+  // dark until the meetings feature ships: no audio socket, routes answer 404 (meetings/flag.ts)
+  runtime.meetingAudio = !meetingsEnabled() ? null : createMeetingAudioServer({
     db: runtime.db,
     stt: runtime.stt,
     secret: collabSecret(getAuth()),

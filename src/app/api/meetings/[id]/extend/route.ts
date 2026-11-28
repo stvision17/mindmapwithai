@@ -1,3 +1,4 @@
+import { assertMeetingsEnabled } from "@/server/meetings/flag";
 import { requireUser } from "@/server/auth/session";
 import { errorResponse } from "@/server/api";
 import { AppError } from "@/server/errors";
@@ -10,6 +11,7 @@ type Ctx = { params: Promise<{ id: string }> };
 /** Adds `meeting.extendMinutes` to the recording limit, up to `meeting.hardCapMinutes`. */
 export async function POST(req: Request, { params }: Ctx) {
   try {
+    assertMeetingsEnabled();
     const me = await requireUser(req.headers);
     const { id } = await params;
     const audio = getRuntime().meetingAudio;
