@@ -444,7 +444,7 @@ async function viewportTranslate(page: Page): Promise<{ x: number; y: number }> 
   });
 }
 
-/** Map with root → A, B (A on the right, B on the left). */
+/** New map (오른쪽 트리) with root → A, B: both to the right of the root, A above B. */
 async function mapWithTwoChildren(page: Page) {
   const mapId = await createMap(page);
   await openMap(page, mapId);

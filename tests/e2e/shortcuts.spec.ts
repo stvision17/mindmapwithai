@@ -329,6 +329,29 @@ test("Alt+arrows reorder siblings (level 1 stays on its side), Shift+Tab outdent
   await expect(node(page, "하나")).toBeVisible();
 });
 
+test("Alt+arrows on a 오른쪽 트리 map move a root child one place (±1)", async ({ page }) => {
+  await openNewMap(page); // new maps are 오른쪽 트리
+  await select(page, rootNode(page));
+  await add(page, " ", "가");
+  await add(page, "Tab", "나");
+  await add(page, "Tab", "다");
+  const order = async () => {
+    const ys = await Promise.all(["가", "나", "다"].map((t) => centerY(node(page, t))));
+    return ["가", "나", "다"].map((t, i) => [t, ys[i]] as const).sort((p, q) => p[1] - q[1]).map((p) => p[0]).join("");
+  };
+  await expect.poll(order).toBe("가나다");
+  // 다 is selected: one step up swaps it with 나 only.
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect.poll(order).toBe("가다나");
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect.poll(order).toBe("다가나");
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect.poll(order).toBe("가다나");
+  // All stay right of the root.
+  const r = (await rootNode(page).boundingBox())!;
+  for (const t of ["가", "나", "다"]) expect((await node(page, t).boundingBox())!.x).toBeGreaterThan(r.x + r.width);
+});
+
 test("? and the toolbar button open the shortcut help", async ({ page }) => {
   await openNewMap(page);
   await select(page, rootNode(page));

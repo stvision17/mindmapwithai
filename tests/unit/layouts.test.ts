@@ -519,14 +519,29 @@ describe("edge routes", () => {
     expect(edges.every((e) => e.style === "curve" && e.points === undefined)).toBe(true);
   });
 
-  it("no line passes through a node in flow, fishbone, org and right maps with nested owners", () => {
-    const kinds = ["flow", "fishbone", "org", "right"] as const;
+  it("no line passes through a node in flow, fishbone, org, right and radial maps with nested owners", () => {
+    const kinds = ["flow", "fishbone", "org", "right", "radial"] as const;
     for (const kind of kinds) {
       for (let s = 0; s < 60; s++) {
         const seed = 7000 + 100 * kinds.indexOf(kind) + s;
         const { t, widths } = randomTree(mulberry32(seed), kind, 90, 5);
         const m = layoutMap(t, { ...base, nodeWidth: (n) => widths[n.id] });
         expect(firstCrossing(m), `kind=${kind} seed=${seed}`).toBeNull();
+      }
+    }
+  });
+
+  it("radial: the root's line to each branch never crosses a node, small and large maps with mixed widths", () => {
+    for (const [count, max, depth, from] of [
+      [300, 30, 3, 9000],
+      [200, 160, 5, 9500],
+    ] as const) {
+      for (let s = 0; s < count; s++) {
+        const seed = from + s;
+        const { t, widths } = randomTree(mulberry32(seed), "radial", max, depth);
+        const m = layoutMap(t, { ...base, nodeWidth: (n) => widths[n.id] });
+        expect(firstCrossing(m, (e) => e.shape === "radial"), `seed=${seed}`).toBeNull();
+        expect(firstOverlap(m.positions), `seed=${seed}`).toBeNull();
       }
     }
   });

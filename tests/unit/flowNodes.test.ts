@@ -166,6 +166,7 @@ describe("buildFlowNodes uses the engine's boxes and edges", () => {
     expect([root.width, root.height, root.data.height]).toEqual([120, 58, 58]);
     expect(n7.position).toEqual({ x: 70, y: 35 });
     expect([n7.width, n7.height, n7.data.width]).toEqual([120, 44, 120]);
+    expect(n7.measured).toEqual({ width: 120, height: 44 });
   });
 
   it("each node knows the side its incoming edge attaches to (none for the root)", () => {
