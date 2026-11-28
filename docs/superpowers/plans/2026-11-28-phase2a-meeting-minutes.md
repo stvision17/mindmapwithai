@@ -61,22 +61,24 @@
   - Node uses `STT_FAKE=1` (fake STT client) and `AI_FAKE=1`.
   - Python unit tests mock the model, except one `@pytest.mark.gpu` smoke test.
 - Feature flag: every new route, page, socket, timer and job calls `assertMeetingsEnabled()` (pages: `notFound()` when `!meetingsEnabled()`), or is started only when `meetingsEnabled()`. This holds until launch (carry-in g).
-- Migrations: 0003–0005 exist. The next one is **0006** (`drizzle/0006_meeting_map.sql`, Task 7). Any later 2A migration is 0007.
+- Migrations: 0003–0005 exist. The next one is **0006** (`drizzle/0006_meeting_map.sql`, Task 7a). Any later 2A migration is 0007.
 - **Meeting mind map** (design §2.7/§2.8, rules quoted):
   - Creation. "회의를 시작하면 그 프로젝트에 **"회의: (제목)" 맵**이 생기고 회의 화면에 받아쓰기와 나란히 보인다." The map is created in the meeting's project and follows that project's permissions ("회의 맵은 회의의 프로젝트에 속하고 그 프로젝트 권한을 따른다"). Root text and map title are `회의: <title>`, cut to the 200-character map title limit. Root layout is `right` (`NEW_MAP_LAYOUT`). The map is linked through `meeting.mapId`.
   - Refresh. "**5분마다**(중간 보고서와 같은 시점, 같은 호출) AI가 새 받아쓰기를 보고 가지를 더하거나 다듬는다." The map delta comes from the **same AI call** as the interim report (`meeting_interim` model, every `meeting.interimMinutes`). There is no separate call.
   - Red flag. "**내용에 안 맞는 글**(잘못 들은 듯한 단어, 앞뒤 모순, 확인할 숫자)은 가지 배경을 **연한 빨강**으로 칠하고 이유를 가지 메모에 단다. 사람이 그 가지 글을 고치면 빨강이 빠진다."
     - Stored as the node key `flag: { reason: string }`.
     - Rendered as a light-red background. The reason is shown as the first line of the node's note panel ("확인 필요: <reason>") and in the node tooltip. It is not written into the `note` text, so clearing the flag removes the reason too and never edits the note.
-    - Cleared server-side by the stamper, see Task 7 (decision c).
+    - Cleared server-side by the stamper, see Task 7a (decision c).
   - Protection. "AI의 주기 갱신은 사람이 고친 가지를 지우거나 덮어쓰지 않는다. 새 가지를 붙이거나 AI가 만든 그대로인 가지만 다듬는다." / "기록이 없는 가지(기존 맵, 옮긴 가지 포함)는 사람 것으로 보고 보호한다."
-    - The periodic AI may rewrite, delete or flag a node only when its live `editedKind === "ai"`.
+    - The periodic AI may rewrite, delete or flag a node only when it is *AI-owned*: its live `editedKind === "ai"` **and** `editedBy === MEETING_AI_USER_ID`. Every other node is protected. That includes ai nodes written by MCP Claude or by a person's W/Q/E apply. Protected nodes appear as `(사람)` in the outline the AI is shown. `renameSpeakersInMap` uses the same rule.
     - A node with no stamp counts as human; that includes the server-created root (carry-in i).
-    - Before deleting, every descendant must also be `editedKind === "ai"`. Otherwise the delete is dropped.
+    - Before deleting, every descendant must also be AI-owned. Otherwise the delete is dropped.
+    - The root is never removed; this is checked explicitly.
+    - A remove whose subtree has more than 5 nodes (live) or 20 nodes (final) is dropped.
     - Adding new children under any node (human, unstamped or ai) is allowed.
     - All checks run inside the `editMap` fn against the live doc (carry-in a). `editMap` is not atomic, so the fn validates every op first and writes after. It drops invalid ops one by one and never throws after its first write.
   - Final pass. "회의 종료 → 정밀 받아쓰기·화자 구분 후 한 번 더 정리하고 화자 이름을 반영한다." / "회의가 끝난 뒤 정리할 때도 같은 보호 규칙을 쓴다." The final-report call returns a delta under the same protection rule.
-  - "AI가 만든 가지를 사람이 고치면 human으로 바뀌고, 그 뒤로 보호된다." A person pressing W on an AI branch re-stamps the moved nodes human (decision b, Task 7). This progressive freezing is intended.
+  - "AI가 만든 가지를 사람이 고치면 human으로 바뀌고, 그 뒤로 보호된다." A person pressing W on an AI branch re-stamps the moved nodes human (decision b, Task 7a). This progressive freezing is intended.
   - **AI actor = the dedicated system user `meeting-ai`** (`MEETING_AI_USER_ID = "meeting-ai"`, name "회의 AI"). Migration 0006 seeds it with `banned = true`, `status = 'active'` and no `account` row, so it can never sign in. All meeting-map writes use `editMap(mapId, { userId: "meeting-ai", kind: "ai" }, fn)`. Quota and AI logging stay on the meeting creator.
     - Trade-off: a dedicated user exists in every DB, including tests, and keeps meeting edits apart from Claude-CLI/MCP edits in "누가 · 언제". It costs one seeded row, a reserved username, and filtering it out of `listUsers`/`searchUsers`. The `claude` bot was rejected because it exists only after `scripts/create-bot.ts` runs and would merge two different actors.
   - Module graph (carry-in d). Only modules reached from `server.ts` call `editMap`: the audio socket's interim timer, the queue's final pass, and the `onSpeakersNamed` closure. Next routes never import `src/server/meetings/ai.ts` or `src/server/meetings/map-writer.ts`; they reach those only through runtime closures set in `server.ts`, like `onRecordingFinished`.
@@ -109,14 +111,19 @@
      - A human or unstamped node is never rewritten, flagged or deleted by a refresh or the final pass.
      - An ai node with a human descendant is not deleted.
      - A human edit that lands while the AI call is running survives.
-   - Test: Task 7 `never rewrites a human node`, `never rewrites an unstamped node`, `never deletes a human node`, `does not delete an ai parent with a human child`, `skips a rewrite when live text differs from seen`, `a human edit made while the AI call runs survives`, `final pass follows the same protection`.
+   - Test:
+     - Task 7a: `never rewrites a human node`, `never rewrites an unstamped node`, `never deletes a human node`, `does not delete an ai parent with a human child`, `MCP/W-authored ai node is not touched`, `W-regrouped ai node is not rewritten/deleted by the next refresh`, `human-moved ai node is protected`, `adding under a human parent leaves parent and sibling stamps unchanged`, `skips a rewrite when live text differs from seen`.
+     - Task 7b: `a human edit made while the AI call runs survives`, `final pass follows the same protection`.
+     - Task 7c: `naming speakers replaces 화자n in AI-owned nodes only`.
 7. **The meeting map churns on every refresh** (design §5 "회의 맵이 AI 갱신 때마다 크게 뒤바뀌어 회의 중 따라가기 어려움").
    - Expected:
      - A refresh never moves or reorders existing nodes.
      - It applies at most 15 adds, 5 rewrites, 2 deletes and 10 flags.
      - An unchanged rewrite writes nothing.
      - No new transcript means no AI call and no write.
-   - Test: Task 7 `refresh never moves existing nodes`, `caps ops per refresh and drops the rest`, `identical rewrite writes nothing`, `interim skipped when nothing new` (asserts zero AI calls and an unchanged map state vector).
+   - Test:
+     - Task 7a: `refresh never moves existing nodes`, `caps count only valid ops`, `remove of a large ai subtree is dropped`, `identical rewrite writes nothing`.
+     - Task 7b: `interim skipped when nothing new` (asserts zero AI calls and an unchanged map state vector).
 
 ---
 
@@ -143,6 +150,7 @@ src/server/meetings/
   audio-socket.ts                     /meeting-audio WebSocket handler
   events.ts                           in-process pub/sub for SSE
   queue.ts                            DB-backed final-pass worker
+  types.ts                            MeetingReport, ReviewItem, DeltaResult (imported instead of ai.ts)
   ai.ts                               interim/final report + map delta generation (server.ts graph only)
   review.ts                           applyReview (imported by Next routes instead of ai.ts)
   map.ts                              ensureMeetingMap, MEETING_AI_USER_ID (DB only, any graph)
@@ -150,7 +158,7 @@ src/server/meetings/
   map-writer.ts                       editMap callers: writeMeetingMap, renameSpeakersInMap (server.ts graph only)
   context.ts                          transcript span for AI 정리하기 on a meeting map (DB only)
   report-export.ts                    report → TreeNode → existing exporters
-drizzle/0006_meeting_map.sql          meeting-ai user + meeting_report.interim_through_ms (Task 7)
+drizzle/0006_meeting_map.sql          meeting-ai user + meeting_report.interim_through_ms (Task 7a)
 src/app/api/meetings/...              routes (Task 2, 3, 5, 6, 7, 9)
 src/lib/meetings/recorder.ts          AudioWorklet capture + chunker (browser)
 src/lib/meetings/chunk-queue.ts       IndexedDB queue (browser, pure logic testable)
@@ -535,7 +543,7 @@ export function convertToWav(src: string, dest: string): Promise<void>; // ffmpe
   - `src/server/meetings/queue.ts`
   - `src/app/api/meetings/[id]/transcribe/route.ts`: POST, 「받아쓰기 요청」. It accepts meetings in `done`, `failed`, or `queued` with STT down; manage only.
 - Modify:
-  - `server.ts`: start the worker after `app.prepare()`, only when `meetingsEnabled()`, and stop it on shutdown. Set `getRuntime().onRecordingFinished = queue.kick` there. Wire `onTranscribed` as a closure in `server.ts`, not in `runtime.ts`: `runtime.ts` is imported by both module graphs (carry-in d), and Task 7's final pass calls `editMap`.
+  - `server.ts`: start the worker after `app.prepare()`, only when `meetingsEnabled()`, and stop it on shutdown. Set `getRuntime().onRecordingFinished = queue.kick` there. Wire `onTranscribed` as a closure in `server.ts`, not in `runtime.ts`: `runtime.ts` is imported by both module graphs (carry-in d), and Task 7b's final pass calls `editMap`.
   - `src/server/meetings/files.ts`: `sendEnded`/`storedSeqs` EBUSY must not skip assembly (ledger Task 3 minor "fix with Task 4 or 6", taken here).
 - Test: `tests/services/meeting-queue.test.ts` (fake STT with a controllable health and job script)
 
@@ -543,7 +551,7 @@ export function convertToWav(src: string, dest: string): Promise<void>; // ffmpe
 - Produces:
 ```ts
 export function startMeetingQueue(deps: { db: DB; stt: SttClient; now?: () => Date; pollMs?: number; onTranscribed?: (meetingId: string) => Promise<void> }): { kick(): void; stop(): Promise<void> };
-// server.ts wires getRuntime().onRecordingFinished = queue.kick. onTranscribed defaults to a no-op; Task 7 wires it (in server.ts) to generateFinalReport.
+// server.ts wires getRuntime().onRecordingFinished = queue.kick. onTranscribed defaults to a no-op; Task 7b wires it (in server.ts) to generateFinalReport.
 ```
 - Ledger carries this task must honour:
   - **R11:** `maxSpeakers` = attendee count when there are ≥ 2 attendees, else null. This supersedes the earlier "≥ 1" text.
@@ -592,78 +600,45 @@ export function startMeetingQueue(deps: { db: DB; stt: SttClient; now?: () => Da
 
 ---
 
-### Task 7: Meeting AI — interim and final reports, review, and the meeting mind map
+### Task 7a: Meeting map foundations: migration, meeting-ai user, node keys, flag clear, pure delta applier
+
+Gate: its own review and Fable gate before Task 7b starts.
 
 **Files:**
 - Create:
-  - `src/server/meetings/ai.ts`: report and delta generation. Imported only from the `server.ts` graph (audio socket, queue, `server.ts`).
-  - `src/server/meetings/review.ts`: `applyReview`. Next routes import this, never `ai.ts`.
-  - `src/server/meetings/map.ts`: `MEETING_AI_USER_ID`, `ensureMeetingMap`, `meetingMapRow`. DB only, so any graph may import it.
-  - `src/server/meetings/map-delta.ts`: the `MapDelta` zod schema, `DELTA_CAPS`, and the pure `applyMeetingDelta`.
-  - `src/server/meetings/map-writer.ts`: `writeMeetingMap` and `renameSpeakersInMap`. These are the only callers of `editMap` for meetings, and they live in the `server.ts` graph only.
-  - `src/server/meetings/context.ts`: `meetingContextFor`, the transcript span for AI 정리하기. DB only.
   - `drizzle/0006_meeting_map.sql`:
     - `npm run db:generate` produces the column `meeting_report.interim_through_ms integer not null default 0`; rename the file to `0006_meeting_map`.
-    - Then append by hand: `INSERT INTO "user" (id, name, email, email_verified, username, display_username, role, banned, ban_reason, status) VALUES ('meeting-ai', '회의 AI', 'meeting-ai@system.invalid', false, 'meeting-ai', '회의 AI', 'user', true, 'system', 'active') ON CONFLICT DO NOTHING;`.
-  - `src/app/api/meetings/[id]/review/[itemId]/route.ts`: POST `{ action }`, with `assertMeetingsEnabled()`.
+    - Then append by hand, after a `--> statement-breakpoint` line: `INSERT INTO "user" (id, name, email, email_verified, username, display_username, role, banned, ban_reason, status) VALUES ('meeting-ai', '회의 AI', 'meeting-ai@system.invalid', false, 'meeting-ai', '회의 AI', 'user', true, 'system', 'active') ON CONFLICT DO NOTHING;`.
+  - `src/server/meetings/types.ts`: `MeetingReport`, `ReviewItem`, `DeltaResult` (and `MapDelta`'s inferred type re-exported). `review.ts`, `events.ts` and `report-export.ts` import their types from here, never from `ai.ts`.
+  - `src/server/meetings/map.ts` (constant only in 7a): `export const MEETING_AI_USER_ID = "meeting-ai"`.
+  - `src/server/meetings/map-delta.ts`: the `MapDelta` zod schema, `DELTA_CAPS`, `REMOVE_MAX_SUBTREE`, and the pure `applyMeetingDelta`.
 - Modify:
   - `src/server/db/schema.ts` (`meetingReport.interimThroughMs`)
-  - `src/server/ai/client.ts`: `AiFeature` += `"meeting_interim" | "meeting_final"`.
-  - `src/server/ai/branch.ts`:
-    - `DEFAULT_MODELS` and `EFFORT`: interim low, final medium.
-    - `ORGANIZE_MEETING_SYSTEM` and `SPLIT_MEETING_SYSTEM`: fixed system prompts that add the transcript-context rule.
-  - `src/server/ai/service.ts`:
-    - Export a feature-agnostic `runAiCall(deps, userId, feature, request)`. `runAi` and the meeting code share it for exhausted state, quota, master CLI fallback and logging. Do not duplicate that logic.
-    - Organize gets the meeting context (W-from-meeting below), and the organize output gains `targetId?`.
-  - `src/server/ai/fake.ts`: deterministic meeting cases (below).
   - `src/lib/mindmap/doc.ts`:
     - `NodeData` += `flag: { reason: string } | null` and `meetingSpan: { startMs: number; endMs: number } | null`.
     - Validate both when reading, as is done for `layout`.
-    - `updateNode` does not write either key; only `map-delta.ts` does.
+    - Add `flag` and `meetingSpan` to the `Omit` in `updateNode`'s patch type and in `CreatedNode`. Only `map-delta.ts` writes them.
     - Export `FLAG_KEY = "flag"` and `SPAN_KEY = "meetingSpan"`.
   - `src/server/collab/stamps.ts`: the flag clear (decision c).
-  - `src/server/mcp/handler.ts`: `McpHandlerDeps.writeQueue?: KeyedQueue`. Use it when given, else create one, as today.
-  - `src/server/runtime.ts`: `mapWrites?: KeyedQueue` and `onSpeakersNamed?: (meetingId: string) => void` (fields only, no wiring).
-  - `server.ts`, behind `meetingsEnabled()`:
-    - Create `runtime.mapWrites` and pass it to `createMcpHandler`.
-    - Wire the queue's `onTranscribed` to `generateFinalReport`.
-    - Set `runtime.onSpeakersNamed` to a closure calling `renameSpeakersInMap`.
-    - Pass `{ collab, mapWrites }` into the audio socket deps.
-  - `src/server/meetings/audio-socket.ts`:
-    - On the first `ready → recording` transition, call `ensureMeetingMap`: fire-and-forget, with failures logged.
-    - Start the interim timer.
-  - `src/app/api/meetings/[id]/speakers/route.ts`: after `setSpeakerNames` succeeds, call `getRuntime().onSpeakersNamed?.(id)`.
-  - `src/server/services/accounts.ts`: reserve the username `meeting-ai` beside `claude`. `listUsers` excludes `id = MEETING_AI_USER_ID`.
-  - `src/server/services/invites.ts`: `searchUsers` excludes it too.
+  - Guards for `meeting-ai`, which can never sign in or be managed:
+    - `src/server/services/accounts.ts`: reserve the username `meeting-ai` beside `claude`. `listUsers` excludes `id = MEETING_AI_USER_ID`. `setBanned`, `resetPassword` and `approveUser` reject that id with `NOT_FOUND`.
+    - `src/server/services/invites.ts`: `searchUsers` and `activeUserByUsername` (invites.ts:32) exclude it.
+    - Check whether the better-auth admin plugin's own endpoints are reachable from the browser (`admin({ … })` in `src/server/auth/auth.ts`): `/api/auth/admin/list-users`, `unban-user`, `impersonate-user`, `set-user-password`, `remove-user`. If any is reachable, block the id in a `hooks.before` on those paths (`FORBIDDEN`). Record the result in the task report.
 - Test:
-  - `tests/unit/meeting-map-delta.test.ts`: a pure Y.Doc with `installStamper`.
+  - `tests/unit/meeting-map-delta.test.ts`: a pure Y.Doc with `installStamper`, using an ai `identify` for `meeting-ai` and human/other-ai actors to set up nodes.
   - `tests/unit/stamps.test.ts`: extend it.
-  - `tests/unit/meeting-map-graph.test.ts`: the import-graph guard.
-  - `tests/services/meeting-ai.test.ts`: PGlite plus a real collab server from `tests/helpers/collab.ts`.
-  - `tests/services/ai.test.ts`: extend it for the meeting context.
+  - `tests/services/accounts.test.ts` / `invites.test.ts`: extend them.
 
 **Interfaces:**
-- Consumes:
-  - `editMap` from `src/server/collab/server.ts`: not atomic; validate inside fn; server graph only.
-  - `createKeyedQueue` from `src/server/mcp/handler.ts`.
-  - `createMap` from `src/server/services/maps.ts`.
-  - `validText`, `MAX_TEXT`, `MAX_NOTE` and `MAX_MAP_NODES` from `src/server/mcp/mapOps.ts`.
-  - `assertMeetingsEnabled` / `meetingsEnabled`.
-- Ledger carries: design-map carry-in a–i, T1 M2 (accepted below), and the design-map Task 4 binding (map exists before `editMap`).
+- Consumes: `installStamper`, `STAMPED_KEYS`, `AI_MARK` (stamps.ts / doc.ts); `validText`, `MAX_TEXT`, `MAX_NOTE`, `MAX_MAP_NODES` (`src/server/mcp/mapOps.ts`).
+- Ledger: carry-in a, c, h (0006), i; T1 M2 (accepted below).
 - Produces:
 ```ts
-// ai.ts
+// types.ts
 export type MeetingReport = { summary: string[]; decisions: string[]; todos: { task: string; owner?: string; due?: string }[] };
 export type ReviewItem = { id: string; kind: "flag" | "fix"; segmentId: string; original: string; suggestion?: string; reason: string; state: "open" | "accepted" | "reverted" };
 // flag = 🔴 (이상한 점: 잘못 들은 듯한 단어, 앞뒤 모순, 숫자 확인), fix = 🔵 (수정한 문장)
-export type MeetingAiDeps = { db: DB; api: AiClient | null; cli: AiClient | null; collab: CollabHandle | null; mapWrites: KeyedQueue; now?: () => Date };
-export function generateInterimReport(deps: MeetingAiDeps, meetingId: string): Promise<{ report: MeetingReport; map: DeltaResult | null } | null>; // null (no AI call) when < 30 s of new text since interimThroughMs
-export function generateFinalReport(deps: MeetingAiDeps, meetingId: string): Promise<void>; // ensureMeetingMap, final report + review + final map delta
-// review.ts
-export function applyReview(db: DB, user: SessionUser, meetingId: string, itemId: string, action: "accept" | "revert"): Promise<void>; // accept fix → segment text = suggestion; revert → original
-// map.ts
-export const MEETING_AI_USER_ID = "meeting-ai";
-export function ensureMeetingMap(db: DB, meetingId: string): Promise<string | null>; // map id, or null when it could not be made
+export type DeltaResult = { added: number; rewritten: number; removed: number; flagged: number; dropped: { op: string; id?: string; reason: "unknown-id" | "protected" | "protected-descendant" | "root" | "too-large" | "stale" | "cap" | "invalid" | "map-full" }[] };
 // map-delta.ts
 export type MapDelta = {
   add: { ref: string; parent: string; text: string; note?: string; lines: [number, number]; flag?: string }[]; // parent = existing node id or the ref of an earlier add
@@ -672,65 +647,43 @@ export type MapDelta = {
   flags: { id: string; reason: string | null }[];                                                          // null = clear
 };
 export const DELTA_CAPS = { live: { add: 15, rewrite: 5, remove: 2, flags: 10 }, final: { add: 60, rewrite: 30, remove: 10, flags: 30 } };
-export type DeltaResult = { added: number; rewritten: number; removed: number; flagged: number; dropped: { op: string; id?: string; reason: "unknown-id" | "human" | "human-descendant" | "stale" | "cap" | "invalid" | "map-full" }[] };
-export function applyMeetingDelta(doc: Y.Doc, delta: MapDelta, o: { lineSpans: { startMs: number; endMs: number }[]; caps: typeof DELTA_CAPS.live }): DeltaResult;
-// map-writer.ts
-export function writeMeetingMap(deps: MeetingAiDeps, meetingId: string, delta: MapDelta, o: { lineSpans: { startMs: number; endMs: number }[]; final: boolean }): Promise<DeltaResult | null>; // null = no map / map deleted
-export function renameSpeakersInMap(deps: MeetingAiDeps, meetingId: string): Promise<void>;
-// context.ts
-export function meetingContextFor(db: DB, userId: string, mapId: string, tree: TreeNode, nodeId: string): Promise<{ targetId: string; transcript: string; editedId: string } | null>;
+export const REMOVE_MAX_SUBTREE = { live: 5, final: 20 }; // nodes, the target included
+export function isAiOwned(m: Y.Map<unknown>): boolean;   // editedKind === "ai" && editedBy === MEETING_AI_USER_ID
+export function applyMeetingDelta(doc: Y.Doc, delta: MapDelta, o: { lineSpans: { startMs: number; endMs: number }[]; mode: "live" | "final" }): DeltaResult;
 ```
 
-**Map creation (`ensureMeetingMap`):**
-- If `meeting.mapId` is set and the map row exists, return it.
-- Otherwise, if creation is allowed, call `createMap(db, meeting.createdBy, { projectId: meeting.projectId, title: cut("회의: " + title, 200), templateKey: "blank" })`. That gives root text = title and root layout `right`. Then run a conditional `UPDATE meeting SET map_id = … WHERE id = … AND map_id IS NULL`. If no row is updated, another call won the race: soft-delete the new map and return the winner's id.
-- Creation is allowed in two cases:
-  - **(a)** On the live `ready → recording` transition (audio socket).
-  - **(b)** At the start of `generateFinalReport` when `meeting.final` is still null. This is how upload meetings get their map: it is built by the final pass alone.
-- A re-run (「받아쓰기 요청」) after the user deleted the meeting map does not recreate it.
-- If `createdBy` is null or `createMap` throws FORBIDDEN, return null and log. The meeting continues without a map, and the page shows "회의 맵을 만들지 못했어요".
+**Ownership rule (narrowed):**
+- A node is *AI-owned* only when `editedKind === "ai"` **and** `editedBy === MEETING_AI_USER_ID`.
+- Everything else is protected: human, unstamped, the root, and ai nodes written by others (MCP Claude, a person's W/Q/E apply).
+- Protected nodes appear as `(사람)` in the outline the AI is shown (Task 7b).
 
-**Interim / final call (one call carries both report and delta):**
-- Prompt. The new transcript lines are numbered `n. [mm:ss 화자n] text`; attendee names are substituted when mapped. Also sent:
-  - The current interim report.
-  - The map outline. Each line is `[<id>] (ai|사람) text`, indented by depth; every non-ai node shows `(사람)`, the root included.
-- The system prompt (fixed, cached) says:
-  - The transcript is from speech recognition and may contain misheard words.
-  - Do not invent decisions. Every `fix` must quote its original exactly.
-  - Add new branches under the best existing branch.
-  - Propose rewrites, deletes and flags only for `(ai)` lines; `(사람)` lines are fixed.
-  - Never move branches.
-  - Use `flag` for misheard words, contradictions and numbers to check, with a short reason.
-  - Keep changes small; the map must stay easy to follow during the meeting.
-- The schema is `{ report: MeetingReport, delta: MapDelta }` for interim, and `{ report, review, delta }` for final.
-- `lines` map to `lineSpans[n-1]` = that line's segment `{ startMs, endMs }`. The applier stores `meetingSpan = { startMs: span(from).startMs, endMs: span(to).endMs }` on each added or rewritten node. Times are ms from meeting start. They are stable across the live and final segments, unlike segment ids: `replaceFinalSegments` re-creates the final rows.
-- Length:
-  - Interim sends only lines after `interimThroughMs`.
-  - Final over 40,000 characters runs in 20-minute parts. Each part call returns `{ partial report, review, delta }` and its delta is applied before the next part, which re-reads the outline. A last merge call returns the report only.
-- `review` items whose `original` is not a substring of their segment are dropped.
-
-**Applying the delta (`writeMeetingMap` → `applyMeetingDelta`):**
-- `writeMeetingMap`:
-  1. Run `meetingMapRow`. If there is no map or `deletedAt` is set, return null.
-  2. `deps.mapWrites.run(mapId, () => collab.editMap(mapId, { userId: MEETING_AI_USER_ID, kind: "ai" }, (doc) => { result = applyMeetingDelta(doc, delta, …) }))`.
-- `applyMeetingDelta` has two phases inside the one fn:
-  - **Plan.** Read the live doc and decide each op. Order: caps first (ops beyond the cap → `cap`), then the checks below.
-    - add:
-      - The parent exists, or is an earlier `ref`.
-      - `validText` passes.
-      - Depth below the existing parent is ≤ 3.
-      - The node count stays ≤ `MAX_MAP_NODES` (`map-full`).
-    - rewrite: the target exists and its live `editedKind === "ai"` (else `human`). Its live text, normalised, equals `seen` (else `stale`).
-    - remove: as rewrite, and also every descendant is `editedKind === "ai"` (else `human-descendant`).
-    - flag: the target is `editedKind === "ai"`, or is a node added in this delta. The reason is ≤ 200 characters.
-  - **Write.** Do only the ops that passed:
-    - `addChild` and `updateNode` for adds; set `meetingSpan`.
-    - For a rewrite: if the text and note are both unchanged, write nothing.
-    - Set or delete `flag`.
-    - `deleteSubtree` for removes.
-  - It never throws once writing starts. The only write is `editMap`'s transaction; the stamper stamps everything `ai` by `meeting-ai`.
+**`applyMeetingDelta`** has two phases inside the one fn:
+- **Plan.** Read the live doc and decide each op. Run the validity checks first; caps then count only valid ops (ops past the cap → `cap`).
+  - "Normalised" text means trimmed, with runs of whitespace collapsed to one space.
+  - add:
+    - The parent exists, or is an earlier `ref`. Any parent is allowed, protected ones included.
+    - `validText` passes.
+    - Depth below the existing parent is ≤ 3.
+    - The node count stays ≤ `MAX_MAP_NODES` (`map-full`).
+  - rewrite:
+    - The target exists and `isAiOwned` (else `protected`).
+    - Its normalised live text equals the normalised `seen` (else `stale`).
+  - remove, checked in this order:
+    - Never the root, checked explicitly against `meta.rootId` (`root`).
+    - The rewrite checks above.
+    - Every descendant `isAiOwned` (else `protected-descendant`).
+    - The subtree, the target included, has ≤ `REMOVE_MAX_SUBTREE[mode]` nodes (else `too-large`).
+  - flag: the target `isAiOwned` or was added in this delta. The reason is ≤ 200 characters.
+- **Write.** Do only the ops that passed:
+  - `addChild` and `updateNode` for adds; set `meetingSpan`.
+  - For a rewrite: if the text and note are both unchanged, write nothing.
+  - Set or delete `flag`.
+  - `deleteSubtree` for removes.
+  - It never throws once writing starts.
+- `lines` map to `lineSpans[n-1]`. The stored `meetingSpan` is `{ startMs: span(from).startMs, endMs: span(to).endMs }`, in ms from meeting start. Times are stable across the live and final segments, unlike segment ids: `replaceFinalSegments` re-creates the final rows.
+- Adding under a node writes only the new nodes. The parent's `order`/`parentId` are untouched, so the stamper leaves parent and sibling stamps alone.
 - The delta schema has no move or reorder op. That is the churn guard: existing nodes keep `parentId` and `order`.
-- Accepted residual risk (T1 M2): an offline client's stale `aiMark` can stamp a person's offline text edit `ai`. The `seen` guard does not catch that case. It is rare (offline during an AI apply), so accept it.
+- Accepted residual risk (T1 M2): an offline client's stale `aiMark` can stamp a person's offline text edit `ai`. It is not stamped `meeting-ai`, so the narrowed rule protects it anyway.
 
 **Decision c, fixing the text clears the red (server-side, `stamps.ts`):**
 - The observer also records which node ids had `flag` written in the transaction. `flag` is not a trigger key, so writing it alone never restamps.
@@ -743,40 +696,157 @@ export function meetingContextFor(db: DB, userId: string, mapId: string, tree: T
 - Chosen over a client-side clear because clients are not trusted for stamps (design §2.8), and every writer (web, MCP, AI) goes through the stamper.
 
 **Decision b, W on an AI branch freezes it (intended):**
-- `applyOrganize` marks new and relabelled nodes ai (`markAi`). Nodes it only re-groups are moved by the person's own connection, so the stamper stamps them `human`. From then on the refresh never rewrites, flags or deletes them.
+- `applyOrganize` marks new and relabelled nodes ai (`markAi`), but by the person who pressed W, not `meeting-ai`. Nodes it only re-groups are stamped `human` by the person's own connection. Under the narrowed rule both kinds are then protected: the refresh never rewrites, flags or deletes them.
 - This is intended: the person accepted that structure in the preview, and human curation wins over the periodic AI.
 - What follows:
   1. Refreshes still **add** new children under frozen branches.
-  2. Nodes that W created or relabelled stay ai and remain refinable.
-  3. The outline shows frozen nodes as `(사람)`, so the model spends its budget on additions; the server drops anything else anyway.
-  4. 「최근 수정」 shows the curated areas in orange.
-  5. There is no "unfreeze" control in 2A.
-  6. Over a long meeting the AI mostly appends. This is the expected end state, not a defect.
+  2. The outline shows frozen nodes as `(사람)`, so the model spends its budget on additions; the server drops anything else anyway.
+  3. 「최근 수정」 shows the curated areas.
+  4. There is no "unfreeze" control in 2A.
+  5. Over a long meeting the AI mostly appends. This is the expected end state, not a defect.
 
-**W-from-meeting (AI 정리하기 on a meeting-map node):**
-- In `execute` for `organize`, call `meetingContextFor`. It returns null (plain organize, unchanged) unless all of these hold:
-  - `meetingsEnabled()`.
-  - A non-deleted meeting has `mapId = input.mapId`.
-  - `getMeetingAccess` gives the user view access. A person invited to the map alone gets no transcript.
-- Target:
-  - The selected node if it has children or long text.
-  - Otherwise its parent, so a single fixed leaf is re-organized with its siblings (design: "주변 가지까지").
-  - The output carries `targetId`.
-- Span:
-  - The union of `meetingSpan` over the target and its descendants, padded ±15 s.
-  - With no span on any of them, return null.
-  - Segments come from `final` if any, else `live`, overlapping the span. They are rendered as `[mm:ss 이름] text`, capped at 6,000 characters, keeping the lines nearest the selected node's own span.
-- Prompt. Use `ORGANIZE_MEETING_SYSTEM` (or `SPLIT_MEETING_SYSTEM` for long text). It marks the selected node "(방금 고친 가지)" and says "사람이 고친 글이 맞다; 받아쓰기는 맥락으로만 쓴다". The rest of organize/split is unchanged: preview → apply on the client, normal stamps (decision b).
+- [ ] **Step 1: Write the failing tests:**
+  - Delta (`tests/unit/meeting-map-delta.test.ts`):
+    - `adds under ai, human and root parents`
+    - `nested adds use refs`
+    - `adding under a human parent leaves parent and sibling stamps unchanged`: `editedBy`/`editedKind`/`editedAt` of the parent and its existing children are unchanged.
+    - `never rewrites a human node`: text, note and stamps unchanged; dropped `protected`.
+    - `never rewrites an unstamped node`: the root and a legacy node.
+    - `never deletes a human node`
+    - `does not delete an ai parent with a human child`: both remain; dropped `protected-descendant`.
+    - `never removes the root`: dropped `root`, even if the root were stamped `meeting-ai`.
+    - `remove of a large ai subtree is dropped`: 6 nodes in live mode → `too-large`; the same 6 nodes are removed in final mode; 21 nodes in final mode → `too-large`.
+    - `deletes a small meeting-ai subtree`
+    - `MCP/W-authored ai node is not touched`: `editedKind "ai"` with `editedBy` = the claude bot or a person → no rewrite, remove or flag.
+    - `W-regrouped ai node is not rewritten/deleted by the next refresh`: apply `applyOrganize` through a human connection, then a delta targeting the re-grouped and relabelled nodes → all dropped `protected`.
+    - `human-moved ai node is protected`: a `meeting-ai` node moved by a person is stamped human, and the next rewrite/remove is dropped.
+    - `skips a rewrite when live text differs from seen`: dropped `stale`. Whitespace-only differences still match.
+    - `drops unknown ids and keeps the valid ops`: no throw; the valid ops are applied.
+    - `caps count only valid ops`: 3 invalid + 15 valid adds → 15 applied; a 16th valid add → `cap`.
+    - `identical rewrite writes nothing`: `editedAt` unchanged.
+    - `refresh never moves existing nodes`: after a full delta, every pre-existing node keeps `parentId` and `order`.
+    - `flags only AI-owned nodes`: a flag on a protected node is dropped; a flag on a new node is set.
+    - `stops adding at MAX_MAP_NODES`: dropped `map-full`.
+  - Stamper (`tests/unit/stamps.test.ts`):
+    - `human text edit clears flag`
+    - `human note-only or layout edit keeps flag`
+    - `ai rewrite that writes flag in the same transaction keeps it`
+    - `ai text rewrite without flag clears it`
+    - `writing flag alone does not restamp`
+  - Doc: `updateNode ignores flag and meetingSpan in its patch` (a type error is covered by typecheck; also assert at runtime).
+  - Accounts:
+    - `meeting-ai cannot sign in and is hidden from listUsers, searchUsers and invite-by-username`
+    - `setBanned, resetPassword and approveUser reject meeting-ai`
+- [ ] **Step 2: Run them; expect them to fail.**
+- [ ] **Step 3: Implement.** Generate the migration, append the breakpoint plus INSERT, and check that `drizzle/meta/_journal.json` lists `0006_meeting_map`. Do the better-auth endpoint check.
+- [ ] **Step 4: Run the full `npm test` and `npm run typecheck`. Expect PASS, with no regressions.**
+- [ ] **Step 5: Commit**: `feat(meetings): meeting-ai user, map node flag/span keys, flag clear and protected delta applier`
 
-**Speaker names:**
-- The final pass writes mapped attendee names, else `화자n`.
-- When speakers are named after `done`, `onSpeakersNamed` → `renameSpeakersInMap`. It replaces whole-token `화자n` with the mapped name in `text`/`note` of **ai nodes only**, through `editMap` + `mapWrites`, with no AI call. It re-writes an existing `flag` in the same transaction, so a rename does not clear the red.
+---
+
+### Task 7b: Meeting AI: reports, review, map creation and the live/final map refresh
+
+Gate: its own review and Fable gate before Task 7c starts.
+
+**Files:**
+- Create:
+  - `src/server/meetings/ai.ts`: report and delta generation. Imported only from the `server.ts` graph (audio socket, queue, `server.ts`).
+  - `src/server/meetings/review.ts`: `applyReview`. Next routes import this, never `ai.ts`.
+  - `src/server/meetings/map-writer.ts`: `writeMeetingMap`, the only caller of `editMap` for refreshes. It lives in the `server.ts` graph only.
+  - `src/app/api/meetings/[id]/review/[itemId]/route.ts`: POST `{ action }`, with `assertMeetingsEnabled()`.
+  - `tests/unit/meeting-map-graph.test.ts`: the import-graph guard.
+- Modify:
+  - `src/server/meetings/map.ts`: + `ensureMeetingMap`, `meetingMapRow`.
+  - `src/server/meetings/events.ts`: the `status` event gains `mapId: string | null`, and types come from `types.ts`. After `ensureMeetingMap` resolves, publish a `status` event carrying the new `mapId`.
+  - `src/server/ai/client.ts`: `AiFeature` += `"meeting_interim" | "meeting_final"`.
+  - `src/server/ai/branch.ts`: `DEFAULT_MODELS` and `EFFORT`: interim low, final medium.
+  - `src/server/ai/service.ts`: export a feature-agnostic `runAiCall(deps, userId, feature, request)`. `runAi` and the meeting code share it for exhausted state, quota, master CLI fallback and logging. Do not duplicate that logic.
+  - `src/server/ai/fake.ts`: deterministic meeting cases (below).
+  - `src/server/mcp/handler.ts`: `McpHandlerDeps.writeQueue?: KeyedQueue`. Use it when given, else create one, as today.
+  - `src/server/runtime.ts`: `mapWrites?: KeyedQueue` (field only, no wiring).
+  - `server.ts`, behind `meetingsEnabled()`:
+    - Create `runtime.mapWrites = createKeyedQueue()` and pass it to `createMcpHandler`.
+    - Wire the queue's `onTranscribed` to `generateFinalReport`.
+    - Pass `{ collab, mapWrites }` into the audio socket deps.
+  - `src/server/meetings/audio-socket.ts`:
+    - On the first `ready → recording` transition, call `ensureMeetingMap` with the recording user as fallback creator. It is fire-and-forget; failures are logged.
+    - Start the per-meeting interim timer (Timing below).
+- Test:
+  - `tests/services/meeting-ai.test.ts`: PGlite plus a real collab server from `tests/helpers/collab.ts`.
+  - `tests/unit/meeting-map-graph.test.ts`
+
+**Interfaces:**
+- Consumes:
+  - `applyMeetingDelta`, `isAiOwned`, `DELTA_CAPS` and `MEETING_AI_USER_ID` (Task 7a).
+  - `editMap` from `src/server/collab/server.ts`: not atomic; validate inside fn; server graph only.
+  - `createKeyedQueue` from `src/server/mcp/handler.ts`.
+  - `createMap` from `src/server/services/maps.ts`.
+  - `startMeetingQueue` `onTranscribed` (Task 6).
+  - `assertMeetingsEnabled` / `meetingsEnabled`.
+- Ledger: carry-in b, d, e, f, g; design-map Task 4 binding (map exists before `editMap`).
+- Produces:
+```ts
+// ai.ts
+export type MeetingAiDeps = { db: DB; api: AiClient | null; cli: AiClient | null; collab: CollabHandle | null; mapWrites: KeyedQueue; now?: () => Date };
+export function generateInterimReport(deps: MeetingAiDeps, meetingId: string): Promise<{ report: MeetingReport; map: DeltaResult | null } | null>; // null (no AI call) per the threshold below
+export function generateFinalReport(deps: MeetingAiDeps, meetingId: string): Promise<void>; // ensureMeetingMap, final report + review + final map delta
+// review.ts
+export function applyReview(db: DB, user: SessionUser, meetingId: string, itemId: string, action: "accept" | "revert"): Promise<void>; // accept fix → segment text = suggestion; revert → original
+// map.ts
+export function ensureMeetingMap(db: DB, meetingId: string, o?: { fallbackUserId?: string }): Promise<string | null>; // never throws: returns null and logs
+export function meetingMapRow(db: DB, meetingId: string): Promise<{ id: string; deletedAt: Date | null } | null>;
+// map-writer.ts
+export function writeMeetingMap(deps: MeetingAiDeps, meetingId: string, delta: MapDelta, o: { lineSpans: { startMs: number; endMs: number }[]; mode: "live" | "final" }): Promise<DeltaResult | null>; // null = no map / map deleted
+```
+
+**Map creation (`ensureMeetingMap`):**
+- If `meeting.mapId` is set and the map row exists, return it.
+- Otherwise, if creation is allowed:
+  1. Call `createMap(db, meeting.createdBy, { projectId: meeting.projectId, title: cut("회의: " + title, 200), templateKey: "blank" })`. That gives root text = title and root layout `right`.
+  2. If `createdBy` is null or lost create rights (FORBIDDEN), retry once with `fallbackUserId`, the user who started recording.
+  3. Run a conditional `UPDATE meeting SET map_id = … WHERE id = … AND map_id IS NULL`. If no row is updated, another call won the race: soft-delete the new map and return the winner's id.
+  4. Publish `status` with `mapId`.
+- Creation is allowed in two cases:
+  - **(a)** On the live `ready → recording` transition (audio socket).
+  - **(b)** At the start of `generateFinalReport` when `meeting_report.final` is still null. This is how upload meetings get their map: it is built by the final pass alone.
+- A re-run (「받아쓰기 요청」) after the user deleted the meeting map does not recreate it.
+- Deleting a meeting (soft) keeps its map. The map is an ordinary project map and stays until someone deletes it.
+- Any throw → return null and log. The meeting continues without a map, the final report still runs, and the page shows "회의 맵을 만들지 못했어요".
+
+**Interim / final call (one call carries both report and delta):**
+- Prompt:
+  - The new transcript lines are numbered. Live lines have no speaker, so they read `n. [mm:ss] text`. Final lines read `n. [mm:ss 이름|화자n] text`, with attendee names substituted when mapped.
+  - Also sent: the current interim report, and the map outline. Each outline line is `[<id>] (ai|사람) text`, indented by depth. `ai` appears only for `isAiOwned` nodes; every other node shows `(사람)`, the root included.
+- The system prompt (fixed, cached) says:
+  - The transcript is from speech recognition and may contain misheard words.
+  - Do not invent decisions. Every `fix` must quote its original exactly.
+  - Add new branches under the best existing branch.
+  - Propose rewrites, deletes and flags only for `(ai)` lines; `(사람)` lines are fixed.
+  - Never move branches.
+  - Use `flag` for misheard words, contradictions and numbers to check, with a short reason.
+  - Keep changes small; the map must stay easy to follow during the meeting.
+- The schema is `{ report: MeetingReport, delta: MapDelta }` for interim, and `{ report, review, delta }` for final.
+- Interim threshold:
+  - Skip when there is no new final live segment since `interimThroughMs`.
+  - Otherwise require at least 30 s of new span (`last.endMs − first.startMs`), or 0 when `STT_FAKE=1`.
+  - A skip makes no AI call and no write. After a successful call, `interimThroughMs` advances to the last line sent.
+- Final:
+  - Over 40,000 characters, the final pass runs in 20-minute parts. Each part call returns `{ partial report, review, delta }` and its delta is applied (mode `final`) before the next part, which re-reads the outline. A last merge call returns the report only.
+  - A 「받아쓰기 요청」 re-run goes through the same `generateFinalReport` and applies its final delta under the same rule.
+- `review` items whose `original` is not a substring of their segment are dropped.
+
+**Applying the delta (`writeMeetingMap`):**
+1. Run `meetingMapRow`. If there is no map or `deletedAt` is set, return null.
+2. `deps.mapWrites.run(mapId, () => collab.editMap(mapId, { userId: MEETING_AI_USER_ID, kind: "ai" }, (doc) => { result = applyMeetingDelta(doc, delta, o) }))`.
+- The queue is shared with MCP, so writes to one map run one at a time.
 
 **Timing:**
-- Interim runs every `meeting.interimMinutes` while recording, using the live segments.
-  - `MEETING_INTERIM_SEC` overrides it only when `STT_FAKE=1` (e2e: 2 s).
+- The interim timer is **per meeting**, kept in a module map keyed by meeting id, not per socket:
+  - Started at the first `ready → recording`. A reconnect or replaced socket reuses it.
+  - It stops on finish (any of Task 3's three ways) and on shutdown.
+  - Period: every `meeting.interimMinutes`. `MEETING_INTERIM_SEC` overrides it only when `STT_FAKE=1` (e2e: 2 s).
   - A tick is skipped while the previous run for that meeting is still in flight.
-  - After a successful call, `interimThroughMs` advances to the last line sent.
+- If the meeting has left `recording` when an in-flight interim's AI call returns, its delta is dropped. The report is still saved.
 - The billing user is the meeting creator. When quota runs out or credit is exhausted, the interim and its delta are skipped, and a status note is shown ("AI 사용량이 모두 소진되었습니다"). Recording continues.
 - Final runs from the queue's `onTranscribed`. If the AI fails, the map is untouched (Task 6 sets `done` + error).
 
@@ -788,58 +858,114 @@ export function meetingContextFor(db: DB, userId: string, mapId: string, tree: T
 - Each interim call returns a fixed report, plus a delta that adds one branch `테스트 주제 <n>` under the root. The branch is flagged `"테스트 확인"` and covers lines 1–1.
 - The final call returns a review with one `fix` and a delta that rewrites `테스트 주제 1` to `테스트 주제 1 (정리)`.
 
-- [ ] **Step 1: Write the failing tests:**
-  - Report (`tests/services/meeting-ai.test.ts`):
+- [ ] **Step 1: Write the failing tests** (`tests/services/meeting-ai.test.ts` unless noted):
+  - Report:
     - `interim report saved and published`
-    - `interim skipped when nothing new`: zero AI calls, map state vector unchanged.
+    - `interim skipped when nothing new`: no new final live segment → zero AI calls, map state vector unchanged.
+    - `interim skipped under 30 s of new span unless STT_FAKE`
     - `final report writes review; fix with non-matching original is dropped`
     - `accept fix updates segment text; revert restores`
     - `exhausted credit skips interim without stopping`: no map write either.
     - `long transcript is summarized in parts`: the fake counts calls, and each part's delta is applied in order.
-  - Map, same file:
+  - Map:
     - `interim call returns report and delta in one AI call`: 1 call; the new branch is stamped `editedKind "ai"`, `editedBy "meeting-ai"`, with `meetingSpan` from line 1.
-    - `a human edit made while the AI call runs survives`: the fake AI blocks; a collab client edits an ai node's text; release; the text is the person's and `editedKind` is `"human"`; the result has `dropped` reason `stale` or `human`.
-    - `final pass follows the same protection`: a human node is unchanged; an ai node is rewritten; names come from `speakerMap`.
+    - `a human edit made while the AI call runs survives`: the fake AI blocks; a collab client edits a `meeting-ai` node's text; release; the text is the person's and `editedKind` is `"human"`; dropped `protected` or `stale`.
+    - `final pass follows the same protection`: a protected node is unchanged; a `meeting-ai` node is rewritten; names come from `speakerMap`.
+    - `re-run applies a final delta under the same rule`
+    - `in-flight interim delta is dropped after the meeting finishes`: report saved, map unchanged.
+    - `interim timer survives a socket reconnect and stops at finish`: one timer per meeting; no tick after finish.
     - `map write skipped when the map was deleted`: no `editMap` call; the report is still saved.
     - `meeting and MCP writes to one map are serialised`: through the shared `mapWrites`, a second job starts only after the first resolves.
-    - `ensureMeetingMap: project, title, root layout`: the map is in `meeting.projectId`, the title is `회의: 주간회의`, and the root layout is `"right"`. A 200-character title is cut to 200. A creator without create rights gets null and the meeting status is unchanged. Two concurrent calls → one live map.
+    - `ensureMeetingMap: project, title, root layout`:
+      - The map is in `meeting.projectId`, the title is `회의: 주간회의`, and the root layout is `"right"`.
+      - A 200-character title is cut to 200.
+      - A creator without create rights falls back to the recording user.
+      - With no usable user it returns null and the meeting status is unchanged.
+      - Two concurrent calls → one live map.
+      - A `status` event with `mapId` is published.
+    - `ensureMeetingMap throwing does not stop the final report`
     - `upload meeting gets its map at the final pass`
     - `deleted meeting map is not recreated by a re-run`
-    - `naming speakers replaces 화자n in ai nodes only`: the human node keeps `화자1`; the ai node's flag is kept.
-    - `meeting-ai cannot sign in and is hidden from listUsers and searchUsers`
-  - Delta (`tests/unit/meeting-map-delta.test.ts`):
-    - `adds under ai, human and root parents`
-    - `nested adds use refs`
-    - `never rewrites a human node`: text, note and stamps unchanged; dropped `human`.
-    - `never rewrites an unstamped node`: the root and a legacy node.
-    - `never deletes a human node`
-    - `does not delete an ai parent with a human child`: both remain; dropped `human-descendant`.
-    - `deletes an ai subtree when every node is ai`
-    - `skips a rewrite when live text differs from seen`: dropped `stale`.
-    - `drops unknown ids and keeps the valid ops`: no throw; the valid ops are applied.
-    - `caps ops per refresh and drops the rest`: the 16th add is dropped as `cap`.
-    - `identical rewrite writes nothing`: `editedAt` unchanged.
-    - `refresh never moves existing nodes`: after a full delta, every pre-existing node keeps `parentId` and `order`.
-    - `flags only ai nodes`: a flag on a human node is dropped; a flag on a new node is set.
-    - `stops adding at MAX_MAP_NODES`: dropped `map-full`.
-  - Stamper (`tests/unit/stamps.test.ts`):
-    - `human text edit clears flag`
-    - `human note-only or layout edit keeps flag`
-    - `ai rewrite that writes flag in the same transaction keeps it`
-    - `ai text rewrite without flag clears it`
-    - `writing flag alone does not restamp`
+    - `deleting a meeting keeps its map`
+  - Graph (`tests/unit/meeting-map-graph.test.ts`): it follows **transitive** imports, resolving `@/` and relative specifiers. Starting from every file under `src/app/**` and `src/components/**`, none reaches `src/server/meetings/ai.ts` or `src/server/meetings/map-writer.ts`.
+  - Flag: `review route is 404 when meetings are disabled`.
+- [ ] **Step 2: Run them; expect them to fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run the full `npm test` and `npm run typecheck`. Expect PASS, with no regressions in AI, MCP and collab.**
+- [ ] **Step 5: Commit**: `feat(meetings): AI interim and final reports with review and the live meeting map refresh`
+
+---
+
+### Task 7c: AI 정리하기 with meeting context, and speaker names on the map
+
+Gate: its own review and Fable gate before Task 8 starts.
+
+**Files:**
+- Create:
+  - `src/server/meetings/context.ts`: `meetingContextFor`, the transcript span for AI 정리하기. DB only.
+- Modify:
+  - `src/server/meetings/service.ts`: + `getMeetingAccessByUserId`.
+  - `src/server/ai/branch.ts`: `ORGANIZE_MEETING_SYSTEM` and `SPLIT_MEETING_SYSTEM`, fixed system prompts that add the transcript-context rule.
+  - `src/server/ai/service.ts`: organize gets the meeting context, and the organize output gains `targetId?`.
+  - `src/server/meetings/map-writer.ts`: + `renameSpeakersInMap`.
+  - `src/server/runtime.ts`: `onSpeakersNamed?: (meetingId: string) => void` (field only).
+  - `server.ts`: set `runtime.onSpeakersNamed` to a closure calling `renameSpeakersInMap`, behind `meetingsEnabled()`.
+  - `src/app/api/meetings/[id]/speakers/route.ts`: after `setSpeakerNames` succeeds, call `getRuntime().onSpeakersNamed?.(id)`.
+- Test:
+  - `tests/services/ai.test.ts`: extend it.
+  - `tests/services/meeting-ai.test.ts`: extend it.
+
+**Interfaces:**
+- Consumes: `isAiOwned`, `MEETING_AI_USER_ID`, `FLAG_KEY`, `SPAN_KEY` (7a); `writeMeetingMap`'s queue/`editMap` pattern and `meetingMapRow` (7b); `runAi`/`execute` organize and split.
+- Ledger: carry-in d (the rename runs only via the `server.ts` closure), g.
+- Produces:
+```ts
+// service.ts — same rules as getMeetingAccess, from a user id (loads the user's admin flag itself); null instead of NOT_FOUND
+export function getMeetingAccessByUserId(db: DB, userId: string, meetingId: string): Promise<{ meeting: Meeting; access: MeetingAccess } | null>;
+// context.ts
+export function meetingContextFor(db: DB, userId: string, mapId: string, tree: TreeNode, nodeId: string): Promise<{ targetId: string; transcript: string; editedId: string } | null>;
+// map-writer.ts
+export function renameSpeakersInMap(deps: MeetingAiDeps, meetingId: string): Promise<void>;
+```
+
+**W-from-meeting (AI 정리하기 on a meeting-map node):**
+- In `execute` for `organize`, call `meetingContextFor`. It returns null (plain organize, unchanged) unless all of these hold:
+  - `meetingsEnabled()`.
+  - A non-deleted meeting has `mapId = input.mapId`.
+  - `getMeetingAccessByUserId` gives the user view access. A person invited to the map alone gets no transcript.
+- Target:
+  - The selected node if it has children or long text.
+  - Otherwise its parent, so a single fixed leaf is re-organized with its siblings (design: "주변 가지까지").
+  - The output carries `targetId`.
+- Span:
+  - The union of `meetingSpan` over the target and its descendants, padded ±15 s.
+  - With no span on any of them, return null.
+  - Segments come from `final` if any, else `live`, overlapping the span. They are rendered as `[mm:ss 이름] text` (live: `[mm:ss] text`), capped at 6,000 characters, keeping the lines nearest the selected node's own span.
+- Prompt. Use `ORGANIZE_MEETING_SYSTEM` (or `SPLIT_MEETING_SYSTEM` for long text). It marks the selected node "(방금 고친 가지)" and says "사람이 고친 글이 맞다; 받아쓰기는 맥락으로만 쓴다".
+- The rest of organize/split is unchanged: preview → apply on the client, normal stamps (decision b).
+
+**Speaker names:**
+- The final pass writes mapped attendee names, else `화자n`.
+- When speakers are named after `done`, `onSpeakersNamed` → `renameSpeakersInMap`:
+  - In `text`/`note` of **AI-owned nodes only** (`isAiOwned`, the same narrowed rule), replace whole-token matches of `/화자(\d+)(?!\d)/g` with the name mapped for that index. Unmapped indices are left as they are.
+  - It goes through `editMap` + `mapWrites`, with no AI call.
+  - It re-writes an existing `flag` in the same transaction, so a rename does not clear the red.
+- Accepted: a 「받아쓰기 요청」 re-run can renumber speakers (R13 clears `speakerMap`). A `화자n` left in an older node may then refer to a different person until the next naming. The re-run's final delta can rewrite only `meeting-ai` nodes.
+
+- [ ] **Step 1: Write the failing tests:**
   - W context (`tests/services/ai.test.ts`):
     - `organize on a meeting map sends the branch's transcript span`: the prompt contains a segment inside the span ±15 s, not one outside, and marks "(방금 고친 가지)".
     - `leaf without children organizes its parent and returns targetId`
     - `no transcript for a user without meeting view access`
     - `no transcript when meetings are disabled`
     - `plain map organize is unchanged`
-  - Graph (`tests/unit/meeting-map-graph.test.ts`): no file under `src/app/**` or `src/components/**` imports `@/server/meetings/ai` or `@/server/meetings/map-writer`.
-  - Flag: `review route is 404 when meetings are disabled`.
+  - Speakers (`tests/services/meeting-ai.test.ts`):
+    - `naming speakers replaces 화자n in AI-owned nodes only`: the human node and a W-authored ai node keep `화자1`; the `meeting-ai` node gets the name; its flag is kept.
+    - `화자1 does not match inside 화자12`
 - [ ] **Step 2: Run them; expect them to fail.**
-- [ ] **Step 3: Implement.** Add the migration with `npm run db:generate`, plus the hand-appended INSERT; check `drizzle/meta/_journal.json` lists `0006_meeting_map`.
-- [ ] **Step 4: Run the tests, the existing `tests/services/ai*.test.ts`, `tests/services/mcp*.test.ts`, the collab/stamp tests and `npm run typecheck`. Expect PASS, with no regressions.**
-- [ ] **Step 5: Commit**: `feat(meetings): AI interim and final reports with red/blue review and the meeting mind map`
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run the full `npm test` and `npm run typecheck`. Expect PASS, with no regressions.**
+- [ ] **Step 5: Commit**: `feat(meetings): meeting transcript context for AI 정리하기 and speaker names on the map`
 
 ---
 
@@ -854,11 +980,13 @@ export function meetingContextFor(db: DB, userId: string, mapId: string, tree: T
   - `src/app/api/meetings/[id]/audio/route.ts`: `GET ?startMs=&endMs=` returns a wav slice of at most 10 s from `audio.wav`. View access is enough.
   - `src/app/api/meetings/warm/route.ts`: POST. Requires manage access in at least one project, then calls the STT `POST /warm` and ignores failures.
 - Modify:
-  - `src/components/shell/AppShell.tsx`: the nav item `{ href: "/meetings", label: "회의", Icon: Mic }`. Show it only when `meetingsEnabled()`.
-  - The project page: a "회의" link filtered to that project, also flag-gated.
+  - `src/components/shell/AppShell.tsx` is a `"use client"` component, so it cannot read the env flag itself:
+    - `src/app/(app)/layout.tsx` (server) passes `meetingsEnabled={meetingsEnabled()}` as a prop.
+    - `AppShell` shows the nav item `{ href: "/meetings", label: "회의", Icon: Mic }` only when that prop is true.
+  - The project page: a "회의" link filtered to that project. The server page computes `meetingsEnabled()` and passes it as a prop to any client component that renders the link.
   - `src/components/mindmap/MapEditor.tsx`:
     - Add the prop `embedded?: boolean`. It hides the back link and title bar, fills its container, and keeps toolbar, shortcuts and collab.
-    - The W handler applies organize output to `targetId ?? nodeId` (Task 7).
+    - The W handler applies organize output to `targetId ?? nodeId` (Task 7c).
   - `src/components/mindmap/MindNode.tsx` / `nodeVisuals.ts`: a node with `flag` gets the light-red background token `--node-flag-bg`. Define the token for the white, dark and mix themes, and keep it distinct from the purple/orange 최근 수정 borders.
   - `src/components/mindmap/SidePanel.tsx` (note panel) and the node tooltip: show "확인 필요: <flag.reason>" above the note when `flag` is set.
   - `.env.e2e`: `STT_FAKE=1`, `MEETING_DIR=runtime/e2e-meetings`, `MEETING_INTERIM_SEC=2` (R2: here, not Task 10).
@@ -866,7 +994,7 @@ export function meetingContextFor(db: DB, userId: string, mapId: string, tree: T
 
 **Interfaces:**
 - Consumes:
-  - `meeting.mapId` from GET `/api/meetings/[id]`. It is set by Task 7's `ensureMeetingMap` on the `ready → recording` transition, and for uploads at the final pass. The page never creates the map.
+  - `meeting.mapId` from GET `/api/meetings/[id]`. It is set by Task 7b's `ensureMeetingMap` on the `ready → recording` transition, and for uploads at the final pass. The page never creates the map.
   - The existing map access via `getMapSummary`. The meeting map follows its project, so a project viewer gets a read-only map.
   - `useMeetingRecorder` (Task 4).
 - Ledger:
@@ -896,14 +1024,14 @@ export function meetingContextFor(db: DB, userId: string, mapId: string, tree: T
   - `SpeakerNamer`: each 화자n gets a dropdown of attendees (many-to-one) and plays a 3-second sample from that speaker's first segment via `GET /api/meetings/[id]/audio?startMs=&endMs=` (manage + view, wav slice).
   - `ReviewList`: 🔴/🔵 items with 수락 / 되돌리기.
   - Export buttons (Task 9).
-- Live updates come from `EventSource('/api/meetings/[id]/events')`. Task 8 adds `mapId` to the `status` event payload in `events.ts`.
+- Live updates come from `EventSource('/api/meetings/[id]/events')`. The `status` event's `mapId` is Task 7b's change; Task 8 only consumes it.
 
 - [ ] **Step 1: Write the failing e2e tests:**
   - `editor records 3 s with fake mic, sees live lines, ends, reaches done with report` (fake STT + fake AI)
   - `viewer sees meeting but no record button`; the map pane is visible and read-only (no editable node).
   - `upload wav shows progress then 완료`; the map pane then shows the `회의:` map built by the final pass.
   - `name speakers updates transcript labels`
-  - `meeting map appears beside the transcript and gains a branch`: after 「녹음 시작」 the pane shows the root `회의: <title>`. Within 10 s (`MEETING_INTERIM_SEC=2`), a node `테스트 주제 1` appears with the light-red background, and the note panel shows "확인 필요: 테스트 확인".
+  - `meeting map appears beside the transcript and gains a branch`: after 「녹음 시작」 the pane shows the root `회의: <title>`. Within 10 s (`MEETING_INTERIM_SEC=2`; under `STT_FAKE=1` the 30 s minimum span is 0, so one new final live segment is enough), a node `테스트 주제 1` appears with the light-red background, and the note panel shows "확인 필요: 테스트 확인".
   - `fixing a red branch's text clears the red`: edit `테스트 주제 1` text → the background is no longer red. The next refresh does not rewrite it: after 2 more ticks the text is still the person's.
   - `meetings pages are 404 when meetings are disabled` (a unit or route test with the env unset, since e2e runs with `STT_FAKE=1`)
 - [ ] **Step 2: Run `npm run e2e -- meetings.spec.ts`; expect it to fail.**
@@ -930,6 +1058,7 @@ export function reportToTree(m: Meeting, attendees: Attendee[], report: MeetingR
 export function exportMeeting(db: DB, user: SessionUser, meetingId: string, format: ExportFormat): Promise<ExportResult>; // view access; CONFLICT "아직 보고서가 없어요" when final is null
 ```
 - The export route calls `assertMeetingsEnabled()` first (carry-in g).
+- `report-export.ts` takes `MeetingReport` from `src/server/meetings/types.ts`, never from `ai.ts` (the Task 7b graph test covers this).
 - [ ] **Step 1: Write the failing tests:**
   - `tree has the five sections in order`
   - `docx and pptx buffers start with PK and contain the title`
