@@ -1,6 +1,6 @@
 import type { TreeNode } from "../doc";
-import { layoutRight } from "./right";
-import { BlockBuilder, bh, bw, type Block, type Ctx, type Side } from "./types";
+import { layoutRegion as layoutRight } from "./right";
+import { BlockBuilder, bh, bw, type RegionBox, type Ctx, type Side } from "./types";
 
 /**
  * 방사형 (root only): level-1 subtrees around the root by angle, clockwise from the top.
@@ -8,7 +8,7 @@ import { BlockBuilder, bh, bw, type Block, type Ctx, type Side } from "./types";
  * its ray until its circumscribed circle clears the root's and fits in its own wedge
  * (half-angle π/k), so no two boxes can overlap. Closed form, O(k).
  */
-export function layoutRadial(owner: TreeNode, ctx: Ctx): Block {
+export function layoutRegion(owner: TreeNode, ctx: Ctx): RegionBox {
   const b = new BlockBuilder();
   const w = ctx.w(owner);
   const h = ctx.h(owner);
