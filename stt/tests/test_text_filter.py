@@ -42,3 +42,8 @@ def test_collapses_char_run_inside_speech():
 
 def test_drops_empty_text():
     assert clean_segments([seg("   ")]) == []
+
+
+def test_keeps_spaced_repeated_replies():  # "네 네 네" is three real answers, not laughter
+    assert clean_segments([seg("네 네 네"), seg("응 응 응")]) == [seg("네 네 네"), seg("응 응 응")]
+    assert clean_segments([seg("하하하")]) == []

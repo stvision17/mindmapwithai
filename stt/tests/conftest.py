@@ -25,6 +25,7 @@ class FakeEngine:
         self.loaded = set()
         self.calls = []
         self.prepared = []
+        self.last_load_error = None
         self.mutex = threading.Lock()
 
     def gpu_available(self):
@@ -38,6 +39,7 @@ class FakeEngine:
 
     def prepare(self, model):
         self.prepared.append((model, self.lock.held))
+        return model
 
     def prepare_embed(self):
         self.prepared.append(("ecapa", self.lock.held))
@@ -66,3 +68,12 @@ class FakeEngine:
 
     def unload_idle(self, in_use):
         pass
+
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_stt_secret(monkeypatch):
+    """Tests opt in to STT_SECRET explicitly; a developer's own env must not change them."""
+    monkeypatch.delenv("STT_SECRET", raising=False)

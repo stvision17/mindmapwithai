@@ -183,3 +183,116 @@ def test_batch_windows_are_at_most_20_s():
     w = group_chunks(chunks, int(WINDOW_MAX_S * sr))
     assert w == [(0, 18 * sr), (19 * sr, 25 * sr), (30 * sr, 50 * sr), (50 * sr, 70 * sr), (70 * sr, 75 * sr)]
     assert max(e - s for s, e in w) <= WINDOW_MAX_S * sr
+
+
+def test_batch_gets_a_turn_after_waiting_too_long():  # live work back to back must not starve a job forever
+    lock = PriorityGpuLock(batch_starve_s=0.3)
+    stop = threading.Event()
+    got = []
+
+    def live_worker():
+        while not stop.is_set():
+            with lock.hold("live"):
+                time.sleep(0.02)
+
+    lives = [threading.Thread(target=live_worker) for _ in range(3)]
+    for t in lives:
+        t.start()
+    time.sleep(0.05)
+    t0 = time.monotonic()
+    with lock.hold("batch"):
+        got.append(time.monotonic() - t0)
+    stop.set()
+    for t in lives:
+        t.join()
+    assert 0.25 <= got[0] < 1.5, got
+
+
+def test_default_batch_starve_is_10_s():
+    assert PriorityGpuLock().batch_starve_s == 10.0
+
+
+def test_live_backlog_is_decoded_in_bounded_holds():  # 2 min arriving at once after a reconnect
+    from conftest import SR
+    from stt_service.live import MAX_DECODE_S
+
+    lengths = []
+
+    def tr(audio):
+        lengths.append(len(audio))
+        n = len(audio) / SR
+        return [(i * 5.0, i * 5.0 + 4.5, f"문장{i}") for i in range(int(n // 5))]
+
+    s = LiveSession(tr)
+    s.add_pcm(pcm(120))
+    finals = []
+    for _ in range(20):
+        if not s.has_new_audio():
+            break
+        for m in s.decode():
+            if m["type"] == "final":
+                finals.extend(m["segments"])
+    assert max(lengths) <= MAX_DECODE_S * SR
+    assert s.buffer_samples <= MAX_DECODE_S * SR
+    starts = [f["startMs"] for f in finals]
+    assert starts == sorted(starts) and starts[0] == 0 and starts[-1] >= 80000
+
+
+def test_large_v3_falls_back_to_turbo_when_vram_is_short():
+    from stt_service.gpu import Engine
+
+    eng = Engine()
+    loads = []
+    eng.models = ModelHolder(loader=lambda n: loads.append(n) or n)
+    eng._free_vram_mb = lambda: 3000
+    assert eng.prepare("large-v3") == "large-v3-turbo"
+    assert loads == ["large-v3-turbo"] and "large-v3" in eng.last_load_error and "3000" in eng.last_load_error
+    eng._free_vram_mb = lambda: 9000
+    assert eng.prepare("large-v3") == "large-v3"
+
+
+def test_large_v3_load_error_falls_back_and_is_reported():
+    from stt_service.gpu import Engine
+
+    def loader(n):
+        if n == "large-v3":
+            raise RuntimeError("CUDA failed to allocate memory")
+        return n
+
+    eng = Engine()
+    eng.models = ModelHolder(loader=loader)
+    eng._free_vram_mb = lambda: 9000
+    assert eng.prepare("large-v3") == "large-v3-turbo"
+    assert "CUDA failed to allocate memory" in eng.last_load_error
+
+
+def test_job_uses_the_model_prepare_returns():
+    eng = FakeEngine()
+    eng.prepare = lambda m: "large-v3-turbo"
+    run_job(eng, job_req(model="large-v3"))
+    assert {c["model"] for c in eng.calls} == {"large-v3-turbo"}
+
+
+def test_end_after_reconnect_backlog_uses_bounded_holds():
+    from conftest import SR
+    from stt_service.live import MAX_DECODE_S
+
+    lengths, finals = [], []
+
+    def tr(audio):
+        lengths.append(len(audio))
+        return [(i * 5.0, i * 5.0 + 4.5, f"문장{i}") for i in range(int(len(audio) / SR // 5))]
+
+    async def send(m):
+        if m["type"] == "final":
+            finals.extend(m["segments"])
+
+    async def main():
+        r = LiveRunner(LiveSession(tr), PriorityGpuLock(), send, step=1.0)
+        r._last = time.monotonic()  # throttled: the first decode has not run yet when "end" arrives
+        await r.feed(pcm(100))
+        await r.end()
+
+    asyncio.run(main())
+    assert max(lengths) <= MAX_DECODE_S * SR
+    assert finals[-1]["endMs"] >= 95000  # the whole backlog was transcribed

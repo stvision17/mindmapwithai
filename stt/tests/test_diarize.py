@@ -47,6 +47,24 @@ def test_attendee_count_is_upper_bound():
     assert estimate_speakers(X, max_speakers=2) == 2
 
 
+def test_dominant_speaker_does_not_collapse_to_one():  # 85% / 15% talk share, two clearly different voices
+    rng = np.random.default_rng(8)
+    c = centers(2, rng)
+    X = np.vstack([group(c[0], 85, rng), group(c[1], 15, rng)])
+    assert estimate_speakers(X) == 2
+
+
+def test_single_speaker_rule_is_share_independent():
+    from stt_service.diarize import split_centroid_cos
+
+    rng = np.random.default_rng(9)
+    c = centers(2, rng)
+    for n_minor in (5, 15, 50):
+        X = np.vstack([group(c[0], 100, rng, noise=0.3), group(c[1], n_minor, rng, noise=0.3)])
+        assert split_centroid_cos(X) < SINGLE_SPEAKER_COS
+    assert split_centroid_cos(group(c[0], 60, rng, noise=0.3)) >= SINGLE_SPEAKER_COS
+
+
 def test_tiny_inputs():
     assert estimate_speakers(np.zeros((0, DIM))) == 0
     rng = np.random.default_rng(5)
@@ -96,6 +114,41 @@ def test_real_meeting_estimates_three():
           f"lock hold max={max(holds):.2f}s p90={np.percentile(holds, 90):.2f}s")
     assert max(b - a for a, b in windows) <= WINDOW_MAX_S * 16000
     assert out["speakers"] == 3
+
+
+@pytest.mark.local
+@pytest.mark.gpu
+def test_real_meeting_dominant_speaker_does_not_collapse():
+    """Calibration on the real meeting: whole meeting, and the main voice subsampled to 85-95% talk share."""
+    npy = os.path.join(MEETING, "audio16k.npy")
+    js = os.path.join(MEETING, "large-v3-turbo_offline.json")
+    cj = os.path.join(MEETING, "clova.json")
+    if not all(os.path.isfile(p) for p in (npy, js, cj)):
+        pytest.skip("real meeting data not on this PC")
+    import json
+
+    from stt_service.diarize import EcapaEmbedder, split_centroid_cos
+
+    audio = np.load(npy)
+    segs = [s for s in json.load(open(js, encoding="utf-8")) if s["end"] - s["start"] >= 1.0]
+    clova = json.load(open(cj, encoding="utf-8"))["clova"]
+
+    def who(t):
+        return next((u["speaker"] for u in clova if u["start"] <= t < u["end"]), "-")
+
+    X = EcapaEmbedder().embed([audio[int(s["start"] * 16000): int(s["end"] * 16000)] for s in segs])
+    lab = np.array([who((s["start"] + s["end"]) / 2) for s in segs])
+    main, other = np.where(lab == "박희경")[0], np.where(lab == "김정환")[0]
+    cos_all = split_centroid_cos(X)
+    print(f"\nwhole meeting: split-centroid cos={cos_all:.3f} (threshold {SINGLE_SPEAKER_COS})")
+    assert cos_all < SINGLE_SPEAKER_COS and estimate_speakers(X) > 1
+    rng = np.random.default_rng(0)
+    for share in (0.85, 0.9, 0.95):
+        k = min(len(other), int(round(len(main) * (1 - share) / share)))  # the meeting itself is ~0.86
+        Xi = X[np.concatenate([main, rng.choice(other, k, replace=False)])]
+        print(f"main voice share {len(main) / (len(main) + k):.3f}: split-centroid cos={split_centroid_cos(Xi):.3f} "
+              f"N={estimate_speakers(Xi)}")
+        assert estimate_speakers(Xi) > 1
 
 
 def test_tiny_outlier_group_is_not_a_speaker():  # 3 voices + 3 odd clips (< 2% of segments) → 3 speakers

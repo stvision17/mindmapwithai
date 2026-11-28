@@ -7,6 +7,10 @@ end of the second-to-last one; the last segment stays live ("partial").
 Two additions to the prototype so the buffer never grows without bound in a long meeting:
 - no speech in a buffer longer than WINDOW_MAX_S → keep only its last KEEP_SILENCE_S;
 - a single segment in a buffer longer than FORCE_COMMIT_S → commit it whole.
+
+A backlog (e.g. minutes of audio resent at once after a reconnect) is decoded at most MAX_DECODE_S
+from the buffer head per GPU hold: each chunk commits what it can, releases the lock, and the runner
+loops without the 1 s throttle until the backlog is gone.
 """
 import asyncio
 import threading
@@ -22,6 +26,7 @@ WINDOW_MAX_S = 15.0
 FORCE_COMMIT_S = 30.0
 KEEP_SILENCE_S = 1.0
 MIN_DECODE_S = 0.5
+MAX_DECODE_S = 30.0  # audio per live decode (one GPU hold, ~0.5 s with turbo beam 1)
 
 
 class LiveSession:
@@ -34,6 +39,7 @@ class LiveSession:
         self.offset_ms = 0  # session time of the buffer's first sample
         self._new = 0  # samples added since the last decode
         self._prev_final = None
+        self._truncated = False  # the last take() left audio behind (backlog)
         self._mutex = threading.Lock()  # feed (event loop) vs decode/cut (worker thread)
 
     @property
@@ -53,6 +59,9 @@ class LiveSession:
     def has_new_audio(self):
         return self._new > 0 and len(self._buf) >= SR * MIN_DECODE_S
 
+    def backlogged(self):
+        return len(self._buf) > MAX_DECODE_S * SR
+
     def _ms(self, t):
         return self.offset_ms + int(round(t * 1000))
 
@@ -70,10 +79,12 @@ class LiveSession:
         return {"type": "final", "segments": out}
 
     def take(self):
-        """Snapshot the buffer for the next decode (marks all audio so far as taken)."""
+        """Snapshot the head of the buffer (<= MAX_DECODE_S) for the next decode."""
         with self._mutex:
-            self._new = 0
-            return self._buf
+            n = min(len(self._buf), int(MAX_DECODE_S * SR))
+            self._truncated = n < len(self._buf)
+            self._new = len(self._buf) - n  # audio left behind still counts as new
+            return self._buf[:n]
 
     def decode(self, audio=None):
         """Decode the latest buffer (caller holds the GPU lock). Returns the messages to send."""
@@ -81,6 +92,7 @@ class LiveSession:
             audio = self.take()
         segs = [s for s in self._transcribe(audio) if s[2].strip()]
         dur = len(audio) / SR
+        backlog = self._truncated  # more audio follows this chunk: commit everything we can
         msgs = []
         if dur > WINDOW_MAX_S and len(segs) > 1:
             msgs.append(self._final(segs[:-1]))
@@ -88,11 +100,11 @@ class LiveSession:
             tail = [(s - cut, e - cut, t) for s, e, t in segs[-1:]]
             self._cut(cut)
             segs = tail
-        elif dur > FORCE_COMMIT_S and len(segs) == 1:
+        elif (dur > FORCE_COMMIT_S or backlog) and len(segs) == 1:
             msgs.append(self._final(segs))
             self._cut(segs[0][1])
             segs = []
-        elif dur > WINDOW_MAX_S and not segs:
+        elif (dur > WINDOW_MAX_S or backlog) and not segs:
             self._cut(dur - KEEP_SILENCE_S)
         start = self._ms(segs[0][0]) if segs else self.offset_ms
         msgs.append({"type": "partial", "text": " ".join(t.strip() for _, _, t in segs), "startMs": start})
@@ -155,7 +167,7 @@ class LiveRunner:
 
     async def _loop(self):
         while not self._closed and self.session.has_new_audio():
-            wait = self._last + self.step - time.monotonic()
+            wait = 0 if self.session.backlogged() else self._last + self.step - time.monotonic()
             if wait > 0:
                 await asyncio.sleep(wait)
                 if self._closed:
@@ -181,6 +193,10 @@ class LiveRunner:
             await self._task
         if self.error is not None:
             return
+        while self.session.backlogged():  # bounded holds for a backlog, then the tail
+            msgs, _, _ = await asyncio.to_thread(self._decode_locked)
+            for m in msgs:
+                await self.send(m)
         for m in await asyncio.to_thread(self._locked, self.session.flush):
             await self.send(m)
 

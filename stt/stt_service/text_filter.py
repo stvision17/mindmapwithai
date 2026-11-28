@@ -3,7 +3,8 @@
 Rules (plan, Global Constraints):
 - a run of >= 6 identical characters collapses to 3 (digits are left alone: "1000000" is a number);
 - a 1-3-word group repeated >= 8 times in a row collapses to 2 copies;
-- a segment is dropped only when the collapsed text is one syllable repeated (>= 3 times, "하하하"),
+- a segment is dropped only when the collapsed text is one syllable repeated (>= 3 times, "하하하") with
+  no spaces ("네 네 네" is three real replies and stays),
   or when it equals the previous kept segment and is longer than 8 characters.
 """
 import re
@@ -47,6 +48,8 @@ def collapse(text):
 
 
 def _is_repeated_syllable(text):
+    if any(ch.isspace() for ch in text):  # "네 네 네" / "응 응 응" are separate real replies
+        return False
     s = PUNCT.sub("", text)
     return len(s) >= 3 and len(set(s)) == 1
 
