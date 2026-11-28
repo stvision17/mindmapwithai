@@ -19,6 +19,7 @@ export type AppErrorCode =
   | "SIGNUP_CLOSED"
   | "CONFLICT"
   | "MEETING_LIMIT"
+  | "LIMIT"
   | "STT_UNAVAILABLE"
   | "TOO_LARGE"
   | "VALIDATION";

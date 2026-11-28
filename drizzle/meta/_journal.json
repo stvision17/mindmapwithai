@@ -29,6 +29,13 @@
       "when": 1795862718039,
       "tag": "0003_meetings",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795872341629,
+      "tag": "0004_api_tokens",
+      "breakpoints": true
     }
   ]
 }
