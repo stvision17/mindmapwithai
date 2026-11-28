@@ -41,10 +41,18 @@ export interface MeetingAudioHandle {
 /**
  * `/meeting-audio?token=...[&meetingId=...]`
  * - client -> server binary: 4-byte big-endian seq + PCM16LE 16 kHz mono (normally 1 s); text `finish` / `finish:<lastSeq>`.
- * - server -> client: `{type:"ack",seq}` only once the chunk is on disk (or already was);
- *   `{type:"drop",seq,reason}` for a frame that will never be stored - reason `out_of_range`
- *   (seq > hardCapSec + 60), `empty` (no PCM), `too_large` (PCM > 2 s), `finished` (reserved: meeting no longer takes audio);
- *   `{type:"limit",remainingSec}`, `{type:"stop",reason:"limit"|"ended"}` (`ended`: finish processed, chunks are safe).
+ * - server -> client:
+ *   - `{type:"hello", nextSeq, mode:"recording"|"finished", lastSeq|null, remainingSec|null}` first on every connect.
+ *     `nextSeq` = highest stored seq + 1: a recorder continues numbering from there, never restarts at 0
+ *     (a reused seq is already stored, so it is acked without storing the new audio).
+ *   - `{type:"ack",seq}` only once that seq is on disk (or already was). The client deletes a chunk
+ *     only on its own ack.
+ *   - `{type:"drop",seq,reason}` for a frame that will never be stored: `out_of_range` (seq > hardCapSec + 60),
+ *     `empty` (no PCM), `too_large` (PCM > 2 s), `finished` (reserved: meeting no longer takes audio).
+ *   - `{type:"limit",remainingSec}`, `{type:"stop",reason:"limit"}`.
+ *   - `{type:"stop",reason:"ended",lastSeq,missing}`: the finish was processed; `missing` lists seqs <= lastSeq
+ *     not stored. It is not a licence to delete un-acked chunks: send those (they fill `missing`).
+ * - More than 120 frames waiting for one meeting: the socket is closed 1013 TRY_AGAIN_LATER (reconnect, resend un-acked).
  * - After a finish, chunks are still accepted up to the bound: holes and a tail beyond lastSeq
  *   (which raises lastSeq) are stored, re-assembled and requeued.
  */
@@ -69,6 +77,8 @@ const SEQ_SLACK = 60;
 const MAX_CHUNK_BYTES = 2 * BYTES_PER_SEC;
 const RETRY_FIRST_MS = 5_000;
 const RETRY_MAX_MS = 5 * 60_000;
+/** Frames waiting on one meeting's queue before the socket is told to back off (1013). */
+const MAX_PENDING_FRAMES = 120;
 /** Consecutive assembly failures after which the meeting is set `failed` (freeing its concurrency slot); retries go on. */
 const FAIL_AFTER = 3;
 export { ASSEMBLY_RETRY_ERROR };
@@ -107,6 +117,8 @@ interface State {
   ending: boolean;
   /** Frames, finish and late re-assembly run one at a time per meeting. */
   queue: Promise<void>;
+  /** Frames enqueued and not yet processed. */
+  pendingFrames: number;
   segWrites: Promise<void>;
   hotwords: string[];
   /** Sockets that were already sent `limit` / `stop: limit`. */
@@ -210,6 +222,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       failures: 0,
       ending: false,
       queue: Promise.resolve(),
+      pendingFrames: 0,
       segWrites: Promise.resolve(),
       hotwords: names.map((n) => n.name.trim()).filter(Boolean),
       sentLimit: new WeakSet(),
@@ -344,8 +357,8 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     s.ending = false;
     s.lostTail = lostDevice;
     s.lateDirty = true;
-    // the chunks are on disk: the browser may clear its copy even if assembly has to be retried
-    send(s.socket, { type: "stop", reason: "ended" });
+    // finish is processed even if assembly has to be retried; the client still deletes only acked chunks
+    await sendEnded(s, s.socket);
     await assembleAndQueue(s);
   }
 
@@ -410,6 +423,15 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     if (r) publishStatus(s, r.status, r.progress, ASSEMBLY_RETRY_ERROR);
   }
 
+  /** `stop: ended` with the meeting's lastSeq and the seqs <= lastSeq that are not stored. */
+  async function sendEnded(s: State, ws: WebSocket | null) {
+    if (!ws || ws.readyState !== ws.OPEN) return;
+    const have = new Set(await storedSeqs(s.id));
+    const missing: number[] = [];
+    for (let q = 0; q <= s.lastSeq; q++) if (!have.has(q)) missing.push(q);
+    send(ws, { type: "stop", reason: "ended", lastSeq: s.lastSeq, missing });
+  }
+
   // ── frames ──────────────────────────────────────────────────────────────────────────────
 
   async function onFrame(s: State, ws: WebSocket, buf: Buffer) {
@@ -442,6 +464,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       s.highestStored = Math.max(s.highestStored, seq);
       if (seq > s.lastForwarded) {
         s.lastForwarded = seq;
+        // only a new highest seq reaches live STT, so a delayed resend never enters the live transcript
         if (s.live && s.sttLive) {
           s.offsetMs ??= seq * MS_PER_SEQ;
           s.live.send(pcm);
@@ -460,7 +483,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       s.lateDirty = true;
     }
     await assembleAndQueue(s);
-    send(ws, { type: "stop", reason: "ended" });
+    await sendEnded(s, ws);
   }
 
   // ── connections ─────────────────────────────────────────────────────────────────────────
@@ -478,9 +501,9 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       .select({ n: count() })
       .from(meeting)
       .where(and(eq(meeting.status, "recording"), isNull(meeting.deletedAt), ne(meeting.id, m.id)));
-    if (n >= settings.maxConcurrent) return { code: CLOSE.LIMIT, reason: "MEETING_LIMIT" };
+    if (n >= settings.maxConcurrent) return { code: CLOSE.LIMIT, reason: "CONCURRENCY" };
     if ((await monthlyMinutesUsed(db, userId, now())) >= settings.monthlyMinutesPerUser) {
-      return { code: CLOSE.LIMIT, reason: "MEETING_LIMIT" };
+      return { code: CLOSE.LIMIT, reason: "MONTHLY_LIMIT" };
     }
     const at = now();
     const limits = await limitsFor();
@@ -537,8 +560,14 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     ws.on("error", (e) => console.warn("[meeting-audio] socket error", e.message));
     ws.on("message", (data, isBinary) => {
       if (isBinary) {
+        if (s.pendingFrames >= MAX_PENDING_FRAMES) {
+          // disk is behind: un-acked frames are resent after the reconnect
+          ws.close(1013, "TRY_AGAIN_LATER");
+          return;
+        }
         const buf = toBuffer(data);
-        void run(s, () => onFrame(s, ws, buf));
+        s.pendingFrames += 1;
+        void run(s, () => onFrame(s, ws, buf).finally(() => void (s.pendingFrames -= 1)));
         return;
       }
       const m = /^finish(?::(-?\d+))?$/.exec(data.toString().trim());
@@ -552,8 +581,15 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       else if (s.lateDirty) void run(s, () => assembleAndQueue(s));
     });
 
+    send(ws, {
+      type: "hello",
+      nextSeq: s.highestStored + 1,
+      mode: s.mode,
+      lastSeq: s.mode === "finished" ? s.lastSeq : null,
+      remainingSec: s.mode === "recording" ? remainingSec(s) : null,
+    });
     if (s.mode === "finished") {
-      send(ws, { type: "stop", reason: "ended" });
+      void run(s, () => sendEnded(s, ws));
       return;
     }
     publishStatus(s, "recording");

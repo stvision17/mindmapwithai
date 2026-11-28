@@ -19,6 +19,21 @@ export function meetingDir(id: string): string {
 
 const chunkDir = (id: string) => path.join(meetingDir(id), "chunks");
 const validSeq = (seq: number) => Number.isInteger(seq) && seq >= 0 && seq <= MAX_SEQ;
+const isNotFound = (e: unknown) => (e as NodeJS.ErrnoException)?.code === "ENOENT";
+
+/** Removes `*.tmp` leftovers (a crash between write and rename) from the meeting folder and its chunks. */
+async function sweepTmp(dir: string): Promise<void> {
+  for (const d of [dir, path.join(dir, "chunks")]) {
+    let names: string[];
+    try {
+      names = await fs.readdir(d);
+    } catch (e) {
+      if (isNotFound(e)) continue;
+      throw e;
+    }
+    for (const n of names) if (n.endsWith(".tmp")) await fs.rm(path.join(d, n), { force: true }).catch(() => {});
+  }
+}
 
 /** Writes chunks/<seq>.pcm; false (and nothing written) when that seq is already stored. */
 export async function storeChunk(id: string, seq: number, pcm: Buffer): Promise<boolean> {
@@ -28,8 +43,8 @@ export async function storeChunk(id: string, seq: number, pcm: Buffer): Promise<
   try {
     await fs.access(target);
     return false;
-  } catch {
-    // not stored yet
+  } catch (e) {
+    if (!isNotFound(e)) throw e; // e.g. EBUSY / EPERM: not acked, the client resends
   }
   await fs.mkdir(dir, { recursive: true });
   // write-then-rename so a crash never leaves a half chunk under the final name
@@ -49,8 +64,9 @@ export async function storedSeqs(id: string): Promise<number[]> {
   let names: string[];
   try {
     names = await fs.readdir(chunkDir(id));
-  } catch {
-    return [];
+  } catch (e) {
+    if (isNotFound(e)) return [];
+    throw e;
   }
   return names
     .map((n) => /^(\d+)\.pcm$/.exec(n)?.[1])
@@ -87,6 +103,7 @@ export async function assembleWav(
 ): Promise<{ path: string; durationMs: number; missing: number[] }> {
   const dir = meetingDir(id);
   await fs.mkdir(dir, { recursive: true });
+  await sweepTmp(dir);
   const out = path.join(dir, "audio.wav");
   const tmp = `${out}.${randomBytes(4).toString("hex")}.tmp`;
   const missing: number[] = [];
@@ -100,7 +117,9 @@ export async function assembleWav(
       try {
         b = await fs.readFile(path.join(dir, "chunks", `${seq}.pcm`));
         if (b.length % 2) b = Buffer.concat([b, Buffer.alloc(1)]);
-      } catch {
+      } catch (e) {
+        // only a chunk that does not exist is a gap; EBUSY/EPERM/… fail the assembly so it is retried
+        if (!isNotFound(e)) throw e;
         missing.push(seq);
         b = silence;
       }

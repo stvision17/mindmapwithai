@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import fs from "node:fs/promises";
@@ -19,6 +19,7 @@ import { assembleWav, meetingDir, storeChunk } from "@/server/meetings/files";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { createTestDb } from "../helpers/testDb";
 import { createProjectFor, createUser } from "../helpers/fixtures";
+import { setSetting } from "@/server/services/settings";
 import { waitFor } from "../helpers/collab";
 
 const SECRET = "test-secret-test-secret-test-secret-1234";
@@ -507,6 +508,89 @@ describe("meeting audio socket", () => {
     await d.waitMsg(ackOf(0));
   });
 
+  it("monthly minutes limit closes with 4429 MONTHLY_LIMIT", async () => {
+    await setSetting(db, "meeting.monthlyMinutesPerUser", 1);
+    const used = await newMeeting("earlier");
+    await db.update(meeting).set({ status: "done", durationMs: 60_000, createdAt: new Date(clock) }).where(eq(meeting.id, used));
+    await start();
+    const c = await connect(await newMeeting());
+    expect(await c.closed).toEqual({ code: 4429, reason: "MONTHLY_LIMIT" });
+  });
+
+  it("hello and the audio token tell the recorder the next seq; ended carries lastSeq and missing", async () => {
+    await start();
+    const id = await newMeeting();
+    expect((await issueAudioToken(db, SECRET, owner, id, clock)).nextSeq).toBe(0);
+    const a = await connect(id);
+    const h0 = await a.waitMsg((m) => m.type === "hello");
+    expect(h0).toMatchObject({ nextSeq: 0, mode: "recording", lastSeq: null, remainingSec: 3600 });
+    expect(a.msgs[0].type).toBe("hello");
+    a.chunk(0);
+    a.chunk(2);
+    await a.waitMsg(ackOf(2));
+    a.ws.close();
+    await a.closed;
+
+    // a recorder that restarted would reuse seq 0; it is told to continue at 3
+    expect((await issueAudioToken(db, SECRET, owner, id, clock)).nextSeq).toBe(3);
+    const b = await connect(id);
+    expect(await b.waitMsg((m) => m.type === "hello")).toMatchObject({ nextSeq: 3, mode: "recording", lastSeq: null });
+    b.ws.send("finish:2");
+    expect(await b.waitMsg((m) => m.type === "stop" && m.reason === "ended")).toMatchObject({ lastSeq: 2, missing: [1] });
+    b.ws.close();
+    await b.closed;
+
+    const c = await connect(id);
+    expect(await c.waitMsg((m) => m.type === "hello")).toMatchObject({
+      nextSeq: 3, mode: "finished", lastSeq: 2, remainingSec: null,
+    });
+    expect(await c.waitMsg((m) => m.type === "stop" && m.reason === "ended")).toMatchObject({ lastSeq: 2, missing: [1] });
+  });
+
+  it("a busy chunk file (EBUSY) fails the assembly and is retried instead of becoming a gap", async () => {
+    const real = fs.readFile;
+    let busy = 1;
+    const spy = vi.spyOn(fs, "readFile").mockImplementation((async (p: Parameters<typeof fs.readFile>[0], o?: never) => {
+      if (String(p).endsWith(`${path.sep}1.pcm`) && busy-- > 0) {
+        throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+      }
+      return real(p, o);
+    }) as typeof fs.readFile);
+    try {
+      await start();
+      const id = await newMeeting();
+      const c = await connect(id);
+      for (const q of [0, 1, 2]) c.chunk(q);
+      await c.waitMsg(ackOf(2));
+      c.ws.send("finish:2");
+      await waitFor(async () => (await row(id)).error === ASSEMBLY_RETRY_ERROR, 8000, "first attempt failed");
+      expect(finished).toEqual([]);
+      clock += 5000;
+      await waitFor(() => finished.length === 1, 8000, "retried");
+      const m = await row(id);
+      expect(m.hasGaps).toBe(false);
+      expect(m.durationMs).toBe(3000);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("too many queued frames close the socket with 1013", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    await start({ assemble: async (id, last) => (await gate, assembleWav(id, last)) });
+    const id = await newMeeting();
+    const c = await connect(id);
+    c.chunk(0);
+    await c.waitMsg(ackOf(0));
+    c.ws.send("finish:0"); // assembly blocks the meeting queue
+    await c.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    for (let q = 1; q <= 130; q++) c.chunk(q);
+    expect(await c.closed).toEqual({ code: 1013, reason: "TRY_AGAIN_LATER" });
+    release();
+    await waitFor(() => finished.length === 1, 8000, "queued after release");
+  });
+
   it("stops at the limit and queues the final pass", async () => {
     await start({ limitsOverride: limits({ limitSec: 3, warnSec: 1 }) });
     const id = await newMeeting();
@@ -643,7 +727,7 @@ describe("meeting audio socket", () => {
       await c.waitMsg(ackOf(0));
     }
     const fourth = await connect(ids[3]);
-    expect((await fourth.closed).code).toBe(4429);
+    expect(await fourth.closed).toEqual({ code: 4429, reason: "CONCURRENCY" });
     expect((await row(ids[3])).status).toBe("ready");
   });
 
@@ -663,6 +747,16 @@ describe("meeting audio socket", () => {
 });
 
 describe("meeting files", () => {
+  it("assembleWav removes .tmp leftovers", async () => {
+    const id = "m_test_tmp";
+    await storeChunk(id, 0, Buffer.alloc(SEC, 1));
+    await fs.writeFile(path.join(meetingDir(id), "chunks", "1.pcm.dead.tmp"), "x");
+    await fs.writeFile(path.join(meetingDir(id), "audio.wav.dead.tmp"), "x");
+    await assembleWav(id, 0);
+    expect(await fs.readdir(path.join(meetingDir(id), "chunks"))).toEqual(["0.pcm"]);
+    expect((await fs.readdir(meetingDir(id))).sort()).toEqual(["audio.wav", "chunks"]);
+  });
+
   it("assembleWav fills a missing seq with silence", async () => {
     const id = "m_test_1";
     expect(await storeChunk(id, 0, Buffer.alloc(SEC, 1))).toBe(true);

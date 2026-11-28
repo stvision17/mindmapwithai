@@ -70,13 +70,23 @@ function liveCallbacks() {
   };
 }
 
-/** Client for the local STT service (stt/stt_service/app.py). Never calls an external service. */
-export function createSttClient(baseUrl: string = DEFAULT_STT_URL): SttClient {
+/**
+ * Client for the local STT service (stt/stt_service/app.py). Never calls an external service.
+ * Sends `X-STT-Key: <key>` (default env STT_SECRET) on every HTTP request and on the /live upgrade,
+ * and never an Origin header (the service refuses requests that carry one).
+ */
+export function createSttClient(baseUrl: string = DEFAULT_STT_URL, opts: { key?: string } = {}): SttClient {
   const base = baseUrl.replace(/\/+$/, "");
+  const key = opts.key ?? process.env.STT_SECRET ?? "";
+  const keyHeaders = (): Record<string, string> => (key ? { "X-STT-Key": key } : {});
   const wsBase = base.replace(/^http/, "ws");
 
   async function http<T>(p: string, init?: RequestInit): Promise<T> {
-    const res = await fetch(`${base}${p}`, { ...init, signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) });
+    const res = await fetch(`${base}${p}`, {
+      ...init,
+      headers: { ...(init?.headers as Record<string, string> | undefined), ...keyHeaders() },
+      signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+    });
     if (!res.ok) throw new Error(`STT ${p} → ${res.status}`);
     return (await res.json()) as T;
   }
@@ -84,7 +94,7 @@ export function createSttClient(baseUrl: string = DEFAULT_STT_URL): SttClient {
   return {
     async health() {
       try {
-        const res = await fetch(`${base}/health`, { signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
+        const res = await fetch(`${base}/health`, { headers: keyHeaders(), signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
         if (!res.ok) return false;
         const b = (await res.json()) as { ok?: unknown };
         return b.ok === true;
@@ -95,7 +105,8 @@ export function createSttClient(baseUrl: string = DEFAULT_STT_URL): SttClient {
 
     openLive(hotwords) {
       const q = hotwords.length ? `?hotwords=${encodeURIComponent(hotwords.join(","))}` : "";
-      const ws = new WebSocket(`${wsBase}/live${q}`);
+      // no `origin` option: ws then sends no Origin header
+      const ws = new WebSocket(`${wsBase}/live${q}`, { headers: keyHeaders() });
       const cbs = liveCallbacks();
       let ending = false;
       let endResolve: (() => void) | null = null;
