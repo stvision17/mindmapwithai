@@ -15,9 +15,9 @@ import { getTree, type TreeNode } from "@/lib/mindmap/doc";
 import { publish } from "./events";
 import { ensureMeetingMap, meetingMapRow } from "./map";
 import { isAiOwned, MapDeltaSchema, type MapDelta } from "./map-delta";
-import { writeMeetingMap } from "./map-writer";
+import { renameSpeakersInMap, writeMeetingMap } from "./map-writer";
 import { meetingSettings, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
-import { attendeeNames, mmss, speakerLabel } from "./speakers";
+import { attendeeNames, mmss, renameSpeakersInReport, speakerLabel } from "./speakers";
 import type { DeltaResult, MeetingReport, ReviewItem } from "./types";
 
 /**
@@ -500,10 +500,21 @@ async function runFinal(deps: MeetingAiDeps, m: Meeting, rep: Awaited<ReturnType
     report = cleanReport(out.report);
   }
   await saveFinal(db, meetingId, report, review.slice(0, MAX_REVIEW_ITEMS), hash);
+  // M-1: names saved while this pass ran (it read speakerMap at its start) reach the report and its map branches.
+  // A rename failure never fails the report.
+  try {
+    await renameSpeakersInReport(db, meetingId);
+    await renameSpeakersInMap(deps, meetingId);
+  } catch (e) {
+    console.error(`[meetings] ${meetingId} speaker names not applied after the final pass`, e);
+  }
 }
 
-/** Replaces the final report and review (the attempt was counted already). */
-async function saveFinal(db: DB, meetingId: string, report: MeetingReport, review: ReviewItem[], hash: string) {
+/**
+ * Replaces the final report and review (the attempt was counted already). The upsert's ON CONFLICT DO UPDATE takes
+ * the row lock, so it waits for a running renameSpeakersInReport (select … for update) instead of racing it.
+ */
+export async function saveFinal(db: DB, meetingId: string, report: MeetingReport, review: ReviewItem[], hash: string) {
   const set = { final: report, review, finalHash: hash };
   await db.insert(meetingReport).values({ meetingId, ...set }).onConflictDoUpdate({ target: meetingReport.meetingId, set });
 }

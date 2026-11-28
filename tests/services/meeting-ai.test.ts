@@ -9,7 +9,8 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import * as Y from "yjs";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { aiCallLog, map, meeting, meetingReport, meetingSegment, project, projectMember } from "@/server/db/schema";
+import { aiCallLog, map, meeting, meetingAttendee, meetingReport, meetingSegment, project, projectMember } from "@/server/db/schema";
+import { MAX_TEXT } from "@/server/mcp/mapOps";
 import { createAuth } from "@/server/auth/auth";
 import { setSetting } from "@/server/services/settings";
 import { AI_KEYS } from "@/server/ai/service";
@@ -20,14 +21,14 @@ import { FLAG_KEY, SPAN_KEY, getTree, type TreeNode } from "@/lib/mindmap/doc";
 import { createKeyedQueue } from "@/server/mcp/handler";
 import type { CollabHandle } from "@/server/runtime";
 import { REPORT_LIMIT_MESSAGE, createMeeting, deleteMeeting, getMeetingDetail, setSpeakerNames } from "@/server/meetings/service";
-import { renameSpeakerTokens } from "@/server/meetings/speakers";
+import { renameSpeakerTokens, renameSpeakersInReport } from "@/server/meetings/speakers";
 import { createAnthropicAiClient } from "@/server/ai/client";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { ensureMeetingMap, meetingMapRow } from "@/server/meetings/map";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import {
   AI_SPENT_NOTE, FINAL_MAX_RETRIES, FINAL_TIMEOUT_MS, FinalSchema, InterimSchema, MAX_FINAL_REPORTS, MergeSchema, generateFinalReport, generateInterimReport,
-  hasInterimTimer, type MeetingAiDeps,
+  hasInterimTimer, saveFinal, type MeetingAiDeps,
 } from "@/server/meetings/ai";
 import { renameSpeakersInMap, writeMeetingMap } from "@/server/meetings/map-writer";
 import { applyReview } from "@/server/meetings/review";
@@ -975,6 +976,64 @@ describe("meeting AI: speaker names", () => {
     await renameSpeakersInMap({ ...deps(null), collab: spy.handle }, id);
     expect(spy.log).toEqual([]);
     expect((await reportOf(id)).final).toEqual({ summary: ["김철수 의견"], decisions: [], todos: [] });
+  });
+
+  it("a final saved between the rename's read and write survives (fix I-1)", async () => {
+    const id = await newMeeting({ status: "done" });
+    const interim = { summary: ["중간 요약"], decisions: [], todos: [] };
+    await db.insert(meetingReport).values({ meetingId: id, interim, final: { summary: ["화자1 옛 요약"], decisions: [], todos: [] } });
+    // names saved directly, so only the call below renames
+    await db.update(meeting).set({ speakerMap: { "0": (await attendee(id, "김철수")).id } }).where(eq(meeting.id, id));
+    const newer = { summary: ["새 최종 요약"], decisions: [], todos: [] };
+    let pending: Promise<void> | undefined;
+    await renameSpeakersInReport(db, id, {
+      afterRead: () => {
+        pending = saveFinal(db, id, newer, [], "newer");
+      },
+    });
+    await pending;
+    const rep = await reportOf(id);
+    expect(rep.final).toEqual(newer);
+    expect(rep.finalHash).toBe("newer");
+    expect(rep.interim).toEqual(interim);
+  });
+
+  it("names saved while the final pass runs reach its report and map branches (M-1)", async () => {
+    const id = await newMeeting({ status: "done" });
+    const mapId = await withMap(id);
+    await setFinals(id, [[0, 5_000, "예산을 봅시다", 0]]);
+    const kim = await attendee(id, "김철수");
+    const client: AiClient = {
+      async generate<T>(req: AiRequest<T>): Promise<T> {
+        // the names arrive while the call runs: the prompt still says 화자1, and so does the answer
+        await db.update(meeting).set({ speakerMap: { "0": kim.id } }).where(eq(meeting.id, id));
+        const root = /\[([^\]]+)\] \(사람\) 회의/.exec(req.prompt)![1];
+        req.onUsage?.({ model: req.model, inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 });
+        return req.schema.parse({
+          report: { summary: ["화자1이 예산 제안"], decisions: [], todos: [] },
+          review: [],
+          delta: { ...EMPTY_DELTA, add: [{ ref: "a", parent: root, text: "화자1 예산 의견", lines: { from: 1, to: 1 } }] },
+        });
+      },
+    };
+    await generateFinalReport(deps(client), id);
+    expect((await reportOf(id)).final?.summary).toEqual(["김철수이 예산 제안"]);
+    expect(await nodeNamed(mapId, "김철수 예산 의견")).toBeTruthy();
+    expect(await nodeNamed(mapId, "화자1 예산 의견")).toBeUndefined();
+  });
+
+  it("a rename that would pass the text limit leaves that node as it is (M-3)", async () => {
+    const id = await newMeeting({ status: "done" });
+    const mapId = await withMap(id);
+    const full = `화자1 ${"가".repeat(MAX_TEXT - 4)}`;
+    expect(full.length).toBe(MAX_TEXT);
+    const big = await addAs(mapId, MEETING_AI_USER_ID, "회의: 주간회의", full);
+    const small = await addAs(mapId, MEETING_AI_USER_ID, "회의: 주간회의", "화자1 짧은 글");
+    const [longName] = await db.insert(meetingAttendee).values({ meetingId: id, name: "아주 긴 이름의 참석자" }).returning();
+    await setSpeakerNames(db, owner, id, [{ speaker: 0, attendeeId: longName.id }]);
+    await renameSpeakersInMap(deps(null), id);
+    expect((await rawNode(mapId, big)).get("text")).toBe(full);
+    expect((await rawNode(mapId, small)).get("text")).toBe("아주 긴 이름의 참석자 짧은 글");
   });
 });
 
