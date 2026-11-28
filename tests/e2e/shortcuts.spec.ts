@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { E2E_USERS } from "./seed";
+import { E2E_USERS, writeMapDoc } from "./seed";
 
 // Feedback round 1 (2026-11-28): empty node = deleted, re-edit selects all, new shortcuts,
 // key-opened AI waits for Enter, help dialog. The e2e server runs with AI_FAKE=1.
@@ -16,11 +16,13 @@ async function login(page: Page) {
   await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
 }
 
-async function openNewMap(page: Page): Promise<string> {
+/** A new blank map; `legacy` stores it like a map from before map shapes (no layout: 양쪽 펼침). */
+async function openNewMap(page: Page, o: { legacy?: boolean } = {}): Promise<string> {
   const title = unique("단축키맵");
   const res = await page.request.post("/api/maps", { data: { title, templateKey: "blank" } });
   expect(res.status()).toBe(201);
   const mapId = (await res.json()).map.id as string;
+  if (o.legacy) await writeMapDoc(mapId, `- ${title}`);
   await page.goto(`/maps/${mapId}`);
   await expect(page.getByTestId("collab-status")).toHaveAttribute("data-status", "connected", { timeout: 15_000 });
   await expect(rootNode(page)).toBeVisible();
@@ -283,7 +285,7 @@ test("C opens comments for the node with the input focused; Esc closes the panel
 });
 
 test("Alt+arrows reorder siblings (level 1 stays on its side), Shift+Tab outdents, / collapses", async ({ page }) => {
-  await openNewMap(page);
+  await openNewMap(page, { legacy: true }); // level 1 alternating sides: a 양쪽 펼침 map
   await select(page, rootNode(page));
   await add(page, " ", "가");
   await add(page, "Tab", "나");
@@ -325,6 +327,29 @@ test("Alt+arrows reorder siblings (level 1 stays on its side), Shift+Tab outdent
   await expect(page.getByRole("button", { name: "펼치기 (1개)" })).toBeVisible();
   await page.keyboard.press("/");
   await expect(node(page, "하나")).toBeVisible();
+});
+
+test("Alt+arrows on a 오른쪽 트리 map move a root child one place (±1)", async ({ page }) => {
+  await openNewMap(page); // new maps are 오른쪽 트리
+  await select(page, rootNode(page));
+  await add(page, " ", "가");
+  await add(page, "Tab", "나");
+  await add(page, "Tab", "다");
+  const order = async () => {
+    const ys = await Promise.all(["가", "나", "다"].map((t) => centerY(node(page, t))));
+    return ["가", "나", "다"].map((t, i) => [t, ys[i]] as const).sort((p, q) => p[1] - q[1]).map((p) => p[0]).join("");
+  };
+  await expect.poll(order).toBe("가나다");
+  // 다 is selected: one step up swaps it with 나 only.
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect.poll(order).toBe("가다나");
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect.poll(order).toBe("다가나");
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect.poll(order).toBe("가다나");
+  // All stay right of the root.
+  const r = (await rootNode(page).boundingBox())!;
+  for (const t of ["가", "나", "다"]) expect((await node(page, t).boundingBox())!.x).toBeGreaterThan(r.x + r.width);
 });
 
 test("? and the toolbar button open the shortcut help", async ({ page }) => {

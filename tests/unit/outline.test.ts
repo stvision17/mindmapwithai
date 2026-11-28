@@ -31,6 +31,16 @@ describe("outline", () => {
     expect(t.children.map((c) => c.text)).toEqual(["B", "C"]);
   });
 
+  it("writes the root layout only when asked", () => {
+    const a = new Y.Doc();
+    fromOutline(a, "- A\n  - B", { layout: "right" });
+    expect(getTree(a).layout).toBe("right");
+    expect(getTree(a).children[0].layout).toBeNull();
+    const b = new Y.Doc();
+    fromOutline(b, "- A");
+    expect(getTree(b).layout).toBeNull();
+  });
+
   it("rejects empty or multi-root outlines", () => {
     expect(() => fromOutline(new Y.Doc(), "")).toThrowError(
       expect.objectContaining({ code: "VALIDATION" }),

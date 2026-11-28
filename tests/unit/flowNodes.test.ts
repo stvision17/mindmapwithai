@@ -166,6 +166,7 @@ describe("buildFlowNodes uses the engine's boxes and edges", () => {
     expect([root.width, root.height, root.data.height]).toEqual([120, 58, 58]);
     expect(n7.position).toEqual({ x: 70, y: 35 });
     expect([n7.width, n7.height, n7.data.width]).toEqual([120, 44, 120]);
+    expect(n7.measured).toEqual({ width: 120, height: 44 });
   });
 
   it("each node knows the side its incoming edge attaches to (none for the root)", () => {
@@ -177,6 +178,12 @@ describe("buildFlowNodes uses the engine's boxes and edges", () => {
     const nodes = buildFlowNodes(input({ edges: mixed }), new Map());
     const inSide = (id: string) => nodes.find((n) => n.id === id)!.data.inSide;
     expect([inSide("n0"), inSide("n1"), inSide("n2"), inSide("n5")]).toEqual([null, "left", "right", "top"]);
+  });
+
+  it("each node knows the side its children grow from (from the engine, or right when not given)", () => {
+    const nodes = buildFlowNodes(input({ grow: { n0: "bottom", n1: "left" } }), new Map());
+    const grow = (id: string) => nodes.find((n) => n.id === id)!.data.grow;
+    expect([grow("n0"), grow("n1"), grow("n2")]).toEqual(["bottom", "left", "right"]);
   });
 });
 
@@ -199,16 +206,46 @@ describe("buildFlowEdges", () => {
     expect([left.sourceHandle, left.targetHandle]).toEqual(["l-src", "r-tgt"]);
   });
 
-  it("elbow is a step path, straight a line, arrow a line with an arrowhead", () => {
-    const [elbow, straight, arrow] = buildFlowEdges(
-      [spec("elbow", "bottom", "top"), spec("straight", "right", "bottom"), spec("arrow", "right", "left")],
+  it("routed edges (every style but a plain curve) are drawn by the mind edge from the engine's points", () => {
+    const pts = [{ x: 1, y: 2 }, { x: 3, y: 4 }];
+    const at = (r: Rect) => r;
+    const [elbow, straight, arrow, curve] = buildFlowEdges(
+      [
+        { ...spec("elbow", "bottom", "top"), points: pts },
+        { ...spec("straight", "right", "bottom"), points: pts },
+        { ...spec("arrow", "right", "left"), points: pts },
+        { ...spec("curve", "right", "left"), points: pts },
+      ],
       index,
       1,
       null,
+      { positions },
     );
-    expect(elbow).toMatchObject({ type: "step", sourceHandle: "b-src", targetHandle: "t-tgt" });
-    expect(straight).toMatchObject({ type: "straight", sourceHandle: "r-src", targetHandle: "b-tgt" });
-    expect(arrow).toMatchObject({ type: "straight", markerEnd: { type: "arrowclosed" } });
+    expect(elbow).toMatchObject({ type: "mind", sourceHandle: "b-src", targetHandle: "t-tgt" });
+    expect(elbow.data).toMatchObject({ style: "elbow", points: pts, s0: { x: at(positions.n1).x + 60, y: positions.n1.y + 44 } });
+    expect(straight).toMatchObject({ type: "mind", sourceHandle: "r-src", targetHandle: "b-tgt" });
+    expect(straight.markerEnd).toBeUndefined();
+    expect(arrow).toMatchObject({ type: "mind", markerEnd: { type: "arrowclosed" } });
+    expect(curve).toMatchObject({ type: "mind", data: { style: "curve" } });
+  });
+
+  it("spines become their own edges, after the node edges, with their own id and label", () => {
+    const out = buildFlowEdges([spec("straight", "right", "bottom")], index, 1, null, {
+      positions,
+      spines: [{ owner: "n1", to: "n5", shape: "fishbone", points: [{ x: 0, y: 0 }, { x: 9, y: 0 }] }],
+    });
+    expect(out).toHaveLength(2);
+    expect(out[1]).toMatchObject({ id: "spine-n1", type: "spine", source: "n1", target: "n5", sourceHandle: "r-src", ariaLabel: "줄기" });
+    expect(out[1].data).toMatchObject({ points: [{ x: 0, y: 0 }, { x: 9, y: 0 }], s0: { x: positions.n1.x + 120, y: positions.n1.y + 22 } });
+    const flowOnly = buildFlowEdges([], index, 1, null, {
+      positions,
+      spines: [
+        { owner: "n1", to: "n5", shape: "fishbone", points: [] },
+        { owner: "n2", to: "n9", shape: "flow", points: [{ x: 0, y: 0 }, { x: 0, y: 9 }] },
+      ],
+    });
+    expect(flowOnly).toHaveLength(1); // a spine with no line is skipped
+    expect(flowOnly[0]).toMatchObject({ id: "spine-n2", sourceHandle: "b-src" });
   });
 
   it("strokes take the target's branch colour and depth, and fade while dragged", () => {

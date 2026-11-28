@@ -1,5 +1,6 @@
 import { expect, test, type Browser, type BrowserContext, type CDPSession, type Page } from "@playwright/test";
-import { E2E_USERS } from "./seed";
+import { E2E_USERS, writeMapDoc } from "./seed";
+import { TEMPLATES } from "@/lib/mindmap/templates";
 
 type Cred = { username: string; password: string };
 const unique = (p: string) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -443,7 +444,7 @@ async function viewportTranslate(page: Page): Promise<{ x: number; y: number }> 
   });
 }
 
-/** Map with root → A, B (A on the right, B on the left). */
+/** New map (오른쪽 트리) with root → A, B: both to the right of the root, A above B. */
 async function mapWithTwoChildren(page: Page) {
   const mapId = await createMap(page);
   await openMap(page, mapId);
@@ -595,4 +596,121 @@ test("server stamp echo does not disturb typing in a node's text editor", async 
   await expect(nodeText(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(nodes(page).filter({ hasText: "X가나다라마바끝" })).toBeVisible();
+});
+
+// ---- 디자인 적용 방식 (map shapes)
+
+const byText = (page: Page, text: string) => page.locator(`[data-testid="mind-node"][title="${text}"]`);
+const boxOf = async (l: ReturnType<Page["locator"]>) => (await l.boundingBox())!;
+const shapeRadios = (page: Page) => page.getByRole("radiogroup", { name: "디자인 적용 방식" });
+
+/** Selects a node and opens its 디자인 적용 방식 section in the bottom toolbar. */
+async function openShapes(page: Page, n: ReturnType<Page["locator"]>) {
+  await n.click();
+  await expect(n).toHaveAttribute("data-selected", "true");
+  await page.getByRole("toolbar", { name: "노드 꾸미기" }).getByRole("button", { name: "디자인 적용 방식" }).click();
+  await expect(shapeRadios(page)).toBeVisible();
+}
+
+test("new map is 오른쪽 트리: everything sits right of the root; the root offers all six shapes", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  await openMap(page, await createMap(page, { templateKey: "brainstorm" }));
+  await expect(nodes(page)).toHaveCount(14);
+  const r = await boxOf(rootNode(page));
+  for (const b of await nodes(page).all()) {
+    if ((await b.getAttribute("data-root")) === "true") continue;
+    expect((await boxOf(b)).x).toBeGreaterThan(r.x + r.width);
+  }
+  await openShapes(page, rootNode(page));
+  await expect(shapeRadios(page).getByRole("radio")).toHaveText(["양쪽 펼침", "오른쪽 트리", "생선 가시", "위→아래 조직도", "방사형", "업무 흐름"]);
+  await expect(shapeRadios(page).getByRole("radio", { name: "오른쪽 트리" })).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("button", { name: "위 디자인 따르기" })).toHaveCount(0);
+});
+
+test("업무 흐름 on the root: an item's steps share one row left→right, items go down", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  await openMap(page, await createMap(page, { templateKey: "brainstorm" }));
+  await openShapes(page, rootNode(page));
+  await shapeRadios(page).getByRole("radio", { name: "업무 흐름" }).click();
+  await expect(shapeRadios(page).getByRole("radio", { name: "업무 흐름" })).toHaveAttribute("aria-checked", "true");
+  const steps = ["아이디어 1", "아이디어 2", "엉뚱한 아이디어"].map((t) => byText(page, t));
+  await expect
+    .poll(async () => {
+      const b = await Promise.all(steps.map(boxOf));
+      return Math.abs(b[1].y - b[0].y) < 1 && Math.abs(b[2].y - b[0].y) < 1 && b[0].x < b[1].x && b[1].x < b[2].x;
+    })
+    .toBe(true);
+  const item = await boxOf(byText(page, "아이디어"));
+  const next = await boxOf(byText(page, "장점"));
+  expect(next.y).toBeGreaterThan((await boxOf(steps[0])).y);
+  expect(Math.abs(next.x - item.x)).toBeLessThan(1);
+  // The flow spine is drawn.
+  await expect(page.getByRole("img", { name: "줄기" })).toHaveCount(1);
+});
+
+test("조직도 on a level-2 branch changes only that branch; 위 디자인 따르기 restores it", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  await openMap(page, await createMap(page, { templateKey: "brainstorm" }));
+  const branch = byText(page, "아이디어");
+  const kids = ["아이디어 1", "아이디어 2", "엉뚱한 아이디어"].map((t) => byText(page, t));
+  await openShapes(page, branch);
+  // Not on the root: no 양쪽 펼침 / 방사형, and it inherits 오른쪽 트리.
+  await expect(shapeRadios(page).getByRole("radio")).toHaveText(["오른쪽 트리", "생선 가시", "위→아래 조직도", "업무 흐름"]);
+  await expect(shapeRadios(page).getByRole("radio", { name: "오른쪽 트리" })).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("button", { name: "위 디자인 따르기" })).toHaveCount(0);
+  await shapeRadios(page).getByRole("radio", { name: "위→아래 조직도" }).click();
+  await expect(shapeRadios(page).getByRole("radio", { name: "위→아래 조직도" })).toHaveAttribute("aria-checked", "true");
+  await expect
+    .poll(async () => {
+      const b = await boxOf(branch);
+      const k = await Promise.all(kids.map(boxOf));
+      return k.every((x) => x.y > b.y + b.height) && Math.abs(k[1].y - k[0].y) < 1 && k[0].x < k[1].x;
+    })
+    .toBe(true);
+  // Another branch keeps its right tree: its children to its right, stacked. (Its column may
+  // move out: the org box widens the level-2 column.)
+  const other = await boxOf(byText(page, "장점"));
+  const otherKid = await boxOf(byText(page, "기대 효과"));
+  expect(otherKid.x).toBeGreaterThan(other.x + other.width);
+  expect((await boxOf(byText(page, "실현 가능성"))).y).toBeGreaterThan(otherKid.y);
+  // 위 디자인 따르기 drops the branch's own shape.
+  await page.getByRole("button", { name: "위 디자인 따르기" }).click();
+  await expect(page.getByRole("button", { name: "위 디자인 따르기" })).toHaveCount(0);
+  await expect(shapeRadios(page).getByRole("radio", { name: "오른쪽 트리" })).toHaveAttribute("aria-checked", "true");
+  await expect
+    .poll(async () => {
+      const b = await boxOf(branch);
+      const k = await Promise.all(kids.map(boxOf));
+      return k.every((x) => x.x > b.x + b.width) && k[0].y < k[1].y;
+    })
+    .toBe(true);
+});
+
+test("디자인 적용 방식 in the node menu opens the shape choices", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  await openMap(page, await createMap(page, { templateKey: "brainstorm" }));
+  await byText(page, "장점").click({ button: "right" });
+  await page.getByRole("menu", { name: "노드 메뉴" }).getByRole("menuitem", { name: "디자인 적용 방식" }).click();
+  await expect(shapeRadios(page)).toBeVisible();
+  await expect(byText(page, "장점")).toHaveAttribute("data-selected", "true");
+});
+
+test("a map from before shapes (no layout) still alternates sides as 양쪽 펼침", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  const mapId = await createMap(page, { templateKey: "brainstorm" });
+  await writeMapDoc(mapId, TEMPLATES.brainstorm.outline);
+  await openMap(page, mapId);
+  const r = await boxOf(rootNode(page));
+  const [a, b, c, d] = await Promise.all(["아이디어", "장점", "걱정되는 점", "다음 단계"].map((t) => boxOf(byText(page, t))));
+  expect(a.x).toBeGreaterThan(r.x + r.width);
+  expect(b.x + b.width).toBeLessThan(r.x);
+  expect(c.x).toBeGreaterThan(r.x + r.width);
+  expect(d.x + d.width).toBeLessThan(r.x);
+  await openShapes(page, rootNode(page));
+  await expect(shapeRadios(page).getByRole("radio", { name: "양쪽 펼침" })).toHaveAttribute("aria-checked", "true");
 });
