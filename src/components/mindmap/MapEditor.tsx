@@ -52,7 +52,7 @@ import {
   type NodeData,
   type TreeNode,
 } from "@/lib/mindmap/doc";
-import { layoutTree, type Position as LayoutPosition } from "@/lib/mindmap/layout";
+import { effectiveLayout, layoutWith, type KindOf, type MapLayout } from "@/lib/mindmap/layouts";
 import { resolveKey, type EditorCommand } from "@/lib/mindmap/keyboard";
 import { endEditAction } from "@/lib/mindmap/editRules";
 import { NO_SELECTION, selectionReducer } from "@/lib/mindmap/selection";
@@ -67,7 +67,7 @@ import { NoAccess } from "./NoAccess";
 import { CommentsPanel, type CommentItem } from "./CommentsPanel";
 import { VersionsPanel } from "./VersionsPanel";
 import { ExportMenu } from "./ExportMenu";
-import { buildFlowNodes, remoteMarks, type NodeCache } from "./flowNodes";
+import { buildFlowEdges, buildFlowNodes, remoteMarks, type NodeCache } from "./flowNodes";
 import { AiPreviewDialog, type AiApply, type AiKind } from "./AiPreviewDialog";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { applyExpand, applyOrganize, applyReduce, type CommentMove } from "@/lib/mindmap/aiApply";
@@ -81,6 +81,13 @@ const noop = () => {};
 const FIT = { padding: 0.15, maxZoom: 1, minZoom: 0.35 };
 const TOAST_MS = 2600;
 const NEEDS_CHILDREN = "하위 가지가 있어야 해요";
+/**
+ * For now the root is always drawn as 양쪽 펼침 (`both`), even when it stores another layout
+ * (MCP create_map and the design-map seed write `right`); choosing shapes comes next. Branch
+ * layouts follow the engine's own rules.
+ */
+const KIND_OF: KindOf = (n, isRoot) => (isRoot ? "both" : effectiveLayout(n, false));
+const NO_LAYOUT: MapLayout = { positions: {}, edges: [] };
 
 export interface MapEditorProps {
   mapId: string;
@@ -230,15 +237,22 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     return w;
   }, [index, scale, fontsTick]);
 
-  const positions = useMemo<Record<string, LayoutPosition>>(() => {
-    if (!tree) return {};
-    return layoutTree(tree, {
-      nodeWidth: (n) => widths.get(n.id) ?? BASE.minWidth * scale,
-      nodeHeight: BASE.height * scale,
-      hGap: BASE.hGap * scale,
-      vGap: BASE.vGap * scale,
-    }).positions;
+  // Top-left boxes (the root's at 0,0) and edges from the region layout engine.
+  const layout = useMemo<MapLayout>(() => {
+    if (!tree) return NO_LAYOUT;
+    return layoutWith(
+      tree,
+      {
+        nodeWidth: (n) => widths.get(n.id) ?? BASE.minWidth * scale,
+        nodeHeight: BASE.height * scale,
+        rootHeight: BASE.rootHeight * scale,
+        hGap: BASE.hGap * scale,
+        vGap: BASE.vGap * scale,
+      },
+      KIND_OF,
+    );
   }, [tree, widths, scale]);
+  const positions = layout.positions;
 
   // ---- selection, editing, menus
   // `setSelectedId` keeps its old single-select meaning (a value or an updater); the object
@@ -517,9 +531,10 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   }, []);
 
   const navigate = useCallback((cmd: EditorCommand) => {
-    const { sel: cur, positions: pos, widths: w, rootId: root } = live.current;
+    const { sel: cur, positions: pos, rootId: root } = live.current;
     if (!cur) return root && setSelectedId(root);
-    const center = (id: string) => ({ x: pos[id].x + (w.get(id) ?? 0) / 2, y: pos[id].y });
+    // Box centres: an arrow moves to the nearest node in its direction, whatever the map's shape.
+    const center = (id: string) => ({ x: pos[id].x + pos[id].w / 2, y: pos[id].y + pos[id].h / 2 });
     const c = center(cur);
     let best: string | null = null;
     let bestScore = Infinity;
@@ -576,12 +591,17 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     [showToast],
   );
 
-  /** Alt+up/down. The root's children alternate right/left, so they swap within their own side. */
+  /**
+   * Alt+up/down. Under a `both` root the children alternate right/left, so they swap within
+   * their own side (±2); everywhere else it is the next sibling (±1).
+   */
   const moveAmongSiblings = useCallback(
     (id: string, dir: -1 | 1) => {
-      const info = live.current.index.get(id);
+      const { index: idx, rootId: root } = live.current;
+      const info = idx.get(id);
       if (!info?.parentId) return;
-      const stride = info.parentId === live.current.rootId ? 2 : 1;
+      const parent = idx.get(info.parentId)?.node;
+      const stride = parent && info.parentId === root && KIND_OF(parent, true) === "both" ? 2 : 1;
       run(() => {
         reorderSibling(doc, id, dir * stride);
       });
@@ -1003,11 +1023,8 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       buildFlowNodes(
         {
           positions,
+          edges: layout.edges,
           index,
-          widths,
-          rootHeight: BASE.rootHeight * scale,
-          nodeHeight: BASE.height * scale,
-          fallbackWidth: BASE.minWidth * scale,
           selectedId: sel,
           selectedIds: selIds,
           editingId: edit?.id ?? null,
@@ -1020,36 +1037,15 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
         },
         nodeCache,
       ),
-    [positions, index, widths, scale, drag, sel, selIds, edit, editable, remoteByNode, pressing, commentCounts, recent, nodeCache],
+    [positions, layout.edges, index, drag, sel, selIds, edit, editable, remoteByNode, pressing, commentCounts, recent, nodeCache],
   );
 
   // Edges only care which subtree is being dragged, not every pointer move.
   const dragSubtree = drag?.subtree ?? null;
-  const edges = useMemo<Edge[]>(() => {
-    const out: Edge[] = [];
-    for (const [id, p] of Object.entries(positions)) {
-      const info = index.get(id);
-      if (!info?.parentId) continue;
-      const left = p.side === "left";
-      out.push({
-        id: `e-${id}`,
-        source: info.parentId,
-        target: id,
-        sourceHandle: left ? "l-src" : "r-src",
-        targetHandle: left ? "r-tgt" : "l-tgt",
-        selectable: false,
-        focusable: false,
-        interactionWidth: 0,
-        style: {
-          stroke: info.hue,
-          strokeWidth: (info.depth === 1 ? 3 : 2) * scale,
-          strokeLinecap: "round",
-          opacity: dragSubtree?.has(id) ? 0.45 : 1,
-        },
-      });
-    }
-    return out;
-  }, [positions, index, scale, dragSubtree]);
+  const edges = useMemo<Edge[]>(
+    () => buildFlowEdges(layout.edges, index, scale, dragSubtree),
+    [layout.edges, index, scale, dragSubtree],
+  );
 
   // ---- viewport: fit once on load, keep the selection in view
   useEffect(() => {
@@ -1063,7 +1059,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       const m = 64;
       if (r.left < w.left + m || r.right > w.right - m || r.top < w.top + m || r.bottom > w.bottom - m) {
         const p = live.current.positions[sel];
-        if (p) void rf.setCenter(p.x + (live.current.widths.get(sel) ?? 0) / 2, p.y, { zoom: rf.getZoom(), duration: 220 });
+        if (p) void rf.setCenter(p.x + p.w / 2, p.y + p.h / 2, { zoom: rf.getZoom(), duration: 220 });
       }
     });
     return () => cancelAnimationFrame(raf);
@@ -1073,14 +1069,16 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   const showTools = editable && !!sel && !edit && !drag && !menuFor && !ai && !help && !box;
   // Several nodes selected: a count bar with 삭제 replaces the node toolbar.
   const showMulti = showTools && multi;
-  const plusSide = positions[sel ?? ""]?.side === "left" ? Position.Left : Position.Right;
+  // 자식 추가 sits where the children grow: opposite the node's incoming edge.
+  const selIn = sel ? layout.edges.find((e) => e.to === sel)?.toSide : undefined;
+  const plusSide = selIn === "right" ? Position.Left : Position.Right;
 
   const jumpToNode = useCallback(
     (id: string) => {
       const p = live.current.positions[id];
       if (!p) return;
       setSelectedId(id);
-      void rf.setCenter(p.x + (live.current.widths.get(id) ?? 0) / 2, p.y, { zoom: Math.max(rf.getZoom(), 0.8), duration: 250 });
+      void rf.setCenter(p.x + p.w / 2, p.y + p.h / 2, { zoom: Math.max(rf.getZoom(), 0.8), duration: 250 });
     },
     [rf],
   );

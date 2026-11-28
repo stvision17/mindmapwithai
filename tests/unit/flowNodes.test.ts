@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { NodeData } from "@/lib/mindmap/doc";
-import type { Position } from "@/lib/mindmap/layout";
-import { buildFlowNodes, remoteMarks, type BuildInput, type NodeCache, type NodeInfo, type SelectionPeer } from "@/components/mindmap/flowNodes";
+import type { EdgeSpec, Rect } from "@/lib/mindmap/layouts";
+import {
+  buildFlowEdges,
+  buildFlowNodes,
+  remoteMarks,
+  type BuildInput,
+  type NodeCache,
+  type NodeInfo,
+  type SelectionPeer,
+} from "@/components/mindmap/flowNodes";
 
 const N = 300;
 
@@ -36,19 +44,20 @@ function makeIndex(textOf: (i: number) => string = (i) => `node ${i}`): Map<stri
   return index;
 }
 
-const positions: Record<string, Position> = Object.fromEntries(
-  Array.from({ length: N }, (_, i) => [`n${i}`, { x: i * 10, y: i * 5, side: i === 0 ? "root" : "right" } as Position]),
+/** Top-left boxes from the layout engine (the root is taller). */
+const positions: Record<string, Rect> = Object.fromEntries(
+  Array.from({ length: N }, (_, i) => [`n${i}`, { x: i * 10, y: i * 5, w: 120, h: i === 0 ? 58 : 44 }]),
 );
-const widths = new Map(Array.from({ length: N }, (_, i) => [`n${i}`, 120]));
+const edges: EdgeSpec[] = Array.from({ length: N - 1 }, (_, k) => {
+  const i = k + 1;
+  return { from: `n${Math.floor((i - 1) / 4)}`, to: `n${i}`, style: "curve", fromSide: "right", toSide: "left" };
+});
 
 function input(over: Partial<BuildInput> = {}): BuildInput {
   return {
     positions,
+    edges,
     index: makeIndex(),
-    widths,
-    rootHeight: 58,
-    nodeHeight: 44,
-    fallbackWidth: 64,
     selectedId: "n5",
     editingId: null,
     editable: true,
@@ -102,7 +111,7 @@ describe("buildFlowNodes keeps unchanged nodes identical", () => {
     expect(changed(b, c)).toBe(subtree.size);
     const d = buildFlowNodes(input({ drag: { subtree, dx: 30, dy: 9, target: "n2" } }), cache);
     expect(changed(c, d)).toBe(subtree.size + 1);
-    expect(d.find((n) => n.id === "n1")!.position).toEqual({ x: 10 + 30, y: 5 - 22 + 9 });
+    expect(d.find((n) => n.id === "n1")!.position).toEqual({ x: 10 + 30, y: 5 + 9 });
   });
 
   it("a comment count change re-renders only that node", () => {
@@ -145,5 +154,67 @@ describe("buildFlowNodes keeps unchanged nodes identical", () => {
     // The primary moves to the other node: both change, nothing else.
     const c = buildFlowNodes(input({ selectedId: "n9", selectedIds: new Set(["n5", "n9"]) }), cache);
     expect(changed(b, c)).toBe(2);
+  });
+});
+
+describe("buildFlowNodes uses the engine's boxes and edges", () => {
+  it("places each node at its top-left box with the box's size", () => {
+    const nodes = buildFlowNodes(input(), new Map());
+    const root = nodes.find((n) => n.id === "n0")!;
+    const n7 = nodes.find((n) => n.id === "n7")!;
+    expect(root.position).toEqual({ x: 0, y: 0 });
+    expect([root.width, root.height, root.data.height]).toEqual([120, 58, 58]);
+    expect(n7.position).toEqual({ x: 70, y: 35 });
+    expect([n7.width, n7.height, n7.data.width]).toEqual([120, 44, 120]);
+  });
+
+  it("each node knows the side its incoming edge attaches to (none for the root)", () => {
+    const mixed: EdgeSpec[] = [
+      { from: "n0", to: "n1", style: "curve", fromSide: "right", toSide: "left" },
+      { from: "n0", to: "n2", style: "curve", fromSide: "left", toSide: "right" },
+      { from: "n1", to: "n5", style: "elbow", fromSide: "bottom", toSide: "top" },
+    ];
+    const nodes = buildFlowNodes(input({ edges: mixed }), new Map());
+    const inSide = (id: string) => nodes.find((n) => n.id === id)!.data.inSide;
+    expect([inSide("n0"), inSide("n1"), inSide("n2"), inSide("n5")]).toEqual([null, "left", "right", "top"]);
+  });
+});
+
+describe("buildFlowEdges", () => {
+  const index = makeIndex();
+  const spec = (style: EdgeSpec["style"], fromSide: EdgeSpec["fromSide"], toSide: EdgeSpec["toSide"]): EdgeSpec => ({
+    from: "n1",
+    to: "n5",
+    style,
+    fromSide,
+    toSide,
+  });
+
+  it("a curve is React Flow's default bezier between the sides' handles, as before", () => {
+    const [right] = buildFlowEdges([spec("curve", "right", "left")], index, 1, null);
+    expect(right).toMatchObject({ id: "e-n5", source: "n1", target: "n5", sourceHandle: "r-src", targetHandle: "l-tgt" });
+    expect(right.type).toBeUndefined();
+    expect(right.markerEnd).toBeUndefined();
+    const [left] = buildFlowEdges([spec("curve", "left", "right")], index, 1, null);
+    expect([left.sourceHandle, left.targetHandle]).toEqual(["l-src", "r-tgt"]);
+  });
+
+  it("elbow is a step path, straight a line, arrow a line with an arrowhead", () => {
+    const [elbow, straight, arrow] = buildFlowEdges(
+      [spec("elbow", "bottom", "top"), spec("straight", "right", "bottom"), spec("arrow", "right", "left")],
+      index,
+      1,
+      null,
+    );
+    expect(elbow).toMatchObject({ type: "step", sourceHandle: "b-src", targetHandle: "t-tgt" });
+    expect(straight).toMatchObject({ type: "straight", sourceHandle: "r-src", targetHandle: "b-tgt" });
+    expect(arrow).toMatchObject({ type: "straight", markerEnd: { type: "arrowclosed" } });
+  });
+
+  it("strokes take the target's branch colour and depth, and fade while dragged", () => {
+    const [e] = buildFlowEdges([spec("curve", "right", "left")], index, 2, new Set(["n5"]));
+    expect(e.style).toMatchObject({ stroke: "var(--branch-1)", strokeWidth: 4, opacity: 0.45 });
+    const [top] = buildFlowEdges([{ ...spec("curve", "right", "left"), from: "n0", to: "n1" }], index, 1, null);
+    expect(top.style).toMatchObject({ strokeWidth: 3, opacity: 1 });
   });
 });

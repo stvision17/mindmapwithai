@@ -1,5 +1,6 @@
+import { MarkerType, type Edge } from "@xyflow/react";
 import type { NodeData } from "@/lib/mindmap/doc";
-import type { Position as LayoutPosition } from "@/lib/mindmap/layout";
+import type { EdgeSpec, Rect, Side } from "@/lib/mindmap/layouts";
 import type { MindNodeData, RemoteMark } from "./editorContext";
 import type { MindFlowNode } from "./MindNode";
 import { recentMark, recentTitle } from "@/lib/mindmap/recent";
@@ -22,13 +23,11 @@ export interface NodeInfo {
 }
 
 export interface BuildInput {
-  positions: Record<string, LayoutPosition>;
+  /** The layout engine's top-left boxes (`layoutMap`). */
+  positions: Record<string, Rect>;
+  /** The layout engine's edges: each node's incoming edge says which side it attaches to. */
+  edges: readonly EdgeSpec[];
   index: Map<string, NodeInfo>;
-  widths: Map<string, number>;
-  /** Pixel heights for the root and other nodes. */
-  rootHeight: number;
-  nodeHeight: number;
-  fallbackWidth: number;
   /** The primary (last clicked) selected node. */
   selectedId: string | null;
   /** Every selected node (multi-select); the primary is always one of them. */
@@ -80,7 +79,7 @@ function sameMarks(a: readonly RemoteMark[], b: readonly RemoteMark[]): boolean 
 function sameData(a: MindNodeData, b: MindNodeData): boolean {
   return (
     a.depth === b.depth &&
-    a.side === b.side &&
+    a.inSide === b.inSide &&
     a.hue === b.hue &&
     a.width === b.width &&
     a.height === b.height &&
@@ -104,15 +103,17 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
   const out: MindFlowNode[] = [];
   const seen = new Set<string>();
   const { drag } = input;
+  const inSides = new Map<string, Side>();
+  for (const e of input.edges) inSides.set(e.to, e.toSide);
   for (const [id, p] of Object.entries(input.positions)) {
     const info = input.index.get(id);
     if (!info) continue;
     seen.add(id);
-    const width = input.widths.get(id) ?? input.fallbackWidth;
-    const height = info.depth === 0 ? input.rootHeight : input.nodeHeight;
+    const width = p.w;
+    const height = p.h;
     const dragging = !!drag?.subtree.has(id);
     const x = p.x + (dragging ? drag!.dx : 0);
-    const y = p.y - height / 2 + (dragging ? drag!.dy : 0);
+    const y = p.y + (dragging ? drag!.dy : 0);
     const primary = id === input.selectedId;
     const selected = primary || !!input.selectedIds?.has(id);
     const zIndex = dragging ? 20 : primary ? 5 : 0;
@@ -120,7 +121,7 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
     const data: MindNodeData = {
       n: info.node,
       depth: info.depth,
-      side: p.side,
+      inSide: inSides.get(id) ?? null,
       hue: info.hue,
       width,
       height,
@@ -167,6 +168,50 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
     out.push(node);
   }
   for (const id of cache.keys()) if (!seen.has(id)) cache.delete(id);
+  return out;
+}
+
+const HANDLE: Record<Side, string> = { left: "l", right: "r", top: "t", bottom: "b" };
+
+/**
+ * React Flow edges from the layout engine's edges. `curve` keeps React Flow's default bezier
+ * (the look every `both` map has always had); `elbow` is a step path, `straight` a line and
+ * `arrow` a line with an arrowhead. The id stays `e-<target>`: each node has one incoming edge.
+ */
+export function buildFlowEdges(
+  specs: readonly EdgeSpec[],
+  index: ReadonlyMap<string, NodeInfo>,
+  scale: number,
+  dragSubtree: ReadonlySet<string> | null,
+): Edge[] {
+  const out: Edge[] = [];
+  for (const s of specs) {
+    const info = index.get(s.to);
+    if (!info || !index.has(s.from)) continue;
+    const edge: Edge = {
+      id: `e-${s.to}`,
+      source: s.from,
+      target: s.to,
+      sourceHandle: `${HANDLE[s.fromSide]}-src`,
+      targetHandle: `${HANDLE[s.toSide]}-tgt`,
+      selectable: false,
+      focusable: false,
+      interactionWidth: 0,
+      style: {
+        stroke: info.hue,
+        strokeWidth: (info.depth === 1 ? 3 : 2) * scale,
+        strokeLinecap: "round",
+        opacity: dragSubtree?.has(s.to) ? 0.45 : 1,
+      },
+    };
+    if (s.style === "elbow") edge.type = "step";
+    else if (s.style === "straight") edge.type = "straight";
+    else if (s.style === "arrow") {
+      edge.type = "straight";
+      edge.markerEnd = { type: MarkerType.ArrowClosed, color: info.hue };
+    }
+    out.push(edge);
+  }
   return out;
 }
 
