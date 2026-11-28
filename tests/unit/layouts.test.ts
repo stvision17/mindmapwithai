@@ -1,6 +1,16 @@
 import { describe, it, expect } from "vitest";
 import { hierarchy, tree } from "d3-hierarchy";
-import { layoutMap, effectiveLayout, type LayoutOpts, type Rect } from "@/lib/mindmap/layouts";
+import {
+  layoutMap,
+  effectiveLayout,
+  routeOf,
+  shownLayout,
+  type EdgeSpec,
+  type LayoutOpts,
+  type MapLayout,
+  type Point,
+  type Rect,
+} from "@/lib/mindmap/layouts";
 import { LAYOUT_KINDS, type LayoutKind, type TreeNode } from "@/lib/mindmap/doc";
 
 let order = 0;
@@ -358,10 +368,10 @@ describe("layoutMap", () => {
       expect(edges.some((e) => e.to === "a1"), k).toBe(false);
     }
     const t = node("r", [node("a")], { collapsed: true, layout: "org" });
-    expect(layoutMap(t, { ...base, nodeWidth: () => 70 })).toEqual({
-      positions: { r: { x: 0, y: 0, w: 70, h: RH } },
-      edges: [],
-    });
+    const c = layoutMap(t, { ...base, nodeWidth: () => 70 });
+    expect(c.positions).toEqual({ r: { x: 0, y: 0, w: 70, h: RH } });
+    expect(c.edges).toEqual([]);
+    expect(c.spines).toEqual([]);
   });
 
   it("1000-node tree is fast", () => {
@@ -394,5 +404,231 @@ describe("layoutMap", () => {
     }
     console.log(`layoutMap 1000 nodes, median ms: ${JSON.stringify(timings)}`);
     expect(Object.keys(layoutMap(t, opts).positions).length).toBe(1000);
+  });
+});
+
+// ---- Edge routes (Task 8)
+
+/** Whether segment p→q passes through the interior of box r (shrunk by `m`). Liang–Barsky. */
+function segmentHitsBox(p: Point, q: Point, r: Rect, m = 0.5): boolean {
+  const x0 = r.x + m;
+  const x1 = r.x + r.w - m;
+  const y0 = r.y + m;
+  const y1 = r.y + r.h - m;
+  if (x1 <= x0 || y1 <= y0) return false;
+  let t0 = 0;
+  let t1 = 1;
+  const dx = q.x - p.x;
+  const dy = q.y - p.y;
+  const clip = (pp: number, qq: number) => {
+    if (pp === 0) return qq > 0;
+    const t = qq / pp;
+    if (pp < 0) {
+      if (t > t1) return false;
+      if (t > t0) t0 = t;
+    } else {
+      if (t < t0) return false;
+      if (t < t1) t1 = t;
+    }
+    return true;
+  };
+  return clip(-dx, p.x - x0) && clip(dx, x1 - p.x) && clip(-dy, p.y - y0) && clip(dy, y1 - p.y) && t1 > t0 + 1e-9;
+}
+
+/** First line (edge or spine) segment that passes through a node box other than its own ends. */
+function firstCrossing(m: MapLayout, only?: (e: EdgeSpec) => boolean, boxes?: (e: EdgeSpec) => string[]): string | null {
+  const ids = Object.keys(m.positions);
+  const lines: { name: string; pts: Point[]; ends: Set<string>; among: string[] }[] = [];
+  for (const e of m.edges) {
+    if (only && !only(e)) continue;
+    lines.push({
+      name: `${e.shape}:${e.style} ${e.from}>${e.to}`,
+      pts: routeOf(e, m.positions[e.from], m.positions[e.to]),
+      ends: new Set([e.from, e.to]),
+      among: boxes ? boxes(e) : ids,
+    });
+  }
+  if (!only)
+    for (const s of m.spines) lines.push({ name: `${s.shape} spine ${s.owner}`, pts: s.points, ends: new Set([s.owner]), among: ids });
+  for (const l of lines)
+    for (let i = 1; i < l.pts.length; i++)
+      for (const id of l.among) {
+        if (l.ends.has(id)) continue;
+        if (segmentHitsBox(l.pts[i - 1], l.pts[i], m.positions[id]))
+          return `${l.name} segment ${JSON.stringify(l.pts[i - 1])}→${JSON.stringify(l.pts[i])} crosses ${id} ${JSON.stringify(m.positions[id])}`;
+      }
+  return null;
+}
+
+function subtreeIds(t: TreeNode, id: string): string[] {
+  let found: TreeNode | null = null;
+  walk(t, (n) => {
+    if (n.id === id) found = n;
+  });
+  const out: string[] = [];
+  if (found) walk(found, (n, _d, v) => v && out.push(n.id));
+  return out;
+}
+
+describe("edge routes", () => {
+  it("each edge says which shape drew it", () => {
+    const t = node(
+      "r",
+      [
+        node("f", [node("f1", [node("f11"), node("f12")]), node("f2")], { layout: "flow" }),
+        node("o", [node("o1", [node("o11")]), node("o2")], { layout: "org" }),
+        node("p", [node("p1")]),
+      ],
+      { layout: "right" },
+    );
+    const { edges } = layoutMap(t, { ...base, nodeWidth: () => 90 });
+    const shape = Object.fromEntries(edges.map((e) => [e.to, e.shape]));
+    expect(shape).toEqual({
+      f: "right",
+      o: "right",
+      p: "right",
+      p1: "right",
+      f1: "flow",
+      f2: "flow",
+      f11: "flow",
+      f12: "flow",
+      o1: "org",
+      o2: "org",
+      o11: "org",
+    });
+  });
+
+  it("a both map attaches each edge to the parent's side facing the child and the child's side facing the parent", () => {
+    const t = node("r", [node("a", [node("a1"), node("a2")]), node("b", [node("b1")]), node("c"), node("d", [node("d1", [node("d11")])])]);
+    const { positions: p, edges } = layoutMap(t, { ...base, nodeWidth: () => 80 });
+    const sides = Object.fromEntries(edges.map((e) => [`${e.from}>${e.to}`, `${e.fromSide}>${e.toSide}`]));
+    expect(sides).toEqual({
+      "r>a": "right>left",
+      "a>a1": "right>left",
+      "a>a2": "right>left",
+      "r>c": "right>left",
+      "r>b": "left>right",
+      "b>b1": "left>right",
+      "r>d": "left>right",
+      "d>d1": "left>right",
+      "d1>d11": "left>right",
+    });
+    expect(p.a.x).toBeGreaterThan(0);
+    expect(p.b.x).toBeLessThan(0);
+    // Plain both edges stay React Flow's default bezier (no route points).
+    expect(edges.every((e) => e.style === "curve" && e.points === undefined)).toBe(true);
+  });
+
+  it("no line passes through a node in flow, fishbone, org and right maps with nested owners", () => {
+    const kinds = ["flow", "fishbone", "org", "right"] as const;
+    for (const kind of kinds) {
+      for (let s = 0; s < 60; s++) {
+        const seed = 7000 + 100 * kinds.indexOf(kind) + s;
+        const { t, widths } = randomTree(mulberry32(seed), kind, 90, 5);
+        const m = layoutMap(t, { ...base, nodeWidth: (n) => widths[n.id] });
+        expect(firstCrossing(m), `kind=${kind} seed=${seed}`).toBeNull();
+      }
+    }
+  });
+
+  it("flow arrows and fishbone bones go around nested owners' own children (in and out)", () => {
+    const w = { ...base, nodeWidth: () => 90 };
+    const sub = (id: string, k: LayoutKind) =>
+      node(id, [node(`${id}1`, [node(`${id}11`)]), node(`${id}2`), node(`${id}3`)], { layout: k });
+    for (const k of ["right", "fishbone", "org", "flow"] as const) {
+      // A nested owner as a middle step of a flow item: an arrow into it and one out of it.
+      const f = layoutMap(node("r", [node("t", [node("s1"), sub("n", k), node("s3")])], { layout: "flow" }), w);
+      expect(firstCrossing(f), `flow step ${k}`).toBeNull();
+      expect(f.edges.filter((e) => e.style === "arrow").map((e) => `${e.from}>${e.to}`)).toEqual(["s1>n", "n>s3"]);
+      // Nested owners in both fishbone lanes.
+      const fb = layoutMap(node("r", [sub("u", k), sub("v", k), node("x", [node("x1")]), sub("y", k)], { layout: "fishbone" }), w);
+      expect(firstCrossing(fb), `fishbone ${k}`).toBeNull();
+    }
+  });
+
+  it("in both and right maps a parent's line into a nested flow or org box stays out of the box", () => {
+    const w = { ...base, nodeWidth: () => 90 };
+    const box = (id: string, k: LayoutKind) =>
+      node(id, [node(`${id}1`, [node(`${id}11`), node(`${id}12`)]), node(`${id}2`, [node(`${id}21`)]), node(`${id}3`)], { layout: k });
+    for (const root of ["both", "right"] as const)
+      for (const k of ["org", "flow"] as const) {
+        // Owners on both sides of `both`, above and below the root, and inside a mirrored right branch.
+        const t = node(
+          "r",
+          [
+            node("p", [node("p1"), node("p2"), node("p3")]),
+            box("A", k),
+            box("B", k),
+            node("q", [node("q1"), node("q2")]),
+            box("C", k),
+            node("g", [box("G", k)], { layout: "right" }),
+          ],
+          { layout: root },
+        );
+        const m = layoutMap(t, w);
+        const into = (e: EdgeSpec) => ["A", "B", "C", "G"].includes(e.to);
+        expect(firstCrossing(m, into, (e) => subtreeIds(t, e.to)), `${root} ${k}`).toBeNull();
+        // It ends on the owner's side that faces the parent.
+        for (const e of m.edges.filter(into)) {
+          const from = m.positions[e.from];
+          const to = m.positions[e.to];
+          expect(e.toSide, `${root} ${k} ${e.to}`).toBe(from.x < to.x ? "left" : "right");
+        }
+      }
+  });
+
+  it("fishbone and flow get a spine; bones start on it", () => {
+    const w = { ...base, nodeWidth: () => 80 };
+    const fb = layoutMap(node("r", [node("a"), node("b"), node("c")], { layout: "fishbone" }), w);
+    expect(fb.spines).toHaveLength(1);
+    const sp = fb.spines[0];
+    expect(sp.shape).toBe("fishbone");
+    expect(sp.points[0]).toEqual({ x: 80, y: RH / 2 });
+    expect(sp.points[1].y).toBe(RH / 2);
+    for (const e of fb.edges) {
+      expect(e.points![0].y).toBe(RH / 2);
+      expect(e.points![0].x).toBeGreaterThanOrEqual(80);
+      expect(e.points![0].x).toBeLessThanOrEqual(sp.points[1].x);
+    }
+    const fl = layoutMap(node("r", [node("a", [node("a1")]), node("b")], { layout: "flow" }), w);
+    expect(fl.spines).toHaveLength(1);
+    const s2 = fl.spines[0];
+    expect(s2.points[0]).toEqual({ x: 16, y: RH });
+    expect(s2.points[1].x).toBe(16);
+    expect(s2.points[1].y).toBe(fl.positions.b.y + fl.positions.b.h / 2);
+    // No spine without children, and none for the other shapes.
+    expect(layoutMap(node("r", [], { layout: "fishbone" }), w).spines).toEqual([]);
+    expect(layoutMap(node("r", [node("a")], { layout: "org" }), w).spines).toEqual([]);
+  });
+
+  it("grow: the side each node's children come out of", () => {
+    const w = { ...base, nodeWidth: () => 80 };
+    const g = layoutMap(
+      node("r", [
+        node("a", [node("a1")]),
+        node("b", [node("b1", [node("b11")])], { layout: "org" }),
+        node("c", [node("c1")], { layout: "flow" }),
+      ]),
+      w,
+    ).grow;
+    expect(g.a).toBe("right");
+    expect(g.b).toBe("bottom");
+    expect(g.c).toBe("bottom");
+    expect(layoutMap(node("r", [node("x"), node("y", [node("y1")])]), w).grow.y).toBe("left");
+  });
+});
+
+describe("shownLayout", () => {
+  it("the node's own layout, else the nearest ancestor's; below both/radial a branch shows as right", () => {
+    const r = node("r");
+    const a = node("a");
+    const b = node("b", [], { layout: "org" });
+    expect(shownLayout([r])).toBe("both");
+    expect(shownLayout([a, r])).toBe("right");
+    expect(shownLayout([a, node("r2", [], { layout: "radial" })])).toBe("right");
+    expect(shownLayout([a, b, r])).toBe("org");
+    expect(shownLayout([b, r])).toBe("org");
+    expect(shownLayout([node("r3", [], { layout: "flow" })])).toBe("flow");
+    expect(shownLayout([a, node("r4", [], { layout: "fishbone" })])).toBe("fishbone");
   });
 });

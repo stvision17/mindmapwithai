@@ -1,6 +1,6 @@
 import type { TreeNode } from "../doc";
 import { layoutRegion as layoutRight } from "./right";
-import { BlockBuilder, bh, bw, type RegionBox, type Ctx, type Side } from "./types";
+import { BlockBuilder, bh, bw, sideMid, type RegionBox, type Ctx, type Side } from "./types";
 
 /**
  * 방사형 (root only): level-1 subtrees around the root by angle, clockwise from the top.
@@ -12,7 +12,7 @@ export function layoutRegion(owner: TreeNode, ctx: Ctx): RegionBox {
   const b = new BlockBuilder();
   const w = ctx.w(owner);
   const h = ctx.h(owner);
-  const self = b.node(owner.id, -w / 2, -h / 2, w, h);
+  const self = b.node(owner.id, -w / 2, -h / 2, w, h, "right");
   const kids = ctx.kids(owner);
   const k = kids.length;
   const gap = ctx.opts.vGap;
@@ -29,7 +29,7 @@ export function layoutRegion(owner: TreeNode, ctx: Ctx): RegionBox {
     let from: Side, to: Side;
     if (Math.abs(dx) >= Math.abs(dy)) [from, to] = dx > 0 ? ["right", "left"] : ["left", "right"];
     else [from, to] = dy > 0 ? ["bottom", "top"] : ["top", "bottom"];
-    b.edge(owner.id, c.id, "straight", from, to);
+    b.edge(owner.id, c.id, "straight", from, to, [sideMid(self, from)]);
   });
   return b.build(self);
 }

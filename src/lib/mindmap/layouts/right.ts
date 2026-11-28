@@ -6,7 +6,7 @@ import { BlockBuilder, type RegionBox, type Ctx } from "./types";
 export function layoutRegion(owner: TreeNode, ctx: Ctx): RegionBox {
   const b = new BlockBuilder();
   const h = ctx.h(owner);
-  const self = b.node(owner.id, 0, -h / 2, ctx.w(owner), h);
-  oneSide(b, owner, ctx.kids(owner), "right", ctx, "elbow");
+  const self = b.node(owner.id, 0, -h / 2, ctx.w(owner), h, "right");
+  oneSide(b, self, owner, ctx.kids(owner), "right", ctx, "elbow");
   return b.build(self);
 }
