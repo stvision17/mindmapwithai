@@ -541,3 +541,58 @@ test("token endpoint hiccup is retried, not treated as lost access", async ({ pa
   expect(calls).toBeGreaterThanOrEqual(2);
   await expect(page.getByText("이 맵에 접근할 수 없습니다")).toHaveCount(0);
 });
+
+test("최근 수정 toggle outlines a just-edited branch orange and shows the tooltip", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  const mapId = await createMap(page);
+  await openMap(page, mapId);
+  await rootNode(page).click();
+  await addChildByKeyboard(page, "방금 쓴 글");
+  const node = nodes(page).filter({ hasText: "방금 쓴 글" });
+  await expect(node).not.toHaveAttribute("data-recent", /.+/); // off by default
+  const toggle = page.getByRole("button", { name: "최근 수정" });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(node).toHaveAttribute("data-recent", "human");
+  await expect(node).toHaveAttribute("title", /앨리스 · 방금|앨리스 · \d+분 전/);
+  // remembered per browser
+  await page.reload();
+  await expect(page.getByTestId("collab-status")).toHaveAttribute("data-status", "connected", { timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "최근 수정" })).toHaveAttribute("aria-pressed", "true");
+  await expect(nodes(page).filter({ hasText: "방금 쓴 글" })).toHaveAttribute("data-recent", "human");
+  await page.getByRole("button", { name: "최근 수정" }).click();
+  await expect(nodes(page).filter({ hasText: "방금 쓴 글" })).not.toHaveAttribute("data-recent", /.+/);
+});
+
+test("server stamp echo does not disturb typing in a node's text editor", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  const mapId = await createMap(page);
+  await openMap(page, mapId);
+  await rootNode(page).click();
+  await addChildByKeyboard(page, "가나");
+  // Re-open right after commit (the stamp echo is in flight) and keep typing slowly across it.
+  await page.keyboard.press("Enter");
+  await expect(nodeText(page)).toBeFocused();
+  await page.keyboard.press("End"); // opening selects all text; put the caret at the end
+  await page.keyboard.type("다라마바", { delay: 120 });
+  await expect(nodeText(page)).toHaveValue("가나다라마바");
+  // the caret is still where it was: Home then type goes to the front
+  await page.keyboard.press("Home");
+  await page.keyboard.type("X", { delay: 60 });
+  await expect(nodeText(page)).toHaveValue("X가나다라마바");
+  await expect(nodeText(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(nodes(page).filter({ hasText: "X가나다라마바" })).toBeVisible();
+  // edit again immediately, then wait for the second echo while the editor stays open
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("End");
+  await page.keyboard.type("끝");
+  await page.waitForTimeout(800);
+  await expect(nodeText(page)).toHaveValue("X가나다라마바끝");
+  await expect(nodeText(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(nodes(page).filter({ hasText: "X가나다라마바끝" })).toBeVisible();
+});
