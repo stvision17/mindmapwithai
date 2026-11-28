@@ -533,6 +533,18 @@ describe("applyMeetingDelta: rewrite, caps and churn", () => {
     expect(s.node(added.id).has(FLAG_KEY)).toBe(false);
   });
 
+  it("an unchanged flag op writes nothing", () => {
+    const s = setup();
+    const n = s.ai(s.rootId, "가지");
+    const m = s.ai(s.rootId, "다른 가지");
+    s.apply({ flags: [{ id: n, reason: "확인" }] });
+    const sv = Y.encodeStateVector(s.doc);
+    const r = s.apply({ flags: [{ id: n, reason: " 확인 " }, { id: m, reason: null }] });
+    expect(r.flagged).toBe(0);
+    expect(r.dropped).toEqual([]);
+    expect(Y.encodeStateVector(s.doc)).toEqual(sv);
+  });
+
   it("a remove that would take a new add's parent with it is dropped", () => {
     const s = setup();
     const a = s.ai(s.rootId, "가지");
