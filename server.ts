@@ -17,6 +17,7 @@ import { applyClientIp, describeTrustedProxies } from "./src/server/clientIp";
 import { createGracefulShutdown } from "./src/server/shutdown";
 import { createKeyedQueue, createMcpHandler, isMcpRequest } from "./src/server/mcp/handler";
 import { generateFinalReport } from "./src/server/meetings/ai";
+import { renameSpeakersInMap } from "./src/server/meetings/map-writer";
 import { pathOf } from "./src/server/requestPath";
 
 loadEnv({ path: path.resolve(process.cwd(), process.env.ENV_FILE ?? ".env") });
@@ -72,6 +73,14 @@ app.prepare().then(() => {
     },
   });
   if (runtime.meetingQueue) runtime.onRecordingFinished = runtime.meetingQueue.kick;
+  // speaker names → `화자n` in meeting-ai nodes (no AI call); the map write stays in this module graph (carry-in d)
+  if (mapWrites) {
+    runtime.onSpeakersNamed = (id) => {
+      renameSpeakersInMap({ db: runtime.db, collab: getRuntime().collab, mapWrites }, id).catch((e) =>
+        console.error(`[meetings] ${id} speaker names not applied to the map`, e),
+      );
+    };
+  }
   getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)
 
   // Served before Next: proxy.ts (middleware) never sees /mcp, so Bearer-only requests are not sent to /login.

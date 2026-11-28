@@ -8,7 +8,8 @@ import { can, getMapAccess } from "@/server/authz/permissions";
 import { getRuntime, type CollabHandle } from "@/server/runtime";
 import { getSetting, setSetting } from "@/server/services/settings";
 import { currentState } from "@/server/services/versions";
-import { getTree } from "@/lib/mindmap/doc";
+import { getTree, type TreeNode } from "@/lib/mindmap/doc";
+import { meetingContextFor } from "@/server/meetings/context";
 import { findInTree, treeToOutline } from "@/lib/mindmap/outline";
 import { isCreditExhaustedError, type AiClient, type AiFeature, type AiRequest, type AiSearchRequest, type AiUsage } from "./client";
 import {
@@ -60,8 +61,11 @@ export type AiOutput =
    * `category` and `requested` (ideas asked for) are set with it.
    */
   | { feature: "expand"; ideas: ExpandIdea[]; search?: true; category?: SearchCategory; requested?: number }
-  /** The branch's new children with real node ids (see `OrganizeItem`). */
-  | { feature: "organize"; items: OrganizeItem[] }
+  /**
+   * The branch's new children with real node ids (see `OrganizeItem`). `targetId` only on a meeting-map W: the node
+   * they belong to (the selected node, or its parent for a short leaf); the editor applies to `targetId ?? nodeId`.
+   */
+  | { feature: "organize"; items: OrganizeItem[]; targetId?: string }
   /** Organize on a long node (spec 2.6): a short title and new sub-branches (see `applySplit`). */
   | SplitOutput
   /** The branch's new children; an item with several ids is a merge (see `ReduceItem`). */
@@ -127,7 +131,34 @@ function capped(outline: string): string {
   return outline;
 }
 
-async function execute(ai: AiClient, deps: AiDeps, input: AiInput): Promise<AiOutput> {
+/**
+ * 가지 정리 with the meeting transcript: on `ctx.targetId` (the selected node, or its parent for a short leaf), split
+ * when its text is long. Same feature, model and quota as plain organize; the output carries `targetId`.
+ */
+async function organizeWithMeeting(
+  ai: AiClient,
+  tree: TreeNode,
+  ctx: { targetId: string; transcript: string; editedId: string },
+  model: string,
+): Promise<AiOutput> {
+  const target = findInTree(tree, ctx.targetId);
+  if (!target) throw new AppError("NOT_FOUND", "노드를 찾을 수 없습니다");
+  const oneLine = (t: string) => t.replace(/\s+/g, " ").trim();
+  if (isLongText(target.node.text)) {
+    const meeting = { transcript: ctx.transcript, edited: "the long text" };
+    return { ...(await splitBranch(ai, { text: target.node.text, nodePath: target.path, model, meeting })), targetId: ctx.targetId };
+  }
+  if (!target.node.children.length) throw new AppError("VALIDATION", "하위 가지가 있어야 해요");
+  const refs = branchRefs(target.node);
+  capped(refs.outline);
+  const ref = refs.refs.find((r) => refs.get(r)?.id === ctx.editedId);
+  // the mark sits outside the outline, so it never becomes part of an item's text
+  const edited = ref ? `[${ref}] ${refs.get(ref)!.text}` : `${oneLine(target.node.text)} (the first line)`;
+  const items = await organizeBranch(ai, { refs, model, meeting: { transcript: ctx.transcript, edited } });
+  return { feature: "organize", items, targetId: ctx.targetId };
+}
+
+async function execute(ai: AiClient, deps: AiDeps, userId: string, input: AiInput): Promise<AiOutput> {
   const { tree, title } = await loadTree(deps, input.mapId);
   const model = await modelFor(deps.db, input.feature);
   if (input.feature === "expand" || input.feature === "organize" || input.feature === "reduce") {
@@ -158,6 +189,12 @@ async function execute(ai: AiClient, deps: AiDeps, input: AiInput): Promise<AiOu
       });
       return { feature: "expand", ideas: ideas.map((text) => ({ text })) };
     }
+    // 가지 정리 on a meeting-map node (Task 7c): the server reads the branch's transcript span from the doc it
+    // loaded and checks meeting access; null = plain organize, unchanged (old target, old errors).
+    if (input.feature === "organize") {
+      const ctx = await meetingContextFor(deps.db, userId, input.mapId, tree, input.nodeId);
+      if (ctx) return await organizeWithMeeting(ai, tree, ctx, model);
+    }
     // 가지 정리 on long text splits it into sub-branches (decided from the stored text, never
     // from a client flag); the node's children, if any, are not sent.
     if (input.feature === "organize" && isLongText(found.node.text)) {
@@ -182,7 +219,7 @@ export async function runAi(deps: AiDeps, userId: string, input: AiInput): Promi
   const access = await getMapAccess(deps.db, userId, input.mapId);
   if (!access) throw new AppError("NOT_FOUND", "맵을 찾을 수 없습니다");
   if (!can(access, "edit")) throw new AppError("FORBIDDEN", "편집 권한이 있어야 AI를 쓸 수 있어요");
-  return runAiCall(deps, userId, input.feature, (ai) => execute(ai, deps, input));
+  return runAiCall(deps, userId, input.feature, (ai) => execute(ai, deps, userId, input));
 }
 
 /** The CLI master must still be an active, unbanned administrator (checked on every request). */

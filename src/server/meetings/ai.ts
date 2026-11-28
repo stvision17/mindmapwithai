@@ -3,7 +3,7 @@ import { and, asc, eq, gt, lt, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import { z } from "zod";
 import type { DB } from "@/server/db/client";
-import { meeting, meetingAttendee, meetingReport, meetingSegment } from "@/server/db/schema";
+import { meeting, meetingReport, meetingSegment } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import type { CollabHandle } from "@/server/runtime";
 import type { KeyedQueue } from "@/server/mcp/tools";
@@ -17,6 +17,7 @@ import { ensureMeetingMap, meetingMapRow } from "./map";
 import { isAiOwned, MapDeltaSchema, type MapDelta } from "./map-delta";
 import { writeMeetingMap } from "./map-writer";
 import { meetingSettings, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
+import { attendeeNames, mmss, speakerLabel } from "./speakers";
 import type { DeltaResult, MeetingReport, ReviewItem } from "./types";
 
 /**
@@ -112,11 +113,7 @@ type WireDeltaT = z.infer<typeof WireDelta>;
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 const cut = (s: string, n: number) => oneLine(s).slice(0, n).trim();
 
-/** `mm:ss` of a transcript time (minutes may pass 99 on very long meetings). */
-export function mmss(ms: number): string {
-  const s = Math.max(0, Math.floor(ms / 1000));
-  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-}
+export { mmss };
 
 function cleanReport(r: z.infer<typeof WireReport>): MeetingReport {
   const list = (xs: string[], max: number) => xs.map((x) => cut(x, 300)).filter(Boolean).slice(0, max);
@@ -437,15 +434,9 @@ async function runFinal(deps: MeetingAiDeps, m: Meeting, rep: Awaited<ReturnType
   const { db } = deps;
   const meetingId = m.id;
   const billTo = m.createdBy!;
-  const attendees = await db.select().from(meetingAttendee).where(eq(meetingAttendee.meetingId, meetingId));
-  const nameOf = new Map(attendees.map((a) => [a.id, a.name]));
-  const speaker = (sp: number | null) => {
-    if (sp === null || !Number.isInteger(sp)) return null;
-    const attendee = m.speakerMap[String(sp)];
-    return (attendee && nameOf.get(attendee)) || `화자${sp + 1}`;
-  };
+  const nameOf = await attendeeNames(db, meetingId);
   const lineOf = (g: Seg, i: number) => {
-    const who = speaker(g.speaker);
+    const who = speakerLabel(g.speaker, m.speakerMap, nameOf);
     return `${i + 1}. [${mmss(g.startMs)}${who ? ` ${who}` : ""}] ${oneLine(g.text)}`;
   };
   const parts = splitParts(segs, lineOf);

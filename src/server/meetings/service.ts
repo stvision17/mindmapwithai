@@ -9,6 +9,7 @@ import { getSetting } from "@/server/services/settings";
 import { getRuntime } from "@/server/runtime";
 import { publish } from "./events";
 import { hasAssembledAudio, removeMeetingFiles } from "./files";
+import { renameSpeakersInReport } from "./speakers";
 
 export type MeetingStatus =
   | "ready" | "recording" | "uploading" | "queued" | "transcribing" | "diarizing" | "reporting" | "done" | "failed";
@@ -84,14 +85,16 @@ export async function meetingSettings(db: DB): Promise<MeetingSettings> {
   return out as MeetingSettings;
 }
 
-async function roleOf(db: DB, u: SessionUser, projectId: string): Promise<{ role: ProjectRole | null; ok: boolean }> {
+type Who = Pick<SessionUser, "id" | "role">;
+
+async function roleOf(db: DB, u: Who, projectId: string): Promise<{ role: ProjectRole | null; ok: boolean }> {
   const role = await getProjectRole(db, u.id, projectId);
   if (role) return { role, ok: true };
   // Admins see every active project even without membership.
   return { role: null, ok: u.role === "admin" && !!(await getActiveProject(db, projectId)) };
 }
 
-const accessOf = (u: SessionUser, role: ProjectRole | null): MeetingAccess =>
+const accessOf = (u: Who, role: ProjectRole | null): MeetingAccess =>
   canCreateMapInProject(u.role === "admin", role) ? "manage" : "view";
 
 /** Throws NOT_FOUND for non-members and for deleted meetings. */
@@ -105,6 +108,24 @@ export async function getMeetingAccess(
   const { role, ok } = await roleOf(db, u, m.projectId);
   if (!ok) throw new AppError("NOT_FOUND", "회의를 찾을 수 없습니다");
   return { meeting: m, access: accessOf(u, role) };
+}
+
+/**
+ * Same rules as getMeetingAccess, from a user id (the user's admin flag is loaded here); null instead of NOT_FOUND
+ * (unknown user, deleted meeting, or no project membership: a person invited to a map alone has none).
+ */
+export async function getMeetingAccessByUserId(
+  db: DB,
+  userId: string,
+  meetingId: string,
+): Promise<{ meeting: Meeting; access: MeetingAccess } | null> {
+  const [u] = await db.select({ id: user.id, role: user.role }).from(user).where(eq(user.id, userId)).limit(1);
+  if (!u) return null;
+  const [m] = await db.select().from(meeting).where(and(eq(meeting.id, meetingId), isNull(meeting.deletedAt))).limit(1);
+  if (!m) return null;
+  const who: Who = { id: u.id, role: u.role === "admin" ? "admin" : "user" };
+  const { role, ok } = await roleOf(db, who, m.projectId);
+  return ok ? { meeting: m, access: accessOf(who, role) } : null;
 }
 
 async function checkAttendees(
@@ -359,6 +380,9 @@ export async function setSpeakerNames(
     out[String(e.speaker)] = e.attendeeId;
   }
   await db.update(meeting).set({ speakerMap: out }).where(eq(meeting.id, meetingId));
+  // the stored report text follows at once (DB only, no AI call); the meeting map follows through
+  // runtime.onSpeakersNamed (the speakers route), since only the server.ts graph writes maps
+  await renameSpeakersInReport(db, meetingId);
 }
 
 /** Minutes (rounded) of meetings created by `userId` in the calendar month of `now`. */

@@ -48,6 +48,11 @@ export interface Runtime {
    * queue's `kick` (src/server/meetings/queue.ts, server.ts graph only); a no-op while meetings are off.
    */
   onRecordingFinished?: (meetingId: string) => void;
+  /**
+   * Called by the speakers route after names are saved. server.ts sets it (meetings on only) to a closure calling
+   * `renameSpeakersInMap` (map-writer.ts, server.ts graph only: carry-in d); unset = no map rename.
+   */
+  onSpeakersNamed?: (meetingId: string) => void;
   /** The final-pass queue, set by server.ts when meetings are on (shutdown stops it). */
   meetingQueue?: { kick(meetingId?: string): void; stop(): Promise<void> } | null;
   /**

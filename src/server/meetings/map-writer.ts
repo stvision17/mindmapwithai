@@ -1,8 +1,12 @@
 import type { DB } from "@/server/db/client";
 import type { CollabHandle } from "@/server/runtime";
 import type { KeyedQueue } from "@/server/mcp/tools";
-import { applyMeetingDelta, type MapDelta } from "./map-delta";
+import type * as Y from "yjs";
+import { FLAG_KEY } from "@/lib/mindmap/doc";
+import { MAX_NOTE, MAX_TEXT } from "@/server/mcp/mapOps";
+import { applyMeetingDelta, isAiOwned, type MapDelta } from "./map-delta";
 import { meetingMapRow } from "./map";
+import { renameSpeakerTokens, speakerNames } from "./speakers";
 import { MEETING_AI_USER_ID } from "./system-user";
 import type { DeltaResult } from "./types";
 
@@ -42,5 +46,62 @@ export async function writeMeetingMap(
       result = applyMeetingDelta(doc, delta, o);
     });
     return result;
+  });
+}
+
+/**
+ * After speakers are named (runtime.onSpeakersNamed, set in server.ts): whole-token `화자n` in the text and note of
+ * AI-owned nodes only (isAiOwned: meeting-ai stamps; human, approved, W/MCP-authored and unstamped nodes keep their
+ * text) becomes the name mapped for n; unmapped numbers stay. No AI call. Same path as writeMeetingMap: map row
+ * checked before queueing and again before editMap, the shared per-map queue, the meeting-ai actor. An existing
+ * `flag` is written again in the same transaction, so the rename does not clear the red. Writes nothing when no
+ * node changes. The report text is renamed by setSpeakerNames itself (DB only).
+ */
+export async function renameSpeakersInMap(deps: MapWriterDeps, meetingId: string): Promise<void> {
+  const collab = deps.collab;
+  if (!collab) return;
+  const names = await speakerNames(deps.db, meetingId);
+  if (!names.size) return;
+  const row = await meetingMapRow(deps.db, meetingId);
+  if (!row || row.deletedAt) return;
+  await deps.mapWrites.run(row.id, async () => {
+    const now = await meetingMapRow(deps.db, meetingId);
+    if (!now || now.deletedAt || now.id !== row.id) return;
+    await collab.editMap(row.id, { userId: MEETING_AI_USER_ID, kind: "ai" }, (doc) => {
+      // plan first against the live doc, then write in one transaction that never throws
+      const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+      const plan: { m: Y.Map<unknown>; text?: string; note?: string }[] = [];
+      for (const m of nodes.values()) {
+        if (!isAiOwned(m)) continue;
+        const text = m.get("text");
+        const note = m.get("note");
+        const p: (typeof plan)[number] = { m };
+        if (typeof text === "string") {
+          const t = renameSpeakerTokens(text, names).slice(0, MAX_TEXT);
+          if (t !== text) p.text = t;
+        }
+        if (typeof note === "string") {
+          const n = renameSpeakerTokens(note, names).slice(0, MAX_NOTE);
+          if (n !== note) p.note = n;
+        }
+        if (p.text !== undefined || p.note !== undefined) plan.push(p);
+      }
+      if (!plan.length) return;
+      doc.transact(() => {
+        for (const p of plan) {
+          try {
+            if (p.text !== undefined) {
+              p.m.set("text", p.text);
+              // the stamper clears a flag on a text change unless the flag is written in the same transaction
+              const flag = p.m.get(FLAG_KEY) as { reason: string } | null | undefined;
+              if (flag) p.m.set(FLAG_KEY, { ...flag });
+            }
+            if (p.note !== undefined) p.m.set("note", p.note);
+          } catch (e) {
+            console.error(`[meetings] ${meetingId} speaker rename skipped a node`, e);
+          }
+        }
+      });
+    });
   });
 }
