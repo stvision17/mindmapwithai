@@ -29,7 +29,7 @@ export const user = pgTable("user", {
   mustChangePassword: boolean("must_change_password").default(false).notNull(),
   contactEmail: text("contact_email"),
   phone: text("phone"),
-  theme: text("theme", { enum: ["default", "kids"] }).default("default").notNull(),
+  theme: text("theme", { enum: ["white", "dark", "mix"] }).default("white").notNull(),
 });
 
 export const session = pgTable("session", {

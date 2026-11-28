@@ -117,13 +117,13 @@ test("capture editor screenshots", async ({ browser }, info) => {
   await shot(page, "presence");
   await bobCtx.close();
 
-  // 3) Kids theme.
-  await req.patch("/api/account/profile", { data: { theme: "kids" } });
+  // 3) Dark theme.
+  await req.patch("/api/account/profile", { data: { theme: "dark" } });
   await openMap(page, mapId);
   await node(page, "엉뚱한 아이디어").click();
   await settle(page);
-  await shot(page, "editor-kids");
-  await req.patch("/api/account/profile", { data: { theme: "default" } });
+  await shot(page, "editor-dark");
+  await req.patch("/api/account/profile", { data: { theme: "white" } });
 
   // 4) Viewer.
   await req.post("/api/invites/map", { data: { mapId, username: E2E_USERS.bob.username, role: "viewer" } });
