@@ -1,3 +1,4 @@
+import { assertMeetingsEnabled } from "@/server/meetings/flag";
 import { requireUser } from "@/server/auth/session";
 import { getAuth } from "@/server/auth/auth";
 import { errorResponse } from "@/server/api";
@@ -15,6 +16,7 @@ type Ctx = { params: Promise<{ id: string }> };
  */
 export async function POST(req: Request, { params }: Ctx) {
   try {
+    assertMeetingsEnabled();
     const me = await requireUser(req.headers);
     const { id } = await params;
     const body = await issueAudioToken(getRuntime().db, collabSecret(getAuth()), me, id);
