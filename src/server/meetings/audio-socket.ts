@@ -12,6 +12,13 @@ import { BYTES_PER_SEC, assembleWav, audioStale, storeChunk, storedSeqs } from "
 import { normalizeTheme } from "@/lib/theme";
 import { publish, type MeetingEvent, type SegmentDto } from "./events";
 import type { LiveStt, SttClient, SttSegment } from "./stt-client";
+import type { CollabHandle } from "@/server/runtime";
+import type { KeyedQueue } from "@/server/mcp/tools";
+import type { AiClient } from "@/server/ai/client";
+import { getAi } from "@/server/ai/runtime";
+import { meetingsEnabled } from "./flag";
+import { ensureMeetingMap } from "./map";
+import { generateInterimReport, interimPeriodMs, startInterimTimer, stopInterimTimer } from "./ai";
 
 export interface MeetingAudioDeps {
   db: DB;
@@ -29,6 +36,18 @@ export interface MeetingAudioDeps {
   assemble?: typeof assembleWav;
   /** First delay (ms) before retrying restart recovery when the DB is not reachable yet (doubles up to 30 s; default 2 s). */
   dbRetryMs?: number;
+  /**
+   * Meeting AI (server.ts passes these when meetings are on). With `mapWrites` set and meetingsEnabled(): the first
+   * `ready → recording` creates the meeting map, and each recording meeting gets one interim timer. Absent = neither.
+   */
+  collab?: CollabHandle | null;
+  mapWrites?: KeyedQueue;
+  /** AI clients read at tick time (default the process-wide getAi()). */
+  aiClients?: () => { api: AiClient | null; cli: AiClient | null };
+  /** Tests: interim period (default meeting.interimMinutes, or MEETING_INTERIM_SEC with STT_FAKE=1). */
+  interimMs?: number;
+  /** Tests: replaces the interim run (default generateInterimReport). */
+  interimTick?: (meetingId: string) => Promise<unknown>;
 }
 
 export interface MeetingAudioHandle {
@@ -129,6 +148,8 @@ interface State {
   /** Sockets that were already sent `limit` / `stop: limit`. */
   sentLimit: WeakSet<WebSocket>;
   sentStop: WeakSet<WebSocket>;
+  /** meeting.mapId (status events carry it); set once the meeting map is created. */
+  mapId: string | null;
 }
 
 type Reject = { code: number; reason: string };
@@ -154,6 +175,18 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   const assemble = deps.assemble ?? assembleWav;
   const secret = () => deps.secret ?? process.env.BETTER_AUTH_SECRET ?? "";
   const states = new Map<string, State>();
+  /** Meeting AI is wired (server.ts) and the feature is on: map creation + interim timers. */
+  const meetingAiOn = () => !!deps.mapWrites && meetingsEnabled();
+  const interimTick =
+    deps.interimTick ??
+    ((id: string) => {
+      const ai = deps.aiClients?.() ?? getAi();
+      return generateInterimReport({ db, api: ai.api, cli: ai.cli, collab: deps.collab ?? null, mapWrites: deps.mapWrites!, now }, id);
+    });
+  const ensureInterimTimer = (id: string) => {
+    if (!meetingAiOn() || destroyed) return;
+    startInterimTimer(id, async () => deps.interimMs ?? (await interimPeriodMs(db)), () => interimTick(id));
+  };
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   const alive = new WeakMap<WebSocket, boolean>();
   let destroyed = false;
@@ -188,7 +221,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   }
 
   function publishStatus(s: State, status: MeetingStatus, progress = 0, error?: string) {
-    const e: MeetingEvent = { type: "status", status, progress, sttLive: s.sttLive, deviceConnected: !!s.socket };
+    const e: MeetingEvent = { type: "status", status, progress, sttLive: s.sttLive, deviceConnected: !!s.socket, mapId: s.mapId };
     if (error) e.error = error;
     if (s.mode === "recording") e.remainingSec = remainingSec(s);
     publish(s.id, e);
@@ -232,6 +265,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       hotwords: names.map((n) => n.name.trim()).filter(Boolean),
       sentLimit: new WeakSet(),
       sentStop: new WeakSet(),
+      mapId: m.mapId,
     };
   }
 
@@ -357,6 +391,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       throw e;
     }
     s.mode = "finished";
+    stopInterimTimer(s.id); // all three ways to finish (client, limit, lost device) come through here
     s.lastSeq = last;
     s.stopAt = null;
     s.ending = false;
@@ -559,6 +594,12 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     const s = await newState({ ...m, status: "recording", startedAt: at, limitSec, sttLiveAvailable: true }, "recording");
     s.limits = limits;
     states.set(m.id, s);
+    if (meetingAiOn()) {
+      // the first ready → recording creates the meeting map (fire-and-forget; ensureMeetingMap logs failures)
+      void ensureMeetingMap(db, m.id, { fallbackUserId: userId }).then((mapId) => {
+        if (mapId) s.mapId = mapId;
+      });
+    }
     return s;
   }
 
@@ -639,6 +680,8 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     }
     publishStatus(s, "recording");
     checkLimit(s);
+    // one timer per meeting: a reconnect or replaced socket reuses it; after a restart the first attach starts it
+    ensureInterimTimer(s.id);
     if (!s.live && !s.liveOpening && s.sttLive) {
       s.liveOpening = true; // set now so a fast reconnect does not queue a second open
       void run(s, () => openLive(s));
@@ -819,7 +862,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
 
   function statusEvent(m: Meeting): MeetingEvent {
     const s = states.get(m.id);
-    const e: MeetingEvent = { type: "status", status: m.status, progress: m.progress, sttLive: m.sttLiveAvailable };
+    const e: MeetingEvent = { type: "status", status: m.status, progress: m.progress, sttLive: m.sttLiveAvailable, mapId: m.mapId };
     if (m.error) e.error = m.error;
     if (m.status === "recording") {
       e.deviceConnected = !!s?.socket;
@@ -830,6 +873,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
 
   async function destroy() {
     destroyed = true;
+    for (const id of states.keys()) stopInterimTimer(id);
     clearInterval(ticker);
     clearInterval(pinger);
     for (const ws of wss.clients) ws.close(1001, "SHUTDOWN");

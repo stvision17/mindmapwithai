@@ -1,6 +1,43 @@
 import { parseOutline } from "@/lib/mindmap/outline";
 import type { AiClient, AiRequest, AiSearchRequest, AiSearchResult } from "./client";
 
+const EMPTY_DELTA = { add: [], rewrite: [], remove: [], flags: [] };
+
+/**
+ * Meeting minutes (AI_FAKE=1):
+ * - interim: a fixed report, plus one branch `테스트 주제 <n>` under the root (n = the topics already in the map
+ *   + 1), flagged "테스트 확인", covering lines 1–1.
+ * - final: a fixed report, a review with one `fix` (the first word of line 1 → "<word>(수정)") and a delta that
+ *   rewrites `테스트 주제 1` to `테스트 주제 1 (정리)` (ids and `seen` from the outline in the prompt).
+ * - the merge of a long meeting's parts: the fixed final report.
+ */
+function fakeMeeting(feature: "meeting_interim" | "meeting_final", prompt: string): unknown {
+  const outline = /<map>\n([\s\S]*?)\n<\/map>/.exec(prompt)?.[1] ?? "";
+  const lines = outline
+    .split("\n")
+    .map((l) => /^\s*\[([^\]]+)\] \((ai|사람)\) (.*)$/.exec(l))
+    .filter((m): m is RegExpExecArray => !!m);
+  if (feature === "meeting_interim") {
+    const root = lines[0]?.[1];
+    const n = lines.filter((m) => /^테스트 주제 \d+/.test(m[3])).length + 1;
+    return {
+      report: { summary: ["테스트 중간 요약"], decisions: ["테스트 결정"], todos: [{ task: "테스트 할 일" }] },
+      delta: root
+        ? { ...EMPTY_DELTA, add: [{ ref: "t", parent: root, text: `테스트 주제 ${n}`, lines: { from: 1, to: 1 }, flag: "테스트 확인" }] }
+        : EMPTY_DELTA,
+    };
+  }
+  const report = { summary: ["테스트 최종 요약"], decisions: ["테스트 결정"], todos: [{ task: "테스트 할 일" }] };
+  if (prompt.includes("<part_reports>")) return { report };
+  const first = /^1\. \[[^\]]*\] (\S+)/m.exec(prompt)?.[1];
+  const topic = lines.find((m) => m[3] === "테스트 주제 1");
+  return {
+    report,
+    review: first ? [{ kind: "fix", line: 1, original: first, suggestion: `${first}(수정)`, reason: "테스트 수정" }] : [],
+    delta: topic ? { ...EMPTY_DELTA, rewrite: [{ id: topic[1], seen: "테스트 주제 1", text: "테스트 주제 1 (정리)" }] } : EMPTY_DELTA,
+  };
+}
+
 /**
  * Deterministic stand-in used when AI_FAKE=1 (e2e): no network, no CLI. Answers are
  * derived from the prompt so previews and "apply" can be checked end to end.
@@ -69,6 +106,10 @@ export function createFakeAiClient(): AiClient {
           break;
         case "document":
           answer = { markdown: `# ${parseOutline(map)[0]?.text ?? "맵"}\n\n가짜 문서입니다.` };
+          break;
+        case "meeting_interim":
+        case "meeting_final":
+          answer = fakeMeeting(req.feature, req.prompt);
           break;
         default:
           answer = { ok: true };

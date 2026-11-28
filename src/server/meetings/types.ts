@@ -14,6 +14,8 @@ export type ReviewItem = {
   id: string;
   kind: "flag" | "fix";
   segmentId: string;
+  /** The segment's seq: a re-run replaces the final segments (new ids), and the item follows its seq. */
+  seq: number;
   original: string;
   suggestion?: string;
   reason: string;
@@ -29,6 +31,8 @@ export type DeltaDropReason =
   | "stale"
   | "cap"
   | "invalid"
+  /** An add whose text repeats a sibling's under the same parent. */
+  | "duplicate"
   | "map-full";
 
 export type DeltaResult = {

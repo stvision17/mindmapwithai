@@ -24,6 +24,7 @@ export async function GET(req: Request, { params }: Ctx) {
       status: m.status,
       progress: m.progress,
       sttLive: m.sttLiveAvailable,
+      mapId: m.mapId,
     };
     const enc = new TextEncoder();
     let cleanup = () => {};

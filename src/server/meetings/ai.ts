@@ -1,0 +1,524 @@
+import { createHash } from "node:crypto";
+import { and, asc, eq, gt } from "drizzle-orm";
+import * as Y from "yjs";
+import { z } from "zod";
+import type { DB } from "@/server/db/client";
+import { meeting, meetingAttendee, meetingReport, meetingSegment } from "@/server/db/schema";
+import { AppError } from "@/server/errors";
+import type { CollabHandle } from "@/server/runtime";
+import type { KeyedQueue } from "@/server/mcp/tools";
+import type { AiClient } from "@/server/ai/client";
+import { EFFORT, SYSTEM_PROMPTS } from "@/server/ai/branch";
+import { MAX_OUTLINE_CHARS, modelFor, runAiCall } from "@/server/ai/service";
+import { currentState } from "@/server/services/versions";
+import { getTree, type TreeNode } from "@/lib/mindmap/doc";
+import { publish } from "./events";
+import { ensureMeetingMap, meetingMapRow } from "./map";
+import { isAiOwned, MapDeltaSchema, type MapDelta } from "./map-delta";
+import { writeMeetingMap } from "./map-writer";
+import { meetingSettings, type Meeting } from "./service";
+import type { DeltaResult, MeetingReport, ReviewItem } from "./types";
+
+/**
+ * Meeting AI: the interim report + live meeting map refresh (one call), and the final report + transcript review +
+ * final map delta. server.ts module graph only (carry-in d): reached from the audio socket's interim timer and the
+ * job queue's onTranscribed, never from a Next route (tests/unit/meeting-map-graph.test.ts).
+ *
+ * Billing: every call is charged (quota, ai_call_log) to the meeting creator; the map is written as `meeting-ai`.
+ * Quota is counted per model call (a long final pass with 3 parts + the merge counts 4).
+ */
+export type MeetingAiDeps = {
+  db: DB;
+  api: AiClient | null;
+  cli: AiClient | null;
+  collab: CollabHandle | null;
+  mapWrites: KeyedQueue;
+  now?: () => Date;
+};
+
+/** Status note when an interim report was skipped for quota or credit ("AI 사용량이 모두 소진되었습니다"). */
+export const AI_SPENT_NOTE = "AI 사용량이 모두 소진되었습니다";
+/**
+ * Final reports per meeting (AI cost bound, carry 7b). Each re-run (「받아쓰기 요청」, late audio) with a changed
+ * transcript makes one; past the bound the transcript is still replaced but the report and map stay as they are.
+ * 5 = the first pass plus four re-runs: a Sonnet final costs roughly $0.05–0.50, so a meeting stays under ~$2.5.
+ */
+export const MAX_FINAL_REPORTS = 5;
+/** A final transcript longer than this (prompt lines) is reported in 20-minute parts, then merged. */
+export const FINAL_PART_CHARS = 40_000;
+export const FINAL_PART_MS = 20 * 60_000;
+/** New live transcript span an interim needs (0 with STT_FAKE=1). */
+export const MIN_INTERIM_SPAN_MS = 30_000;
+/** Lines sent to one interim; the rest waits for the next tick (interimThroughMs moves to the last line sent). */
+const MAX_INTERIM_LINES = 300;
+const MAX_INTERIM_CHARS = 20_000;
+const MAX_REVIEW_ITEMS = 100;
+const MAX_REASON = 200;
+const EMPTY_REPORT: MeetingReport = { summary: [], decisions: [], todos: [] };
+
+// ── wire schemas (structured outputs: no tuples, no numeric/string/array constraints) ──────────────────
+
+const WireLines = z.object({ from: z.number(), to: z.number() });
+const WireDelta = z.object({
+  add: z.array(
+    z.object({
+      ref: z.string(),
+      parent: z.string(),
+      text: z.string(),
+      note: z.string().optional(),
+      lines: WireLines,
+      flag: z.string().optional(),
+    }),
+  ),
+  rewrite: z.array(
+    z.object({ id: z.string(), seen: z.string(), text: z.string().optional(), note: z.string().optional(), lines: WireLines.optional() }),
+  ),
+  remove: z.array(z.object({ id: z.string(), seen: z.string() })),
+  flags: z.array(z.object({ id: z.string(), reason: z.string().nullable() })),
+});
+const WireReport = z.object({
+  summary: z.array(z.string()),
+  decisions: z.array(z.string()),
+  todos: z.array(z.object({ task: z.string(), owner: z.string().optional(), due: z.string().optional() })),
+});
+const WireReview = z.array(
+  z.object({
+    kind: z.enum(["flag", "fix"]),
+    line: z.number(),
+    original: z.string(),
+    suggestion: z.string().optional(),
+    reason: z.string(),
+  }),
+);
+export const InterimSchema = z.object({ report: WireReport, delta: WireDelta });
+export const FinalSchema = z.object({ report: WireReport, review: WireReview, delta: WireDelta });
+export const MergeSchema = z.object({ report: WireReport });
+type WireDeltaT = z.infer<typeof WireDelta>;
+
+// ── helpers ──────────────────────────────────────────────────────────────────────────────────────────
+
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+const cut = (s: string, n: number) => oneLine(s).slice(0, n).trim();
+
+/** `mm:ss` of a transcript time (minutes may pass 99 on very long meetings). */
+export function mmss(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function cleanReport(r: z.infer<typeof WireReport>): MeetingReport {
+  const list = (xs: string[], max: number) => xs.map((x) => cut(x, 300)).filter(Boolean).slice(0, max);
+  return {
+    summary: list(r.summary, 20),
+    decisions: list(r.decisions, 30),
+    todos: r.todos
+      .map((t) => {
+        const task = cut(t.task, 300);
+        const owner = t.owner ? cut(t.owner, 60) : "";
+        const due = t.due ? cut(t.due, 60) : "";
+        return { task, ...(owner ? { owner } : {}), ...(due ? { due } : {}) };
+      })
+      .filter((t) => t.task)
+      .slice(0, 50),
+  };
+}
+
+function toDelta(w: WireDeltaT): MapDelta {
+  return MapDeltaSchema.parse({
+    add: w.add.map((a) => ({ ...a, lines: [a.lines.from, a.lines.to] })),
+    rewrite: w.rewrite.map((r) => ({ ...r, lines: r.lines ? [r.lines.from, r.lines.to] : undefined })),
+    remove: w.remove,
+    flags: w.flags,
+  });
+}
+
+const deltaEmpty = (d: MapDelta) => !d.add.length && !d.rewrite.length && !d.remove.length && !d.flags.length;
+
+/**
+ * The map as the AI sees it: `[<id>] (ai|사람) text`, indented two spaces per depth. `ai` only for AI-owned nodes
+ * (isAiOwned); every other node, the root included, is `(사람)` (protected).
+ */
+export function meetingOutline(doc: Y.Doc): string {
+  const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+  let tree: TreeNode;
+  try {
+    tree = getTree(doc);
+  } catch {
+    return "";
+  }
+  const out: string[] = [];
+  const walk = (n: TreeNode, depth: number) => {
+    const m = nodes.get(n.id);
+    out.push(`${"  ".repeat(depth)}[${n.id}] (${m && isAiOwned(m) ? "ai" : "사람"}) ${oneLine(n.text)}`);
+    for (const c of n.children) walk(c, depth + 1);
+  };
+  walk(tree, 0);
+  return out.join("\n");
+}
+
+/** The meeting map's outline, or null when there is no live map (none, trashed, empty or too large). */
+async function loadOutline(deps: MeetingAiDeps, meetingId: string): Promise<string | null> {
+  const row = await meetingMapRow(deps.db, meetingId);
+  if (!row || row.deletedAt) return null;
+  const state = await currentState(deps.db, deps.collab, row.id);
+  if (!state) return null;
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, state);
+  const outline = meetingOutline(doc);
+  doc.destroy();
+  if (!outline) return null;
+  if (outline.length > MAX_OUTLINE_CHARS) {
+    console.warn(`[meetings] ${meetingId} meeting map too large for the AI: no map changes this time`);
+    return null;
+  }
+  return outline;
+}
+
+function buildPrompt(p: { lines: string[]; report: MeetingReport | null; outline: string | null; extra?: string[] }): string {
+  return [
+    `<transcript>\n${p.lines.join("\n")}\n</transcript>`,
+    `<report>\n${JSON.stringify(p.report ?? EMPTY_REPORT)}\n</report>`,
+    `<map>\n${p.outline ?? "(no map)"}\n</map>`,
+    ...(p.outline ? [] : ["There is no meeting map: return an empty delta."]),
+    ...(p.extra ?? []),
+  ].join("\n\n");
+}
+
+const isRecording = (m: Pick<Meeting, "status" | "endedAt" | "deletedAt"> | undefined) =>
+  !!m && !m.deletedAt && m.status === "recording" && !m.endedAt;
+
+async function reportRow(db: DB, meetingId: string) {
+  const [r] = await db.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
+  return r ?? null;
+}
+
+const minSpanMs = () => (process.env.STT_FAKE === "1" ? 0 : MIN_INTERIM_SPAN_MS);
+
+// ── interim ──────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * One interim report + live map refresh (one `meeting_interim` call). null (no AI call, no write) when the
+ * meeting is not recording, nothing new arrived since `interimThroughMs`, the new span is under 30 s (0 with
+ * STT_FAKE=1), the creator is gone, or quota/credit is spent (then a status note is published and the lines wait).
+ * After the call the report is saved and published even if the meeting stopped meanwhile; the map delta is applied
+ * only while it is still recording.
+ */
+export async function generateInterimReport(
+  deps: MeetingAiDeps,
+  meetingId: string,
+): Promise<{ report: MeetingReport; map: DeltaResult | null } | null> {
+  const { db } = deps;
+  const [m] = await db.select().from(meeting).where(eq(meeting.id, meetingId)).limit(1);
+  if (!isRecording(m)) return null;
+  const rep = await reportRow(db, meetingId);
+  const through = rep?.interimThroughMs ?? 0;
+  const fresh = await db
+    .select()
+    .from(meetingSegment)
+    .where(and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, "live"), gt(meetingSegment.endMs, through)))
+    .orderBy(asc(meetingSegment.startMs), asc(meetingSegment.seq));
+  if (!fresh.length) return null;
+  const sent: typeof fresh = [];
+  let chars = 0;
+  for (const g of fresh) {
+    if (sent.length >= MAX_INTERIM_LINES || (sent.length && chars + g.text.length > MAX_INTERIM_CHARS)) break;
+    sent.push(g);
+    chars += g.text.length;
+  }
+  const last = sent[sent.length - 1];
+  if (last.endMs - sent[0].startMs < minSpanMs()) return null;
+  if (!m.createdBy) {
+    console.warn(`[meetings] ${meetingId} interim skipped: the meeting has no creator to bill`);
+    return null;
+  }
+  const outline = await loadOutline(deps, meetingId);
+  const prompt = buildPrompt({
+    lines: sent.map((g, i) => `${i + 1}. [${mmss(g.startMs)}] ${oneLine(g.text)}`),
+    report: rep?.interim ?? null,
+    outline,
+    extra: ["Return the updated report and a small map delta for these new lines."],
+  });
+  const model = await modelFor(db, "meeting_interim");
+  let out: z.infer<typeof InterimSchema>;
+  try {
+    out = await runAiCall(deps, m.createdBy, "meeting_interim", (ai) =>
+      ai.generate({
+        feature: "meeting_interim",
+        model,
+        effort: EFFORT.meeting_interim,
+        system: SYSTEM_PROMPTS.meeting_interim,
+        prompt,
+        schema: InterimSchema,
+        maxTokens: 8000,
+      }),
+    );
+  } catch (e) {
+    if (e instanceof AppError && (e.code === "AI_EXHAUSTED" || e.code === "AI_LIMIT")) {
+      // recording goes on; the lines are not consumed, so the next tick covers them once AI is back
+      publish(meetingId, {
+        type: "status", status: m.status, progress: m.progress, sttLive: m.sttLiveAvailable, mapId: m.mapId, note: AI_SPENT_NOTE,
+      });
+      return null;
+    }
+    throw e;
+  }
+
+  const report = cleanReport(out.report);
+  const throughMs = Math.max(through, last.endMs);
+  await db
+    .insert(meetingReport)
+    .values({ meetingId, interim: report, interimThroughMs: throughMs })
+    .onConflictDoUpdate({ target: meetingReport.meetingId, set: { interim: report, interimThroughMs: throughMs } });
+  publish(meetingId, { type: "interim", report });
+
+  const [now] = await db
+    .select({ status: meeting.status, endedAt: meeting.endedAt, deletedAt: meeting.deletedAt })
+    .from(meeting)
+    .where(eq(meeting.id, meetingId))
+    .limit(1);
+  if (!isRecording(now)) return { report, map: null }; // finished while the call ran: the delta is dropped
+  const delta = toDelta(out.delta);
+  if (!outline || deltaEmpty(delta)) return { report, map: null };
+  const map = await writeMeetingMap(deps, meetingId, delta, {
+    lineSpans: sent.map((g) => ({ startMs: g.startMs, endMs: g.endMs })),
+    mode: "live",
+  });
+  return { report, map };
+}
+
+// ── final ────────────────────────────────────────────────────────────────────────────────────────────
+
+type Seg = typeof meetingSegment.$inferSelect;
+
+/** Identity of a final transcript as STT wrote it (texts, times, speakers; not the names). */
+function transcriptHash(segs: Seg[]): string {
+  return createHash("sha256")
+    .update(JSON.stringify(segs.map((g) => [g.seq, g.startMs, g.endMs, g.speaker, g.text])))
+    .digest("hex");
+}
+
+/** Final transcript parts: one, or 20-minute windows when the prompt lines would pass FINAL_PART_CHARS. */
+function splitParts(segs: Seg[], lineOf: (g: Seg, i: number) => string): Seg[][] {
+  const total = segs.reduce((n, g, i) => n + lineOf(g, i).length + 1, 0);
+  if (total <= FINAL_PART_CHARS) return [segs];
+  const t0 = segs[0].startMs;
+  const parts = new Map<number, Seg[]>();
+  for (const g of segs) {
+    const k = Math.floor(Math.max(0, g.startMs - t0) / FINAL_PART_MS);
+    const list = parts.get(k);
+    if (list) list.push(g);
+    else parts.set(k, [g]);
+  }
+  return [...parts.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v);
+}
+
+/** Review items of one part: `line` names a line of that part; `original` must be in its segment, else dropped. */
+function reviewItems(w: z.infer<typeof WireReview>, part: Seg[]): ReviewItem[] {
+  const out: ReviewItem[] = [];
+  for (const r of w) {
+    if (!Number.isInteger(r.line) || r.line < 1 || r.line > part.length) continue;
+    const seg = part[r.line - 1];
+    const original = r.original.trim();
+    if (!original || !seg.text.includes(original)) continue;
+    const suggestion = r.suggestion?.trim() ?? "";
+    if (r.kind === "fix" && (!suggestion || suggestion === original)) continue;
+    out.push({
+      id: crypto.randomUUID(),
+      kind: r.kind,
+      segmentId: seg.id,
+      seq: seg.seq,
+      original,
+      ...(r.kind === "fix" ? { suggestion: suggestion.slice(0, 2000) } : {}),
+      reason: cut(r.reason, MAX_REASON),
+      state: "open",
+    });
+  }
+  return out;
+}
+
+/**
+ * Keeps the review of a report that is not regenerated (same transcript, or the cost bound) valid after the final
+ * segments were replaced: each item follows its seq to the new segment id; an accepted fix is applied again to the
+ * new (raw) text; an item whose words are no longer in its segment is dropped.
+ */
+async function carryReview(db: DB, meetingId: string, review: ReviewItem[], segs: Seg[]): Promise<void> {
+  if (!review.length) return;
+  const bySeq = new Map(segs.map((g) => [g.seq, g]));
+  const texts = new Map<string, string>();
+  const kept: ReviewItem[] = [];
+  for (const item of review) {
+    const seg = typeof item.seq === "number" ? bySeq.get(item.seq) : undefined;
+    if (!seg) continue;
+    const text = texts.get(seg.id) ?? seg.text;
+    if (item.kind === "fix" && item.state === "accepted" && item.suggestion) {
+      if (text.includes(item.original)) texts.set(seg.id, text.replace(item.original, item.suggestion));
+      else if (!text.includes(item.suggestion)) continue;
+    } else if (!text.includes(item.original)) continue;
+    kept.push({ ...item, segmentId: seg.id });
+  }
+  await db.transaction(async (tx) => {
+    for (const [id, text] of texts) await tx.update(meetingSegment).set({ text }).where(eq(meetingSegment.id, id));
+    await tx.update(meetingReport).set({ review: kept }).where(eq(meetingReport.meetingId, meetingId));
+  });
+}
+
+/**
+ * The final report (queue onTranscribed; also every 「받아쓰기 요청」 re-run). Order:
+ * 1. The first final pass (no final report yet) creates the meeting map when it has none: an upload meeting gets
+ *    its map here. A re-run never recreates a map the user deleted.
+ * 2. Same transcript as the last report (hash) → no AI call; past MAX_FINAL_REPORTS → no AI call (logged). Either
+ *    way the review follows the new segment ids.
+ * 3. One `meeting_final` call ({report, review, delta}) per part; each part's delta is applied (mode final, same
+ *    protection rule) before the next part, which re-reads the outline. Several parts end with a merge call.
+ * 4. The report and review are replaced, never appended.
+ * An AI failure throws (the queue sets `done` + REPORT_FAILED_MESSAGE): with one part the map is untouched; with
+ * several, the deltas of the parts already done stay (each was a complete, validated write).
+ */
+export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string): Promise<void> {
+  const { db } = deps;
+  const [m] = await db.select().from(meeting).where(eq(meeting.id, meetingId)).limit(1);
+  if (!m || m.deletedAt) return;
+  const rep = await reportRow(db, meetingId);
+  if (!rep?.final) await ensureMeetingMap(db, meetingId);
+  const segs = await db
+    .select()
+    .from(meetingSegment)
+    .where(and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, "final")))
+    .orderBy(asc(meetingSegment.seq));
+  const hash = transcriptHash(segs);
+  const runs = rep?.finalRuns ?? 0;
+  if (rep?.final && rep.finalHash === hash) return void (await carryReview(db, meetingId, rep.review, segs));
+  if (runs >= MAX_FINAL_REPORTS) {
+    console.warn(`[meetings] ${meetingId} final report not regenerated: ${MAX_FINAL_REPORTS} reports already made`);
+    if (rep) await carryReview(db, meetingId, rep.review, segs);
+    return;
+  }
+  if (!segs.length) {
+    await saveFinal(db, meetingId, EMPTY_REPORT, [], hash, runs);
+    return;
+  }
+  if (!m.createdBy) throw new AppError("AI_UNAVAILABLE", "회의를 만든 사람이 없어 보고서를 만들 수 없어요");
+  const billTo = m.createdBy;
+
+  const attendees = await db.select().from(meetingAttendee).where(eq(meetingAttendee.meetingId, meetingId));
+  const nameOf = new Map(attendees.map((a) => [a.id, a.name]));
+  const speaker = (sp: number | null) => {
+    if (sp === null || !Number.isInteger(sp)) return null;
+    const attendee = m.speakerMap[String(sp)];
+    return (attendee && nameOf.get(attendee)) || `화자${sp + 1}`;
+  };
+  const lineOf = (g: Seg, i: number) => {
+    const who = speaker(g.speaker);
+    return `${i + 1}. [${mmss(g.startMs)}${who ? ` ${who}` : ""}] ${oneLine(g.text)}`;
+  };
+  const parts = splitParts(segs, lineOf);
+  const model = await modelFor(db, "meeting_final");
+  const rerun = rep?.final
+    ? ["This is a re-run: the map already holds an earlier final pass. Update those (ai) branches instead of adding the same topics again."]
+    : [];
+  const call = <S extends z.ZodType>(prompt: string, schema: S) =>
+    runAiCall(deps, billTo, "meeting_final", (ai) =>
+      ai.generate({
+        feature: "meeting_final",
+        model,
+        effort: EFFORT.meeting_final,
+        system: SYSTEM_PROMPTS.meeting_final,
+        prompt,
+        schema,
+        maxTokens: 32_000,
+      }),
+    ) as Promise<z.infer<S>>;
+
+  const review: ReviewItem[] = [];
+  const partials: MeetingReport[] = [];
+  let current = rep?.final ?? rep?.interim ?? null;
+  for (const [k, part] of parts.entries()) {
+    const outline = await loadOutline(deps, meetingId);
+    const where = parts.length > 1 ? [`This is part ${k + 1} of ${parts.length} of the meeting; lines are numbered within the part.`] : [];
+    const out = await call(
+      buildPrompt({
+        lines: part.map(lineOf),
+        report: current,
+        outline,
+        extra: [...rerun, ...where, "The meeting is over: return the final report, the transcript review and the map delta."],
+      }),
+      FinalSchema,
+    );
+    const partial = cleanReport(out.report);
+    partials.push(partial);
+    current = partial;
+    review.push(...reviewItems(out.review, part));
+    const delta = toDelta(out.delta);
+    if (outline && !deltaEmpty(delta)) {
+      await writeMeetingMap(deps, meetingId, delta, {
+        lineSpans: part.map((g) => ({ startMs: g.startMs, endMs: g.endMs })),
+        mode: "final",
+      });
+    }
+  }
+  let report = partials[0];
+  if (parts.length > 1) {
+    const out = await call(
+      [
+        `<part_reports>\n${JSON.stringify(partials)}\n</part_reports>`,
+        "These are the reports of the meeting's consecutive parts. Merge them into one final report of the whole meeting (no new facts).",
+      ].join("\n\n"),
+      MergeSchema,
+    );
+    report = cleanReport(out.report);
+  }
+  await saveFinal(db, meetingId, report, review.slice(0, MAX_REVIEW_ITEMS), hash, runs + 1);
+}
+
+async function saveFinal(db: DB, meetingId: string, report: MeetingReport, review: ReviewItem[], hash: string, runs: number) {
+  const set = { final: report, review, finalHash: hash, finalRuns: runs };
+  await db.insert(meetingReport).values({ meetingId, ...set }).onConflictDoUpdate({ target: meetingReport.meetingId, set });
+}
+
+// ── interim timer (one per meeting, not per socket) ─────────────────────────────────────────────────────
+
+type InterimTimer = { handle: ReturnType<typeof setInterval> | null; busy: boolean };
+const timers = new Map<string, InterimTimer>();
+
+/** Interim period: `meeting.interimMinutes`; MEETING_INTERIM_SEC overrides it only with STT_FAKE=1 (e2e). */
+export async function interimPeriodMs(db: DB): Promise<number> {
+  const sec = Number(process.env.MEETING_INTERIM_SEC);
+  if (process.env.STT_FAKE === "1" && Number.isFinite(sec) && sec > 0) return sec * 1000;
+  return (await meetingSettings(db)).interimMinutes * 60_000;
+}
+
+/**
+ * Starts the meeting's interim timer unless it already runs (a reconnect or replaced socket reuses it). A tick is
+ * skipped while the previous run for that meeting is still in flight.
+ */
+export function startInterimTimer(meetingId: string, periodMs: () => Promise<number>, tick: () => Promise<unknown>): void {
+  if (timers.has(meetingId)) return;
+  const t: InterimTimer = { handle: null, busy: false };
+  timers.set(meetingId, t);
+  periodMs()
+    .then((ms) => {
+      if (timers.get(meetingId) !== t) return; // stopped meanwhile
+      t.handle = setInterval(() => {
+        if (t.busy) return;
+        t.busy = true;
+        tick()
+          .catch((e) => console.error(`[meetings] ${meetingId} interim report failed`, e))
+          .finally(() => void (t.busy = false));
+      }, ms);
+      t.handle.unref?.();
+    })
+    .catch((e) => {
+      console.error(`[meetings] ${meetingId} interim timer not started`, e);
+      if (timers.get(meetingId) === t) timers.delete(meetingId);
+    });
+}
+
+/** Stops the meeting's interim timer (finish, shutdown). An in-flight run finishes; its delta is dropped. */
+export function stopInterimTimer(meetingId: string): void {
+  const t = timers.get(meetingId);
+  if (!t) return;
+  if (t.handle) clearInterval(t.handle);
+  timers.delete(meetingId);
+}
+
+export const hasInterimTimer = (meetingId: string) => timers.has(meetingId);

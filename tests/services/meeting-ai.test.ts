@@ -1,0 +1,734 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import WebSocket from "ws";
+import { and, asc, eq, isNull } from "drizzle-orm";
+import * as Y from "yjs";
+import type { DB } from "@/server/db/client";
+import type { SessionUser } from "@/server/auth/session";
+import { aiCallLog, map, meeting, meetingReport, meetingSegment, project, projectMember } from "@/server/db/schema";
+import { createAuth } from "@/server/auth/auth";
+import { setSetting } from "@/server/services/settings";
+import { AI_KEYS } from "@/server/ai/service";
+import { buildCliArgs } from "@/server/ai/cli";
+import { createFakeAiClient } from "@/server/ai/fake";
+import type { AiClient, AiRequest } from "@/server/ai/client";
+import { FLAG_KEY, SPAN_KEY, getTree, type TreeNode } from "@/lib/mindmap/doc";
+import { createKeyedQueue } from "@/server/mcp/handler";
+import type { CollabHandle } from "@/server/runtime";
+import { createMeeting, deleteMeeting } from "@/server/meetings/service";
+import { subscribe, type MeetingEvent } from "@/server/meetings/events";
+import { ensureMeetingMap, meetingMapRow } from "@/server/meetings/map";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
+import {
+  AI_SPENT_NOTE, FinalSchema, InterimSchema, MAX_FINAL_REPORTS, MergeSchema, generateFinalReport, generateInterimReport,
+  hasInterimTimer, type MeetingAiDeps,
+} from "@/server/meetings/ai";
+import { writeMeetingMap } from "@/server/meetings/map-writer";
+import { applyReview } from "@/server/meetings/review";
+import { createMeetingAudioServer, type MeetingAudioHandle } from "@/server/meetings/audio-socket";
+import { signMeetingToken } from "@/server/meetings/audio-auth";
+import { createFakeSttClient } from "@/server/meetings/stt-client";
+import { signCollabToken } from "@/server/collab/auth";
+import { POST as reviewPOST } from "@/app/api/meetings/[id]/review/[itemId]/route";
+import { createTestDb } from "../helpers/testDb";
+import { createProjectFor, createUser } from "../helpers/fixtures";
+import { TEST_SECRET, startCollab, waitFor, type CollabTestEnv } from "../helpers/collab";
+
+let db: DB;
+let env: CollabTestEnv;
+let owner: SessionUser;
+let editor: SessionUser;
+let projectId: string;
+let mapWrites: ReturnType<typeof createKeyedQueue>;
+const unsubs: (() => void)[] = [];
+const savedEnv = { fake: process.env.STT_FAKE, on: process.env.MEETINGS_ENABLED, dir: process.env.MEETING_DIR };
+
+const session = (u: { id: string; username: string | null; name: string }): SessionUser => ({
+  id: u.id, username: u.username ?? "", nickname: u.name, role: "user", mustChangePassword: false, theme: "white",
+});
+
+beforeEach(async () => {
+  delete process.env.STT_FAKE;
+  delete process.env.MEETINGS_ENABLED;
+  db = await createTestDb();
+  const auth = createAuth(db, { secret: TEST_SECRET, baseURL: "http://localhost:9194" });
+  owner = session(await createUser(db, { username: `own_${Math.random().toString(36).slice(2, 7)}` }));
+  editor = session(await createUser(db, { username: `ed_${Math.random().toString(36).slice(2, 7)}` }));
+  projectId = (await createProjectFor(db, owner.id, "P")).id;
+  await db.insert(projectMember).values({ projectId, userId: editor.id, role: "editor" });
+  env = await startCollab({ db, auth });
+  mapWrites = createKeyedQueue();
+});
+
+afterEach(async () => {
+  for (const off of unsubs.splice(0)) off();
+  await env.close();
+  for (const [k, v] of [["STT_FAKE", savedEnv.fake], ["MEETINGS_ENABLED", savedEnv.on], ["MEETING_DIR", savedEnv.dir]] as const) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
+
+/** Wraps an AiClient: records every request. */
+function counted(inner: AiClient = createFakeAiClient()) {
+  const calls: AiRequest<unknown>[] = [];
+  const client: AiClient = {
+    async generate<T>(req: AiRequest<T>): Promise<T> {
+      calls.push(req as AiRequest<unknown>);
+      return inner.generate(req);
+    },
+  };
+  return { client, calls };
+}
+
+/** An AiClient that answers `answer(req)` (schema-checked) once `release()` is called. */
+function blocking(answer: (req: AiRequest<unknown>) => unknown) {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let entered!: () => void;
+  const started = new Promise<void>((r) => (entered = r));
+  const calls: AiRequest<unknown>[] = [];
+  const client: AiClient = {
+    async generate<T>(req: AiRequest<T>): Promise<T> {
+      calls.push(req as AiRequest<unknown>);
+      entered();
+      await gate;
+      req.onUsage?.({ model: req.model, inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 });
+      return req.schema.parse(answer(req as AiRequest<unknown>));
+    },
+  };
+  return { client, calls, release, started };
+}
+
+/** Answers with `answer(req)`, schema-checked, and reports usage. */
+function scripted(answer: (req: AiRequest<unknown>, n: number) => unknown) {
+  const calls: AiRequest<unknown>[] = [];
+  const client: AiClient = {
+    async generate<T>(req: AiRequest<T>): Promise<T> {
+      calls.push(req as AiRequest<unknown>);
+      req.onUsage?.({ model: req.model, inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 });
+      return req.schema.parse(answer(req as AiRequest<unknown>, calls.length));
+    },
+  };
+  return { client, calls };
+}
+
+const deps = (api: AiClient | null, collab: CollabHandle | null = env.handle): MeetingAiDeps => ({
+  db, api, cli: null, collab, mapWrites,
+});
+
+const EMPTY_DELTA = { add: [], rewrite: [], remove: [], flags: [] };
+const REPORT = { summary: ["요약"], decisions: [], todos: [] };
+
+async function newMeeting(o: { title?: string; source?: "live" | "upload"; status?: "recording" | "done" } = {}) {
+  const m = await createMeeting(db, owner, {
+    projectId, title: o.title ?? "주간회의", source: o.source ?? "live", attendees: [{ name: "김철수" }, { name: "이영희" }],
+  });
+  await db.update(meeting).set({ status: o.status ?? "recording", startedAt: new Date() }).where(eq(meeting.id, m.id));
+  return m.id;
+}
+
+async function withMap(id: string) {
+  const mapId = await ensureMeetingMap(db, id);
+  if (!mapId) throw new Error("no map");
+  return mapId;
+}
+
+let liveSeq = 0;
+async function addLive(id: string, parts: [number, number, string][]) {
+  await db.insert(meetingSegment).values(
+    parts.map(([startMs, endMs, text]) => ({ meetingId: id, kind: "live" as const, seq: liveSeq++, startMs, endMs, text })),
+  );
+}
+
+async function setFinals(id: string, parts: [number, number, string, number | null][]) {
+  await db.delete(meetingSegment).where(and(eq(meetingSegment.meetingId, id), eq(meetingSegment.kind, "final")));
+  if (parts.length) {
+    await db.insert(meetingSegment).values(
+      parts.map(([startMs, endMs, text, speaker], seq) => ({ meetingId: id, kind: "final" as const, seq, startMs, endMs, text, speaker })),
+    );
+  }
+}
+
+const finals = async (id: string) =>
+  db.select().from(meetingSegment).where(and(eq(meetingSegment.meetingId, id), eq(meetingSegment.kind, "final"))).orderBy(asc(meetingSegment.seq));
+const reportOf = async (id: string) => (await db.select().from(meetingReport).where(eq(meetingReport.meetingId, id)))[0];
+const meetingRow = async (id: string) => (await db.select().from(meeting).where(eq(meeting.id, id)))[0];
+
+async function liveDoc(mapId: string): Promise<Y.Doc> {
+  const live = env.handle.getLiveState(mapId);
+  const state = live ?? (await db.select({ ydoc: map.ydoc }).from(map).where(eq(map.id, mapId)))[0].ydoc!;
+  const d = new Y.Doc();
+  Y.applyUpdate(d, state);
+  return d;
+}
+
+const flat = (t: TreeNode): TreeNode[] => [t, ...t.children.flatMap(flat)];
+const nodeNamed = async (mapId: string, text: string) => flat(getTree(await liveDoc(mapId))).find((n) => n.text === text);
+const texts = async (mapId: string) => flat(getTree(await liveDoc(mapId))).map((n) => n.text);
+
+function events(id: string) {
+  const list: MeetingEvent[] = [];
+  unsubs.push(subscribe(id, (e) => void list.push(e)));
+  return list;
+}
+
+/** A collab handle whose editMap calls are counted (and can be observed). */
+function spyCollab(inner: CollabHandle) {
+  const log: string[] = [];
+  const h: CollabHandle = {
+    ...inner,
+    editMap: async (mapId, actor, fn) => {
+      log.push(`start ${mapId}`);
+      await inner.editMap(mapId, actor, fn);
+      log.push(`end ${mapId}`);
+    },
+  };
+  return { handle: h, log };
+}
+
+/** Writes a node as an ai actor that is not the meeting AI (protected, like MCP Claude). */
+async function addProtected(mapId: string, parentText: string, text: string) {
+  await env.handle.editMap(mapId, { userId: owner.id, kind: "ai" }, (doc) => {
+    const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+    const parent = [...nodes.values()].find((n) => n.get("text") === parentText)!;
+    const m = new Y.Map<unknown>();
+    const id = crypto.randomUUID();
+    for (const [k, v] of Object.entries({ id, parentId: parent.get("id"), text, order: "z", collapsed: false, color: null, emoji: null, note: "", links: [] })) m.set(k, v);
+    nodes.set(id, m);
+  });
+}
+
+// ─────────────────────────────────────────────────────────────────────────────── report
+
+describe("meeting AI: reports", () => {
+  it("interim report saved and published", async () => {
+    const id = await newMeeting();
+    await withMap(id);
+    await addLive(id, [[0, 20_000, "예산을 논의합시다"], [20_000, 40_000, "다음 주까지 정리"]]);
+    const ev = events(id);
+    const ai = counted();
+    const r = await generateInterimReport(deps(ai.client), id);
+    expect(r?.report.summary.length).toBeGreaterThan(0);
+    const rep = await reportOf(id);
+    expect(rep.interim).toEqual(r!.report);
+    expect(rep.interimThroughMs).toBe(40_000);
+    expect(ev.some((e) => e.type === "interim" && JSON.stringify(e.report) === JSON.stringify(r!.report))).toBe(true);
+    // billed to the meeting creator, logged as meeting_interim
+    const logs = await db.select().from(aiCallLog);
+    expect(logs.map((l) => [l.userId, l.feature])).toEqual([[owner.id, "meeting_interim"]]);
+  });
+
+  it("interim skipped when nothing new", async () => {
+    const id = await newMeeting();
+    const mapId = await withMap(id);
+    await addLive(id, [[0, 40_000, "첫 안건"]]);
+    const ai = counted();
+    expect(await generateInterimReport(deps(ai.client), id)).not.toBeNull();
+    expect(ai.calls).toHaveLength(1);
+    const sv = Y.encodeStateVector(await liveDoc(mapId));
+    expect(await generateInterimReport(deps(ai.client), id)).toBeNull();
+    expect(ai.calls).toHaveLength(1);
+    expect(Y.encodeStateVector(await liveDoc(mapId))).toEqual(sv);
+  });
+
+  it("interim skipped under 30 s of new span unless STT_FAKE", async () => {
+    const id = await newMeeting();
+    await withMap(id);
+    await addLive(id, [[0, 5_000, "짧은 말"], [5_000, 10_000, "또 짧은 말"]]);
+    const ai = counted();
+    expect(await generateInterimReport(deps(ai.client), id)).toBeNull();
+    expect(ai.calls).toHaveLength(0);
+    process.env.STT_FAKE = "1";
+    expect(await generateInterimReport(deps(ai.client), id)).not.toBeNull();
+    expect(ai.calls).toHaveLength(1);
+  });
+
+  it("interim lines read `n. [mm:ss] text`; the outline marks ai and 사람 lines", async () => {
+    const id = await newMeeting();
+    const mapId = await withMap(id);
+    await addProtected(mapId, "회의: 주간회의", "사람 가지");
+    await addLive(id, [[65_000, 70_000, "첫 줄"], [70_000, 100_000, "둘째 줄"]]);
+    const ai = counted();
+    await generateInterimReport(deps(ai.client), id);
+    const p = ai.calls[0].prompt;
+    expect(p).toContain("1. [01:05] 첫 줄");
+    expect(p).toContain("2. [01:10] 둘째 줄");
+    expect(p).toMatch(/\[[^\]]+\] \(사람\) 회의: 주간회의/);
+    expect(p).toMatch(/ {2}\[[^\]]+\] \(사람\) 사람 가지/);
+    expect(p).toContain("<transcript>");
+    expect(ai.calls[0].feature).toBe("meeting_interim");
+    expect(ai.calls[0].model).toBe("claude-haiku-5-5");
+    expect(ai.calls[0].effort).toBe("low");
+  });
+
+  it("final report writes review; fix with non-matching original is dropped", async () => {
+    const id = await newMeeting({ status: "done" });
+    await setFinals(id, [[0, 5_000, "예산은 삼백만 원입니다", 0], [5_000, 9_000, "다음 회의는 월요일", 1]]);
+    const ai = scripted((req) => ({
+      report: { summary: ["예산 확정"], decisions: ["예산 300만 원"], todos: [{ task: "회의록 공유", owner: "김철수" }] },
+      review: [
+        { kind: "fix", line: 1, original: "삼백만 원", suggestion: "300만 원", reason: "숫자 표기" },
+        { kind: "fix", line: 2, original: "화요일", suggestion: "수요일", reason: "없는 말" },
+        { kind: "flag", line: 2, original: "월요일", reason: "날짜 확인" },
+      ],
+      delta: EMPTY_DELTA,
+      _feature: req.feature,
+    }));
+    await generateFinalReport(deps(ai.client), id);
+    const rep = await reportOf(id);
+    expect(rep.final).toEqual({ summary: ["예산 확정"], decisions: ["예산 300만 원"], todos: [{ task: "회의록 공유", owner: "김철수" }] });
+    const segs = await finals(id);
+    expect(rep.review.map((r) => [r.kind, r.segmentId, r.original, r.state])).toEqual([
+      ["fix", segs[0].id, "삼백만 원", "open"],
+      ["flag", segs[1].id, "월요일", "open"],
+    ]);
+    expect(ai.calls[0].feature).toBe("meeting_final");
+    expect(ai.calls[0].model).toBe("claude-sonnet-5-5");
+    expect(ai.calls[0].effort).toBe("medium");
+  });
+
+  it("accept fix updates segment text; revert restores", async () => {
+    const id = await newMeeting({ status: "done" });
+    await setFinals(id, [[0, 5_000, "예산을 논의했다", 0]]);
+    await generateFinalReport(deps(createFakeAiClient()), id);
+    const [item] = (await reportOf(id)).review;
+    expect(item.kind).toBe("fix");
+    const before = (await finals(id))[0].text;
+    await applyReview(db, owner, id, item.id, "accept");
+    const after = (await finals(id))[0].text;
+    expect(after).not.toBe(before);
+    expect(after).toContain(item.suggestion!);
+    expect((await reportOf(id)).review[0].state).toBe("accepted");
+    await applyReview(db, owner, id, item.id, "revert");
+    expect((await finals(id))[0].text).toBe(before);
+    expect((await reportOf(id)).review[0].state).toBe("reverted");
+    // a viewer may not, an unknown item is not found
+    const viewer = session(await createUser(db, { username: `vw_${Math.random().toString(36).slice(2, 7)}` }));
+    await db.insert(projectMember).values({ projectId, userId: viewer.id, role: "viewer" });
+    await expect(applyReview(db, viewer, id, item.id, "accept")).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(applyReview(db, owner, id, "nope", "accept")).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("exhausted credit skips interim without stopping", async () => {
+    const id = await newMeeting();
+    const mapId = await withMap(id);
+    await addLive(id, [[0, 40_000, "안건"]]);
+    await setSetting(db, AI_KEYS.exhausted, { since: new Date().toISOString() });
+    const ev = events(id);
+    const ai = counted();
+    const sv = Y.encodeStateVector(await liveDoc(mapId));
+    expect(await generateInterimReport(deps(ai.client), id)).toBeNull();
+    expect(ai.calls).toHaveLength(0);
+    expect(Y.encodeStateVector(await liveDoc(mapId))).toEqual(sv);
+    expect((await meetingRow(id)).status).toBe("recording");
+    expect(ev.some((e) => e.type === "status" && e.note === AI_SPENT_NOTE)).toBe(true);
+    // the lines are not consumed: once credit is back, the next tick covers them
+    await setSetting(db, AI_KEYS.exhausted, null);
+    expect(await generateInterimReport(deps(ai.client), id)).not.toBeNull();
+  });
+
+  it("long transcript is summarized in parts", async () => {
+    const id = await newMeeting({ status: "done" });
+    const mapId = await withMap(id);
+    // 50 minutes, about 60k characters: three 20-minute parts
+    const segs: [number, number, string, number | null][] = [];
+    for (let i = 0; i < 100; i++) segs.push([i * 30_000, i * 30_000 + 29_000, `${i}번째 발언 `.padEnd(600, "가"), 0]);
+    await setFinals(id, segs);
+    const ai = scripted((req, n) => {
+      if (req.prompt.includes("<part_reports>")) return { report: { summary: ["합친 요약"], decisions: [], todos: [] } };
+      const root = /\[([^\]]+)\] \(사람\) 회의: 주간회의/.exec(req.prompt)![1];
+      return {
+        report: { summary: [`부분 ${n}`], decisions: [], todos: [] },
+        review: [],
+        delta: { ...EMPTY_DELTA, add: [{ ref: "a", parent: root, text: `부분 ${n}`, lines: { from: 1, to: 2 } }] },
+      };
+    });
+    await generateFinalReport(deps(ai.client), id);
+    expect(ai.calls).toHaveLength(4);
+    // each part sees the map after the previous part's delta
+    expect(ai.calls[1].prompt).toContain("(ai) 부분 1");
+    expect(ai.calls[2].prompt).toContain("(ai) 부분 2");
+    expect(ai.calls[3].prompt).toContain("<part_reports>");
+    expect((await texts(mapId)).filter((t) => t.startsWith("부분"))).toEqual(["부분 1", "부분 2", "부분 3"]);
+    expect((await reportOf(id)).final).toEqual({ summary: ["합친 요약"], decisions: [], todos: [] });
+    // part 2's lines are numbered from 1 again: its branch covers the part's first two lines
+    const second = (await nodeNamed(mapId, "부분 2"))!;
+    expect(second.meetingSpan).toEqual({ startMs: 40 * 30_000, endMs: 41 * 30_000 + 29_000 });
+  });
+
+  it("a re-run with the same final text makes no AI call and keeps accepted fixes", async () => {
+    const id = await newMeeting({ status: "done" });
+    await setFinals(id, [[0, 5_000, "예산을 논의했다", 0]]);
+    const ai = counted();
+    await generateFinalReport(deps(ai.client), id);
+    const [item] = (await reportOf(id)).review;
+    await applyReview(db, owner, id, item.id, "accept");
+    // a re-run re-transcribes: same raw text, new segment ids
+    await setFinals(id, [[0, 5_000, "예산을 논의했다", 0]]);
+    await generateFinalReport(deps(ai.client), id);
+    expect(ai.calls).toHaveLength(1);
+    const segs = await finals(id);
+    const rep = await reportOf(id);
+    expect(rep.review[0].segmentId).toBe(segs[0].id);
+    expect(rep.review[0].state).toBe("accepted");
+    expect(segs[0].text).toContain(item.suggestion!);
+    expect(rep.finalRuns).toBe(1);
+  });
+
+  it(`final reports stop after ${MAX_FINAL_REPORTS} runs per meeting (cost bound)`, async () => {
+    const id = await newMeeting({ status: "done" });
+    const ai = counted();
+    for (let i = 0; i < MAX_FINAL_REPORTS + 2; i++) {
+      await setFinals(id, [[0, 5_000, `다른 내용 ${i}`, 0]]);
+      await generateFinalReport(deps(ai.client), id);
+    }
+    expect(ai.calls).toHaveLength(MAX_FINAL_REPORTS);
+    expect((await reportOf(id)).finalRuns).toBe(MAX_FINAL_REPORTS);
+  });
+
+  it("the meeting schemas stay structured-output and CLI compatible (no tuples or constraints)", () => {
+    for (const schema of [InterimSchema, FinalSchema, MergeSchema]) {
+      const args = buildCliArgs({ feature: "meeting_final", model: "claude-sonnet-5-5", system: "s", prompt: "p", schema, effort: "low" } as AiRequest<unknown>);
+      const json = args[args.indexOf("--json-schema") + 1];
+      expect(json).not.toMatch(/prefixItems|maxLength|minLength|minimum|maximum|maxItems|"minItems":[2-9]|oneOf/);
+    }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────── map
+
+describe("meeting AI: the meeting map", () => {
+  it("interim call returns report and delta in one AI call", async () => {
+    const id = await newMeeting();
+    const mapId = await withMap(id);
+    await addLive(id, [[3_000, 9_000, "첫 줄"], [9_000, 40_000, "둘째 줄"]]);
+    const ai = counted();
+    const r = await generateInterimReport(deps(ai.client), id);
+    expect(ai.calls).toHaveLength(1);
+    expect(r?.map?.added).toBe(1);
+    const n = (await nodeNamed(mapId, "테스트 주제 1"))!;
+    const raw = (await liveDoc(mapId)).getMap("nodes").get(n.id) as Y.Map<unknown>;
+    expect(raw.get("editedKind")).toBe("ai");
+    expect(raw.get("editedBy")).toBe(MEETING_AI_USER_ID);
+    expect(raw.get(SPAN_KEY)).toEqual({ startMs: 3_000, endMs: 9_000 });
+    expect(raw.get(FLAG_KEY)).toEqual({ reason: "테스트 확인" });
+    // the next interim adds the next topic
+    await addLive(id, [[40_000, 80_000, "셋째 줄"]]);
+    await generateInterimReport(deps(ai.client), id);
+    expect(await nodeNamed(mapId, "테스트 주제 2")).toBeTruthy();
+  });
+
+  it("a human edit made while the AI call runs survives", async () => {
+    const id = await newMeeting();
+    const mapId = await withMap(id);
+    await addLive(id, [[0, 40_000, "첫 안건"]]);
+    await generateInterimReport(deps(createFakeAiClient()), id);
+    const target = (await nodeNamed(mapId, "테스트 주제 1"))!;
+    await addLive(id, [[40_000, 80_000, "둘째 안건"]]);
+    const ai = blocking(() => ({
+      report: REPORT,
+      delta: { ...EMPTY_DELTA, rewrite: [{ id: target.id, seen: "테스트 주제 1", text: "AI가 고침" }] },
+    }));
+    const run = generateInterimReport(deps(ai.client), id);
+    await ai.started;
+    const c = env.connect(signCollabToken(TEST_SECRET, owner.id), mapId);
+    await waitFor(() => (c.doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(target.id), 8000, "client synced");
+    (c.doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(target.id)!.set("text", "사람이 고침");
+    await waitFor(async () => (await nodeNamed(mapId, "사람이 고침")) !== undefined, 8000, "human edit on the server");
+    ai.release();
+    const r = await run;
+    expect(r?.map?.rewritten).toBe(0);
+    expect(r?.map?.dropped.some((d) => d.id === target.id && (d.reason === "protected" || d.reason === "stale"))).toBe(true);
+    const raw = (await liveDoc(mapId)).getMap("nodes").get(target.id) as Y.Map<unknown>;
+    expect(raw.get("text")).toBe("사람이 고침");
+    expect(raw.get("editedKind")).toBe("human");
+  });
+
+  it("final pass follows the same protection; names come from speakerMap", async () => {
+    const id = await newMeeting({ status: "done" });
+    const mapId = await withMap(id);
+    await addLive(id, [[0, 40_000, "안건"]]);
+    await db.update(meeting).set({ status: "recording" }).where(eq(meeting.id, id));
+    await generateInterimReport(deps(createFakeAiClient()), id);
+    await db.update(meeting).set({ status: "done" }).where(eq(meeting.id, id));
+    await addProtected(mapId, "회의: 주간회의", "보호된 가지");
+    const kim = (await db.query.meetingAttendee.findMany({ where: (a, { eq: e }) => e(a.meetingId, id) })).find((a) => a.name === "김철수")!;
+    await db.update(meeting).set({ speakerMap: { "0": kim.id } }).where(eq(meeting.id, id));
+    await setFinals(id, [[0, 5_000, "예산을 봅시다", 0], [65_000, 70_000, "좋습니다", 1]]);
+    const prot = (await nodeNamed(mapId, "보호된 가지"))!;
+    const ai = counted(
+      scripted((req) => {
+        const fake = /\[([^\]]+)\] \(ai\) 테스트 주제 1/.exec(req.prompt)![1];
+        return {
+          report: REPORT,
+          review: [],
+          delta: {
+            ...EMPTY_DELTA,
+            rewrite: [
+              { id: prot.id, seen: "보호된 가지", text: "덮어씀" },
+              { id: fake, seen: "테스트 주제 1", text: "테스트 주제 1 (정리)" },
+            ],
+          },
+        };
+      }).client,
+    );
+    await generateFinalReport(deps(ai.client), id);
+    expect(ai.calls[0].prompt).toContain("1. [00:00 김철수] 예산을 봅시다");
+    expect(ai.calls[0].prompt).toContain("2. [01:05 화자2] 좋습니다");
+    expect(await nodeNamed(mapId, "보호된 가지")).toBeTruthy();
+    expect(await nodeNamed(mapId, "덮어씀")).toBeUndefined();
+    expect(await nodeNamed(mapId, "테스트 주제 1 (정리)")).toBeTruthy();
+  });
+
+  it("re-run applies a final delta under the same rule", async () => {
+    const id = await newMeeting({ status: "done" });
+    const mapId = await withMap(id);
+    await addLive(id, [[0, 40_000, "안건"]]);
+    await db.update(meeting).set({ status: "recording" }).where(eq(meeting.id, id));
+    await generateInterimReport(deps(createFakeAiClient()), id);
+    await db.update(meeting).set({ status: "done" }).where(eq(meeting.id, id));
+    await setFinals(id, [[0, 5_000, "첫 받아쓰기", 0]]);
+    await generateFinalReport(deps(createFakeAiClient()), id);
+    expect(await nodeNamed(mapId, "테스트 주제 1 (정리)")).toBeTruthy();
+    const firstReview = (await reportOf(id)).review;
+    // 「받아쓰기 요청」: a new transcript; the AI now rewrites its own (정리) node again
+    await setFinals(id, [[0, 5_000, "다시 받아쓴 글", 0]]);
+    const ai = scripted((req) => {
+      const fake = /\[([^\]]+)\] \(ai\) 테스트 주제 1 \(정리\)/.exec(req.prompt)![1];
+      return {
+        report: { summary: ["다시 만든 요약"], decisions: [], todos: [] },
+        review: [{ kind: "flag", line: 1, original: "다시", reason: "확인" }],
+        delta: { ...EMPTY_DELTA, rewrite: [{ id: fake, seen: "테스트 주제 1 (정리)", text: "다시 정리" }] },
+      };
+    });
+    await generateFinalReport(deps(ai.client), id);
+    expect(ai.calls[0].prompt).toContain("earlier final pass");
+    expect(await nodeNamed(mapId, "다시 정리")).toBeTruthy();
+    const rep = await reportOf(id);
+    // replaced, never appended
+    expect(rep.final).toEqual({ summary: ["다시 만든 요약"], decisions: [], todos: [] });
+    expect(rep.review).toHaveLength(1);
+    expect(rep.review[0].id).not.toBe(firstReview[0].id);
+    expect(rep.finalRuns).toBe(2);
+  });
+
+  it("in-flight interim delta is dropped after the meeting finishes", async () => {
+    const id = await newMeeting();
+    const mapId = await withMap(id);
+    await addLive(id, [[0, 40_000, "안건"]]);
+    const root = (await liveDoc(mapId)).getMap("meta").get("rootId") as string;
+    const ai = blocking(() => ({
+      report: REPORT,
+      delta: { ...EMPTY_DELTA, add: [{ ref: "a", parent: root, text: "늦은 가지", lines: { from: 1, to: 1 } }] },
+    }));
+    const sv = Y.encodeStateVector(await liveDoc(mapId));
+    const run = generateInterimReport(deps(ai.client), id);
+    await ai.started;
+    await db.update(meeting).set({ endedAt: new Date(), status: "queued" }).where(eq(meeting.id, id));
+    ai.release();
+    const r = await run;
+    expect(r?.map).toBeNull();
+    expect((await reportOf(id)).interim).toEqual(REPORT);
+    expect(Y.encodeStateVector(await liveDoc(mapId))).toEqual(sv);
+  });
+
+  it("interim timer survives a socket reconnect and stops at finish", async () => {
+    process.env.MEETINGS_ENABLED = "1";
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "meet-ai-"));
+    process.env.MEETING_DIR = dir;
+    const ticks: string[] = [];
+    let handle: MeetingAudioHandle | null = null;
+    let server: Server | null = null;
+    const sockets: WebSocket[] = [];
+    try {
+      handle = createMeetingAudioServer({
+        db,
+        stt: createFakeSttClient(),
+        secret: TEST_SECRET,
+        tickMs: 20,
+        collab: env.handle,
+        mapWrites,
+        interimMs: 40,
+        interimTick: async (mid) => void ticks.push(mid),
+      });
+      server = createServer((_q, s) => s.end());
+      server.on("upgrade", (req, socket, head) => handle!.handleUpgrade(req, socket, head));
+      await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+      const url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/meeting-audio`;
+      const m = await createMeeting(db, owner, { projectId, title: "주간회의", source: "live", attendees: [] });
+      const ev = events(m.id);
+      const open = async () => {
+        const ws = new WebSocket(`${url}?token=${signMeetingToken(TEST_SECRET, { meetingId: m.id, userId: owner.id }, Date.now())}`);
+        ws.on("error", () => {});
+        sockets.push(ws);
+        await new Promise<void>((r) => ws.once("open", () => r()));
+        return ws;
+      };
+      const a = await open();
+      await waitFor(() => hasInterimTimer(m.id), 4000, "timer");
+      // the map is created on the ready → recording transition and announced
+      await waitFor(async () => !!(await meetingRow(m.id)).mapId, 4000, "map");
+      const mapId = (await meetingRow(m.id)).mapId!;
+      await waitFor(() => ev.some((e) => e.type === "status" && e.mapId === mapId), 4000, "mapId event");
+      await waitFor(() => ticks.length >= 2, 4000, "ticks");
+      a.close();
+      await open(); // reconnect: same timer
+      const b = sockets.at(-1)!;
+      await waitFor(() => ticks.length >= 4, 4000, "ticks after reconnect");
+      const ids = new Set(ticks);
+      expect([...ids]).toEqual([m.id]);
+      b.send("finish");
+      await waitFor(() => !hasInterimTimer(m.id), 4000, "timer stopped");
+      const n = ticks.length;
+      await new Promise((r) => setTimeout(r, 200));
+      expect(ticks.length).toBe(n);
+    } finally {
+      for (const ws of sockets) ws.terminate();
+      await handle?.destroy();
+      if (server) await new Promise<void>((r) => server!.close(() => r()));
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("map write skipped when the map was deleted", async () => {
+    const id = await newMeeting();
+    const mapId = await withMap(id);
+    await db.update(map).set({ deletedAt: new Date() }).where(eq(map.id, mapId));
+    await addLive(id, [[0, 40_000, "안건"]]);
+    const spy = spyCollab(env.handle);
+    const r = await generateInterimReport(deps(createFakeAiClient(), spy.handle), id);
+    expect(r?.map).toBeNull();
+    expect(spy.log).toEqual([]);
+    expect((await reportOf(id)).interim).toEqual(r!.report);
+  });
+
+  it("meeting and MCP writes to one map are serialised", async () => {
+    const id = await newMeeting();
+    const mapId = await withMap(id);
+    const root = (await liveDoc(mapId)).getMap("meta").get("rootId") as string;
+    const spy = spyCollab(env.handle);
+    let release!: () => void;
+    const mcpJob = mapWrites.run(mapId, async () => {
+      spy.log.push("mcp start");
+      await new Promise<void>((r) => (release = r));
+      spy.log.push("mcp end");
+    });
+    const delta = { ...EMPTY_DELTA, add: [{ ref: "a", parent: root, text: "새 가지", lines: [1, 1] as [number, number] }] };
+    const write = writeMeetingMap(deps(null, spy.handle), id, delta, { lineSpans: [{ startMs: 0, endMs: 1 }], mode: "live" });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(spy.log).toEqual(["mcp start"]);
+    release();
+    await mcpJob;
+    expect((await write)?.added).toBe(1);
+    expect(spy.log).toEqual(["mcp start", "mcp end", `start ${mapId}`, `end ${mapId}`]);
+  });
+
+  it("ensureMeetingMap: project, title, root layout", async () => {
+    const id = await newMeeting();
+    const ev = events(id);
+    const mapId = (await ensureMeetingMap(db, id))!;
+    const [row] = await db.select().from(map).where(eq(map.id, mapId));
+    expect(row.projectId).toBe(projectId);
+    expect(row.title).toBe("회의: 주간회의");
+    expect(row.createdBy).toBe(owner.id);
+    const tree = getTree(await liveDoc(mapId));
+    expect(tree.text).toBe("회의: 주간회의");
+    expect(tree.layout).toBe("right");
+    expect((await meetingRow(id)).mapId).toBe(mapId);
+    expect(ev.some((e) => e.type === "status" && e.mapId === mapId)).toBe(true);
+    // a second call returns the same map
+    expect(await ensureMeetingMap(db, id)).toBe(mapId);
+    expect(await meetingMapRow(db, id)).toEqual({ id: mapId, deletedAt: null });
+
+    // a 200-character title is cut to 200
+    const long = await newMeeting();
+    await db.update(meeting).set({ title: "가".repeat(200) }).where(eq(meeting.id, long));
+    const longMap = (await ensureMeetingMap(db, long))!;
+    const [lr] = await db.select().from(map).where(eq(map.id, longMap));
+    expect(lr.title).toBe(`회의: ${"가".repeat(196)}`);
+    expect(lr.title.length).toBe(200);
+
+    // a creator without create rights falls back to the recording user
+    const other = await newMeeting();
+    await db.update(meeting).set({ createdBy: editor.id }).where(eq(meeting.id, other));
+    await db.update(projectMember).set({ role: "viewer" }).where(and(eq(projectMember.projectId, projectId), eq(projectMember.userId, editor.id)));
+    const fb = (await ensureMeetingMap(db, other, { fallbackUserId: owner.id }))!;
+    expect((await db.select().from(map).where(eq(map.id, fb)))[0].createdBy).toBe(owner.id);
+
+    // no usable user: null, the meeting is unchanged
+    const none = await newMeeting();
+    await db.update(meeting).set({ createdBy: null }).where(eq(meeting.id, none));
+    const beforeRow = await meetingRow(none);
+    expect(await ensureMeetingMap(db, none)).toBeNull();
+    const afterRow = await meetingRow(none);
+    expect([afterRow.status, afterRow.mapId]).toEqual([beforeRow.status, null]);
+
+    // two concurrent calls: one live map
+    const race = await newMeeting({ title: "경쟁" });
+    const [x, y] = await Promise.all([ensureMeetingMap(db, race), ensureMeetingMap(db, race)]);
+    expect(x).toBe(y);
+    const live = await db.select().from(map).where(and(eq(map.title, "회의: 경쟁"), isNull(map.deletedAt)));
+    expect(live.map((r) => r.id)).toEqual([x]);
+  });
+
+  it("ensureMeetingMap throwing does not stop the final report", async () => {
+    const id = await newMeeting({ status: "done", source: "upload" });
+    // the project is gone: createMap throws NOT_FOUND inside ensureMeetingMap
+    await db.update(project).set({ deletedAt: new Date() }).where(eq(project.id, projectId));
+    await setFinals(id, [[0, 5_000, "예산", 0]]);
+    await generateFinalReport(deps(createFakeAiClient()), id);
+    expect((await meetingRow(id)).mapId).toBeNull();
+    expect((await reportOf(id)).final).not.toBeNull();
+  });
+
+  it("upload meeting gets its map at the final pass", async () => {
+    const id = await newMeeting({ status: "done", source: "upload" });
+    await setFinals(id, [[0, 5_000, "예산", 0]]);
+    const ev = events(id);
+    const ai = counted();
+    await generateFinalReport(deps(ai.client), id);
+    const mapId = (await meetingRow(id)).mapId!;
+    expect(mapId).toBeTruthy();
+    expect(ev.some((e) => e.type === "status" && e.mapId === mapId)).toBe(true);
+    expect(ai.calls[0].prompt).toContain("회의: 주간회의");
+  });
+
+  it("deleted meeting map is not recreated by a re-run", async () => {
+    const id = await newMeeting({ status: "done", source: "upload" });
+    await setFinals(id, [[0, 5_000, "예산", 0]]);
+    await generateFinalReport(deps(createFakeAiClient()), id);
+    const mapId = (await meetingRow(id)).mapId!;
+    await db.update(map).set({ deletedAt: new Date() }).where(eq(map.id, mapId));
+    await setFinals(id, [[0, 5_000, "다시 받아쓴 예산", 0]]);
+    const spy = spyCollab(env.handle);
+    await generateFinalReport(deps(createFakeAiClient(), spy.handle), id);
+    expect((await meetingRow(id)).mapId).toBe(mapId);
+    expect(spy.log).toEqual([]);
+    const maps = await db.select().from(map).where(eq(map.projectId, projectId));
+    expect(maps.filter((m) => !m.deletedAt)).toEqual([]);
+    expect((await reportOf(id)).finalRuns).toBe(2);
+  });
+
+  it("deleting a meeting keeps its map", async () => {
+    const id = await newMeeting({ status: "done" });
+    const mapId = await withMap(id);
+    await deleteMeeting(db, owner, id);
+    const [row] = await db.select().from(map).where(eq(map.id, mapId));
+    expect(row.deletedAt).toBeNull();
+  });
+});
+
+describe("meeting review route", () => {
+  it("review route is 404 when meetings are disabled", async () => {
+    const r = await reviewPOST(
+      new Request("http://localhost/api/meetings/m1/review/r1", { method: "POST", body: JSON.stringify({ action: "accept" }) }),
+      { params: Promise.resolve({ id: "m1", itemId: "r1" }) },
+    );
+    expect(r.status).toBe(404);
+  });
+});

@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meeting, meetingAttendee, meetingSegment, projectMember, user } from "@/server/db/schema";
+import { meeting, meetingAttendee, meetingReport, meetingSegment, projectMember, user } from "@/server/db/schema";
 import { canCreateMapInProject } from "@/server/authz/permissions";
 import { AppError } from "@/server/errors";
 import { getActiveProject, getProjectRole, type ProjectRole } from "@/server/services/projects";
@@ -175,7 +175,10 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
     .from(meetingAttendee)
     .where(eq(meetingAttendee.meetingId, meetingId))
     .orderBy(asc(meetingAttendee.name));
-  return { meeting: m, attendees, access };
+  const [r] = await db.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
+  // the meeting map is `meeting.mapId`; the report is null until the first interim or final report
+  const report = r ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review } : null;
+  return { meeting: m, attendees, access, report };
 }
 
 async function requireManage(db: DB, u: SessionUser, meetingId: string): Promise<Meeting> {
@@ -247,7 +250,7 @@ export async function requestTranscription(db: DB, u: SessionUser, meetingId: st
       .where(and(eq(meeting.id, meetingId), inArray(meeting.status, ["done", "failed"]), isNull(meeting.deletedAt)))
       .returning({ id: meeting.id });
     if (!r.length) throw new AppError("CONFLICT", "지금은 받아쓰기를 요청할 수 없어요");
-    publish(meetingId, { type: "status", status: "queued", progress: 0, sttLive: m.sttLiveAvailable });
+    publish(meetingId, { type: "status", status: "queued", progress: 0, sttLive: m.sttLiveAvailable, mapId: m.mapId });
   }
   getRuntime().onRecordingFinished?.(meetingId);
 }

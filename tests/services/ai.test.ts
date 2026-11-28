@@ -19,7 +19,7 @@ import { createAnthropicAiClient, isCreditExhaustedError } from "@/server/ai/cli
 import { expandBranch, organizeBranch, reduceBranch, splitBranch, summarizeMap, mapToDocument, SPLIT_SYSTEM_PROMPT } from "@/server/ai/branch";
 import { createFakeAiClient } from "@/server/ai/fake";
 import { checkAndRecordUsage, estimateCostUsd, monthlyAiReport } from "@/server/ai/usage";
-import { runAi, recheckCredit, AI_KEYS } from "@/server/ai/service";
+import { runAi, runAiCall, recheckCredit, AI_KEYS } from "@/server/ai/service";
 import { createClaudeCliClient, buildCliArgs, cliEnv, type CliExec } from "@/server/ai/cli";
 
 let db: DB;
@@ -460,6 +460,30 @@ describe("runAi (routing, permissions, logging)", () => {
     // CLI calls aren't charged against the API credit budget.
     const report = await monthlyAiReport(db, new Date());
     expect(report.cliCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("runAiCall is feature-agnostic: billed to the given user, same quota, exhausted and CLI rules", async () => {
+    const u = await createUser(db, { username: "call_user" });
+    const ok = fakeAi(() => ({ ok: true }));
+    const req = { feature: "meeting_interim" as const, model: "claude-haiku-5-5", effort: "low" as const, system: "s", prompt: "p", schema: z.object({ ok: z.boolean() }) };
+    expect(await runAiCall({ db, api: ok.client, cli: null }, u.id, "meeting_interim", (ai) => ai.generate(req))).toEqual({ ok: true });
+    const logs = await db.select().from(aiCallLog).where(eq(aiCallLog.userId, u.id));
+    expect(logs.map((l) => [l.feature, l.via])).toEqual([["meeting_interim", "api"]]);
+    const [usage] = await db.select().from(aiUsage).where(eq(aiUsage.userId, u.id));
+    expect(usage.count).toBe(1);
+    // a non-master on a credit error: AI_EXHAUSTED, the CLI is never reached, nothing billed is refunded
+    const cli = forbiddenClient();
+    await expect(runAiCall({ db, api: throwing(creditError()), cli }, u.id, "meeting_interim", (ai) => ai.generate(req))).rejects.toMatchObject({ code: "AI_EXHAUSTED" });
+    expect(cli.touched).toBe(0);
+    await expect(runAiCall({ db, api: ok.client, cli }, u.id, "meeting_interim", (ai) => ai.generate(req))).rejects.toMatchObject({ code: "AI_EXHAUSTED" });
+    expect(ok.calls).toHaveLength(1);
+    // the configured master (still an admin) runs on the CLI while exhausted
+    await db.update(user).set({ role: "admin" }).where(eq(user.id, u.id));
+    await setSetting(db, AI_KEYS.cliUser, u.id);
+    const viaCli = fakeAi(() => ({ ok: true }));
+    expect(await runAiCall({ db, api: ok.client, cli: viaCli.client }, u.id, "meeting_final", (ai) => ai.generate(req))).toEqual({ ok: true });
+    expect(viaCli.calls).toHaveLength(1);
+    await setSetting(db, AI_KEYS.cliUser, null);
   });
 
   it("non-master never reaches CLI client", async () => {

@@ -438,7 +438,7 @@ describe("applyMeetingDelta: rewrite, caps and churn", () => {
   it("identical rewrite writes nothing", () => {
     const s = setup();
     const n = s.ai(s.rootId, "그대로");
-    s.as(MEETING_AI, () => (updateNode(s.doc, n, { note: "메모" }), n));
+    s.as(MEETING_AI, () => (updateNode(s.doc, n, { note: "메모" }), s.node(n).set(SPAN_KEY, { startMs: 0, endMs: 900 }), n));
     const before = s.stamp(n);
     const sv = Y.encodeStateVector(s.doc);
     const r = s.apply({ rewrite: [{ id: n, seen: "그대로", text: "그대로", note: "메모", lines: [1, 1] }] });
@@ -446,6 +446,52 @@ describe("applyMeetingDelta: rewrite, caps and churn", () => {
     expect(r.dropped).toEqual([]);
     expect(s.stamp(n)).toEqual(before);
     expect(Y.encodeStateVector(s.doc)).toEqual(sv);
+  });
+
+  it("a lines-only rewrite updates meetingSpan; the same lines again write nothing (carry F5)", () => {
+    const s = setup();
+    const r0 = s.apply({ add: [{ ref: "a", parent: s.rootId, text: "예산", lines: [1, 1] }] });
+    expect(r0.added).toBe(1);
+    const id = [...s.nodes.keys()].find((k) => s.node(k).get("text") === "예산")!;
+    const r = s.apply({ rewrite: [{ id, seen: "예산", lines: [1, 3] }] });
+    expect(r.rewritten).toBe(1);
+    expect(s.node(id).get(SPAN_KEY)).toEqual({ startMs: 0, endMs: 2900 });
+    expect(s.node(id).get("text")).toBe("예산");
+    const sv = Y.encodeStateVector(s.doc);
+    const again = s.apply({ rewrite: [{ id, seen: "예산", text: "예산", lines: [1, 3] }] });
+    expect(again.rewritten).toBe(0);
+    expect(again.dropped).toEqual([]);
+    expect(Y.encodeStateVector(s.doc)).toEqual(sv);
+  });
+
+  it("an add that repeats a sibling's text is dropped as duplicate (a re-run never appends)", () => {
+    const s = setup();
+    const h = s.human(s.rootId, "예산");
+    s.ai(h, "300만 원");
+    const r = s.apply({
+      add: [
+        { ref: "a", parent: h, text: " 300만  원 ", lines: [1, 1] },
+        { ref: "b", parent: h, text: "400만 원", lines: [1, 1] },
+        { ref: "c", parent: h, text: "400만 원", lines: [1, 1] },
+        { ref: "d", parent: "b", text: "근거", lines: [1, 1] },
+      ],
+    });
+    expect(r.added).toBe(2);
+    expect(r.dropped).toEqual([
+      { op: "add", id: "a", reason: "duplicate" },
+      { op: "add", id: "c", reason: "duplicate" },
+    ]);
+  });
+
+  it("a flags[] reason over 200 characters is cut to 200, like an add's (carry 7b)", () => {
+    const s = setup();
+    const n = s.ai(s.rootId, "가지");
+    const r = s.apply({ flags: [{ id: n, reason: `  ${"가".repeat(250)}  ` }] });
+    expect(r.flagged).toBe(1);
+    expect(r.dropped).toEqual([]);
+    expect(s.node(n).get(FLAG_KEY)).toEqual({ reason: "가".repeat(200) });
+    const blank = s.apply({ flags: [{ id: n, reason: "   " }] });
+    expect(blank.dropped).toEqual([{ op: "flag", id: n, reason: "invalid" }]);
   });
 
   it("a note-only rewrite keeps the flag and does not touch the text", () => {
@@ -521,9 +567,10 @@ describe("applyMeetingDelta: rewrite, caps and churn", () => {
     expect(r.dropped).toEqual([
       { op: "flag", id: h, reason: "protected" },
       { op: "flag", id: s.rootId, reason: "root" },
-      { op: "flag", id: a, reason: "invalid" },
     ]);
-    expect(r.flagged).toBe(1);
+    // a long reason is cut to 200 (carry 7b), not dropped
+    expect(r.flagged).toBe(2);
+    expect(s.node(a).get(FLAG_KEY)).toEqual({ reason: "x".repeat(200) });
     expect(s.node(h).has(FLAG_KEY)).toBe(false);
     const added = flat(getTree(s.doc)).find((n) => n.text === "새 가지")!;
     expect(added.flag).toEqual({ reason: "새 가지 확인" });

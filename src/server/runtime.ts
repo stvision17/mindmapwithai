@@ -8,6 +8,7 @@ import type { AiRuntime } from "@/server/ai/runtime";
 // type-only: the socket server and STT client (which use `ws`) are created by server.ts, never by routes
 import type { MeetingAudioHandle } from "@/server/meetings/audio-socket";
 import type { SttClient } from "@/server/meetings/stt-client";
+import type { KeyedQueue } from "@/server/mcp/tools";
 import { meetingEvents, type MeetingEvents } from "@/server/meetings/events";
 
 /** The running realtime server (src/server/collab/server.ts), set by server.ts. */
@@ -49,6 +50,11 @@ export interface Runtime {
   onRecordingFinished?: (meetingId: string) => void;
   /** The final-pass queue, set by server.ts when meetings are on (shutdown stops it). */
   meetingQueue?: { kick(meetingId?: string): void; stop(): Promise<void> } | null;
+  /**
+   * One per-map write queue for every server-side map writer (MCP tools and the meeting AI), set by server.ts when
+   * meetings are on, so their writes to one map run one after another (carry-in e).
+   */
+  mapWrites?: KeyedQueue;
   /** AI clients and the credit-recheck timer, created on first use (src/server/ai/runtime.ts). */
   ai?: AiRuntime;
   /** Ends the DB pool if one was created (graceful shutdown). */

@@ -80,7 +80,9 @@ type Span = { startMs: number; endMs: number };
  * removed in this delta is `invalid`; adds whose parent ref was dropped are `unknown-id`.
  * Flags carried on adds count against `caps.flags` first; past the cap the add stays and its
  * flag is dropped (`{ op: "flag", reason: "cap" }`). An add's flag reason is cut to 200
- * characters, and an empty one means no flag.
+ * characters, and an empty one means no flag. A `flags[]` reason is cut the same way; an empty
+ * one is `invalid` (null is the way to clear). An add whose text (whitespace-normalized) repeats a
+ * sibling's under the same parent, existing or added in this delta, is `duplicate`.
  */
 export function applyMeetingDelta(
   doc: Y.Doc,
@@ -140,8 +142,16 @@ export function applyMeetingDelta(
     }
   };
   const okNote = (n: unknown) => n === undefined || (typeof n === "string" && n.length <= MAX_NOTE);
-  const okReason = (r: unknown): r is string =>
-    typeof r === "string" && r.trim().length > 0 && r.length <= MAX_FLAG_REASON;
+  /** A flag reason, trimmed and cut to MAX_FLAG_REASON (like an add's); null when empty or not a string. */
+  const cleanReason = (r: unknown): string | null => {
+    if (typeof r !== "string") return null;
+    const v = r.trim().slice(0, MAX_FLAG_REASON).trim();
+    return v ? v : null;
+  };
+  const sameSpan = (a: unknown, b: Span) => {
+    const x = a as Partial<Span> | null | undefined;
+    return !!x && typeof x === "object" && x.startMs === b.startMs && x.endMs === b.endMs;
+  };
   /** The shared target checks of rewrite and remove (and flag on an existing node). */
   const target = (id: unknown, seen: unknown): { m: Y.Map<unknown> } | DeltaDropReason => {
     const m = typeof id === "string" ? nodes.get(id) : undefined;
@@ -160,6 +170,7 @@ export function applyMeetingDelta(
   const seenRefs = new Set<string>();
   let nodeCount = nodes.size;
   let flagSlots = 0; // flags written by this delta (add flags first), against caps.flags
+  const siblingTexts = new Map<string, Set<string>>(); // parent (id:/ref:) -> normalized child texts
   for (const a of delta.add ?? []) {
     const ref = a?.ref;
     const dup = typeof ref !== "string" || !ref || seenRefs.has(ref) || nodes.has(ref);
@@ -183,6 +194,17 @@ export function applyMeetingDelta(
       drop("add", ref, "invalid");
       continue;
     }
+    // the same label twice under one parent is never added (a re-run of the final pass must not append copies)
+    const parentKey = "id" in parent ? `id:${parent.id}` : `ref:${parent.ref}`;
+    let siblings = siblingTexts.get(parentKey);
+    if (!siblings) {
+      siblings = new Set("id" in parent ? (kids.get(parent.id) ?? []).map((k) => norm(liveText(nodes.get(k)!))) : []);
+      siblingTexts.set(parentKey, siblings);
+    }
+    if (siblings.has(norm(text))) {
+      drop("add", ref, "duplicate");
+      continue;
+    }
     if (adds.length >= caps.add) {
       drop("add", ref, "cap");
       continue;
@@ -192,6 +214,7 @@ export function applyMeetingDelta(
       continue;
     }
     nodeCount++;
+    siblings.add(norm(text));
     // A bad flag reason never costs the add (ruling 2): too long is cut, empty means no flag.
     // Over the shared flags cap (ruling 1) the add stays and only its flag is dropped.
     let flag = typeof a.flag === "string" ? a.flag.trim().slice(0, MAX_FLAG_REASON).trim() : "";
@@ -207,6 +230,7 @@ export function applyMeetingDelta(
 
   // ---- plan: rewrites ---------------------------------------------------------------
   type PlannedRewrite = { m: Y.Map<unknown>; patch: { text?: string; note?: string }; span: Span | null };
+  // A rewrite whose lines differ from the stored meetingSpan writes the span, even with no text or note change (F5).
   const rewrites: PlannedRewrite[] = [];
   const rewritten = new Set<string>();
   const textRewritten = new Set<string>(); // accepted rewrites that change the text
@@ -226,12 +250,13 @@ export function applyMeetingDelta(
     const patch: { text?: string; note?: string } = {};
     if (text !== undefined && text !== liveText(t.m)) patch.text = text;
     if (r.note !== undefined && r.note !== liveNote(t.m)) patch.note = r.note;
-    if (!Object.keys(patch).length) continue; // unchanged: write nothing (not counted, no cap slot)
+    const newSpan = span && !sameSpan(t.m.get(SPAN_KEY), span) ? span : null;
+    if (!Object.keys(patch).length && !newSpan) continue; // unchanged: write nothing (not counted, no cap slot)
     if (rewrites.length >= caps.rewrite) {
       drop("rewrite", r.id, "cap");
       continue;
     }
-    rewrites.push({ m: t.m, patch, span });
+    rewrites.push({ m: t.m, patch, span: newSpan });
     if (patch.text !== undefined) textRewritten.add(r.id);
   }
 
@@ -283,8 +308,8 @@ export function applyMeetingDelta(
       }
       tgt = t;
     }
-    const reason = f.reason;
-    if (flagged.has(id) || doomed.has(id) || (reason !== null && !okReason(reason))) {
+    const reason = f.reason === null ? null : cleanReason(f.reason);
+    if (flagged.has(id) || doomed.has(id) || (f.reason !== null && reason === null)) {
       drop("flag", id, "invalid");
       continue;
     }
@@ -295,14 +320,14 @@ export function applyMeetingDelta(
       // unchanged (clearing an absent flag, or the same reason again): write nothing, no cap slot
       const cur = tgt.m.get(FLAG_KEY) as { reason?: unknown } | undefined;
       const curReason = cur && typeof cur === "object" && typeof cur.reason === "string" ? cur.reason : null;
-      if (reason === null ? !tgt.m.has(FLAG_KEY) : curReason === reason.trim()) continue;
+      if (reason === null ? !tgt.m.has(FLAG_KEY) : curReason === reason) continue;
     }
     if (flagSlots >= caps.flags) {
       drop("flag", id, "cap");
       continue;
     }
     flagSlots++;
-    flags.push({ target: tgt, reason: reason === null ? null : reason.trim() });
+    flags.push({ target: tgt, reason });
   }
 
   // ---- write: accepted ops only, never throwing ---------------------------------------
