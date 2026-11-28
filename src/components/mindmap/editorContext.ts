@@ -31,6 +31,10 @@ export type MindNodeData = {
   pressing: boolean;
   /** Unresolved comment count. */
   comments: number;
+  /** Recent-edit highlight (toggle on, edited within RECENT_MS), else null. */
+  recent: "ai" | "human" | null;
+  /** Hover text for the highlight: "닉네임 · 3시간 전". */
+  recentTip: string | null;
 };
 
 /** Callbacks from nodes to the editor (kept out of node data so data stays cheap to diff). */

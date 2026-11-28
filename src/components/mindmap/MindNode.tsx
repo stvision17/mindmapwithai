@@ -14,7 +14,7 @@ const hidden = "!pointer-events-none !opacity-0 !size-px !min-w-0 !min-h-0 !bord
 
 function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
   const a = useEditorActions();
-  const { n, depth, side, hue, width, height, selected, primary, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments } =
+  const { n, depth, side, hue, width, height, selected, primary, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments, recent, recentTip } =
     data;
   const isRoot = depth === 0;
   const Icon = n.icon ? NODE_ICONS[n.icon]?.Icon : undefined;
@@ -31,7 +31,8 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
       data-selected={selected ? "true" : "false"}
       data-primary={primary ? "true" : undefined}
       data-drop-target={dropTarget ? "true" : undefined}
-      title={label || undefined}
+      data-recent={recent ?? undefined}
+      title={recentTip ?? (label || undefined)}
       onPointerDown={(e) => a.nodePointerDown(e, id)}
       onClick={(e) => a.nodeClick(e, id)}
       onDoubleClick={(e) => a.nodeDoubleClick(e, id)}
@@ -48,6 +49,8 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         selected && "outline-[2.5px] outline-offset-[3px] outline-ring outline-solid",
         dropTarget && "outline-2 outline-offset-4 outline-primary outline-dashed",
         dragging && "opacity-85 shadow-raised",
+        recent === "ai" && "shadow-[0_0_0_3px_var(--edit-ai)]",
+        recent === "human" && "shadow-[0_0_0_3px_var(--edit-human)]",
         pressing && "scale-[1.04]",
       )}
     >

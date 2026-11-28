@@ -35,6 +35,7 @@ import {
   X,
   ZoomIn,
   ZoomOut,
+  Clock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AppError } from "@/server/errors";
@@ -210,6 +211,8 @@ type BoxState = {
 
 // ---------------------------------------------------------------- editor
 
+const RECENT_KEY = "mindmap.recentEdits";
+
 function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }: MapEditorProps & { collab: CollabDoc }) {
   const { doc, status, readOnly, awareness, unsynced } = collab;
   const editable = !readOnly;
@@ -311,6 +314,45 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     for (const c of comments) if (!c.resolvedAt) m.set(c.nodeId, (m.get(c.nodeId) ?? 0) + 1);
     return m;
   }, [comments]);
+
+  // ---- recent-edit highlight (off by default, remembered per browser)
+  const [recentOn, setRecentOn] = useState(false);
+  const [recentNow, setRecentNow] = useState(() => Date.now());
+  const [people, setPeople] = useState<ReadonlyMap<string, string>>(() => new Map());
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(RECENT_KEY) === "1") setRecentOn(true);
+    } catch {}
+  }, []);
+  const toggleRecent = () => {
+    const next = !recentOn;
+    setRecentOn(next);
+    try {
+      localStorage.setItem(RECENT_KEY, next ? "1" : "0");
+    } catch {}
+  };
+  // While on: fetch nicknames and keep "n분 전" fresh once a minute.
+  useEffect(() => {
+    if (!recentOn) return;
+    let alive = true;
+    const load = () => {
+      setRecentNow(Date.now());
+      fetch(`/api/maps/${encodeURIComponent(mapId)}/people`, { cache: "no-store" })
+        .then(async (res) => {
+          if (!res.ok || !alive) return;
+          const body = (await res.json()) as { people: { id: string; nickname: string }[] };
+          if (alive) setPeople(new Map(body.people.map((p) => [p.id, p.nickname])));
+        })
+        .catch(() => {});
+    };
+    load();
+    const t = setInterval(load, 60_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [recentOn, mapId]);
+  const recent = useMemo(() => (recentOn ? { now: recentNow, people } : null), [recentOn, recentNow, people]);
 
   // ---- undo (only my own edits)
   // Lives as long as the document (one per page); not destroyed on effect cleanup so a
@@ -977,10 +1019,11 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           drag,
           pressingId: pressing,
           commentCounts,
+          recent,
         },
         nodeCache,
       ),
-    [positions, index, widths, scale, drag, sel, selIds, edit, editable, remoteByNode, pressing, commentCounts, nodeCache],
+    [positions, index, widths, scale, drag, sel, selIds, edit, editable, remoteByNode, pressing, commentCounts, recent, nodeCache],
   );
 
   // Edges only care which subtree is being dragged, not every pointer move.
@@ -1134,6 +1177,16 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           </IconButton>
           <ExportMenu mapId={mapId} title={title} />
           {editable && <MapAiMenu onPick={(kind) => setAi({ kind })} />}
+          <button
+            type="button"
+            aria-label="최근 수정"
+            title="최근 수정 — 3일 안에 고친 노드를 표시 (보라: AI, 주황: 사람)"
+            aria-pressed={recentOn}
+            onClick={toggleRecent}
+            className="grid size-11 cursor-pointer place-items-center rounded-control text-foreground transition-colors hover:bg-accent aria-pressed:bg-primary-soft aria-pressed:text-primary-soft-foreground"
+          >
+            <Clock aria-hidden className="size-5" />
+          </button>
           {editable && (
             <button
               type="button"
