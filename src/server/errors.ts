@@ -17,6 +17,9 @@ export type AppErrorCode =
   | "AI_FAILED"
   | "RATE_LIMITED"
   | "SIGNUP_CLOSED"
+  | "MEETING_LIMIT"
+  | "STT_UNAVAILABLE"
+  | "TOO_LARGE"
   | "VALIDATION";
 
 export class AppError extends Error {

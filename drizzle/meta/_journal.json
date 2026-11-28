@@ -22,6 +22,13 @@
       "when": 1795829144367,
       "tag": "0002_ai_web_searches",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795859284486,
+      "tag": "0003_meetings",
+      "breakpoints": true
     }
   ]
 }

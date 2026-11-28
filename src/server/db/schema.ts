@@ -195,3 +195,61 @@ export const aiCallLog = pgTable("ai_call_log", {
   costUsdEstimate: doublePrecision("cost_usd_estimate").default(0).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (t) => [index("ai_call_log_created_idx").on(t.createdAt)]);
+
+// ---- Meeting minutes (Phase 2A) ----
+export const meeting = pgTable("meeting", {
+  id: id(),
+  projectId: text("project_id").notNull().references(() => project.id, { onDelete: "cascade" }),
+  createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+  title: text("title").notNull(),
+  /** 1 = minutes only (the only mode in 2A). */
+  mode: integer("mode").default(1).notNull(),
+  source: text("source", { enum: ["live", "upload"] }).notNull(),
+  status: text("status", {
+    enum: ["ready", "recording", "uploading", "queued", "transcribing", "diarizing", "reporting", "done", "failed"],
+  }).default("ready").notNull(),
+  progress: integer("progress").default(0).notNull(),
+  error: text("error"),
+  limitSec: integer("limit_sec").notNull(),
+  startedAt: timestamp("started_at"),
+  endedAt: timestamp("ended_at"),
+  durationMs: integer("duration_ms").default(0).notNull(),
+  sttLiveAvailable: boolean("stt_live_available").default(true).notNull(),
+  hasGaps: boolean("has_gaps").default(false).notNull(),
+  lastSeq: integer("last_seq"),
+  /** Mind map grown from this meeting (a later task fills it in). */
+  mapId: text("map_id").references(() => map.id, { onDelete: "set null" }),
+  /** Speaker index (as string) → meeting_attendee.id; several speakers may share one attendee. */
+  speakerMap: jsonb("speaker_map").$type<Record<string, string>>().default({}).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
+  deletedAt: timestamp("deleted_at"),
+}, (t) => [index("meeting_project_created_idx").on(t.projectId, t.createdAt)]);
+
+export const meetingAttendee = pgTable("meeting_attendee", {
+  id: id(),
+  meetingId: text("meeting_id").notNull().references(() => meeting.id, { onDelete: "cascade" }),
+  userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+  name: text("name").notNull(),
+});
+
+export const meetingSegment = pgTable("meeting_segment", {
+  id: id(),
+  meetingId: text("meeting_id").notNull().references(() => meeting.id, { onDelete: "cascade" }),
+  kind: text("kind", { enum: ["live", "final"] }).notNull(),
+  seq: integer("seq").notNull(),
+  startMs: integer("start_ms").notNull(),
+  endMs: integer("end_ms").notNull(),
+  text: text("text").notNull(),
+  speaker: integer("speaker"),
+}, (t) => [index("meeting_segment_idx").on(t.meetingId, t.kind, t.seq)]);
+
+export const meetingReport = pgTable("meeting_report", {
+  meetingId: text("meeting_id").primaryKey().references(() => meeting.id, { onDelete: "cascade" }),
+  /** MeetingReport (shape owned by the AI task). */
+  interim: jsonb("interim").$type<Record<string, unknown>>(),
+  final: jsonb("final").$type<Record<string, unknown>>(),
+  /** ReviewItem[] */
+  review: jsonb("review").$type<Record<string, unknown>[]>().default([]).notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
+});
