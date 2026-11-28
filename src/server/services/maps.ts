@@ -5,7 +5,7 @@ import { folder, map, mapActivity, mapFavorite, mapMember, project, projectMembe
 import { AppError } from "@/server/errors";
 import { emitAccessChanged } from "@/server/events";
 import { fromOutline } from "@/lib/mindmap/outline";
-import { TEMPLATES, type TemplateKey } from "@/lib/mindmap/templates";
+import { NEW_MAP_LAYOUT, TEMPLATES, type TemplateKey } from "@/lib/mindmap/templates";
 import { toKstDay } from "@/server/time";
 import {
   can,
@@ -160,7 +160,7 @@ export async function createMap(
   }
 
   const doc = new Y.Doc();
-  fromOutline(doc, input.templateKey === "blank" ? `- ${title}` : tpl.outline);
+  fromOutline(doc, input.templateKey === "blank" ? `- ${title}` : tpl.outline, { layout: NEW_MAP_LAYOUT });
   const ydoc = Buffer.from(Y.encodeStateAsUpdate(doc));
   doc.destroy();
 

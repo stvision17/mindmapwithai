@@ -14,6 +14,7 @@ import {
   ReactFlowProvider,
   useReactFlow,
   type Edge,
+  type EdgeTypes,
   type NodeTypes,
 } from "@xyflow/react";
 import {
@@ -49,16 +50,17 @@ import {
   outdentNode,
   reorderSibling,
   updateNode,
+  type LayoutKind,
   type NodeData,
   type TreeNode,
 } from "@/lib/mindmap/doc";
-import { effectiveLayout, layoutWith, type KindOf, type MapLayout } from "@/lib/mindmap/layouts";
+import { effectiveLayout, layoutMap, shownLayout, type MapLayout, type Side } from "@/lib/mindmap/layouts";
 import { resolveKey, type EditorCommand } from "@/lib/mindmap/keyboard";
 import { endEditAction } from "@/lib/mindmap/editRules";
 import { NO_SELECTION, selectionReducer } from "@/lib/mindmap/selection";
 import { useCollabDoc, type CollabDoc, type CollabStatus } from "./useCollabDoc";
 import { MindNode, type MindFlowNode } from "./MindNode";
-import { NodeToolbar } from "./NodeToolbar";
+import { NodeToolbar, type Section } from "./NodeToolbar";
 import { NodeMenu, type NodeMenuAction } from "./NodeMenu";
 import { PresenceAvatars, RemoteCursors, usePresence, type RemotePeer } from "./Presence";
 import { EditorActionsContext, type EditorActions } from "./editorContext";
@@ -68,6 +70,7 @@ import { CommentsPanel, type CommentItem } from "./CommentsPanel";
 import { VersionsPanel } from "./VersionsPanel";
 import { ExportMenu } from "./ExportMenu";
 import { buildFlowEdges, buildFlowNodes, remoteMarks, type NodeCache } from "./flowNodes";
+import { EDGE_TYPES as EDGE_COMPONENTS } from "./MindEdges";
 import { AiPreviewDialog, type AiApply, type AiKind } from "./AiPreviewDialog";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { applyExpand, applyOrganize, applyReduce, type CommentMove } from "@/lib/mindmap/aiApply";
@@ -77,17 +80,13 @@ const LOCAL = "mindmap-local-edit";
 const LONG_PRESS_MS = 480;
 const DOUBLE_TAP_MS = 350;
 const NODE_TYPES: NodeTypes = { mind: MindNode };
+const EDGE_TYPES: EdgeTypes = EDGE_COMPONENTS;
 const noop = () => {};
 const FIT = { padding: 0.15, maxZoom: 1, minZoom: 0.35 };
 const TOAST_MS = 2600;
 const NEEDS_CHILDREN = "하위 가지가 있어야 해요";
-/**
- * For now the root is always drawn as 양쪽 펼침 (`both`), even when it stores another layout
- * (MCP create_map and the design-map seed write `right`); choosing shapes comes next. Branch
- * layouts follow the engine's own rules.
- */
-const KIND_OF: KindOf = (n, isRoot) => (isRoot ? "both" : effectiveLayout(n, false));
-const NO_LAYOUT: MapLayout = { positions: {}, edges: [] };
+const NO_LAYOUT: MapLayout = { positions: {}, edges: [], spines: [], grow: {} };
+const EDGE_POS: Record<Side, Position> = { left: Position.Left, right: Position.Right, top: Position.Top, bottom: Position.Bottom };
 
 export interface MapEditorProps {
   mapId: string;
@@ -237,20 +236,17 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     return w;
   }, [index, scale, fontsTick]);
 
-  // Top-left boxes (the root's at 0,0) and edges from the region layout engine.
+  // Top-left boxes (the root's at 0,0), edges and spines from the region layout engine. Each
+  // branch is drawn in its own shape (its `layout`, else its nearest ancestor's).
   const layout = useMemo<MapLayout>(() => {
     if (!tree) return NO_LAYOUT;
-    return layoutWith(
-      tree,
-      {
-        nodeWidth: (n) => widths.get(n.id) ?? BASE.minWidth * scale,
-        nodeHeight: BASE.height * scale,
-        rootHeight: BASE.rootHeight * scale,
-        hGap: BASE.hGap * scale,
-        vGap: BASE.vGap * scale,
-      },
-      KIND_OF,
-    );
+    return layoutMap(tree, {
+      nodeWidth: (n) => widths.get(n.id) ?? BASE.minWidth * scale,
+      nodeHeight: BASE.height * scale,
+      rootHeight: BASE.rootHeight * scale,
+      hGap: BASE.hGap * scale,
+      vGap: BASE.vGap * scale,
+    });
   }, [tree, widths, scale]);
   const positions = layout.positions;
 
@@ -264,7 +260,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   const [editing, setEditing] = useState<{ id: string; fresh: boolean } | null>(null);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   // Bumped by the menu's 꾸미기: reopens the toolbar with the colour section showing.
-  const [decor, setDecor] = useState<{ id: string; nonce: number } | null>(null);
+  const [decor, setDecor] = useState<{ id: string; nonce: number; section: Section } | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [pressing, setPressing] = useState<string | null>(null);
   const [pointerKind, setPointerKind] = useState<"mouse" | "touch">("mouse");
@@ -396,9 +392,9 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
 
   // Latest values for event handlers registered once.
   const aiOpen = !!ai;
-  const live = useRef({ sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, widths, scale, menuFor, aiOpen, help, panel });
+  const live = useRef({ sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel });
   useLayoutEffect(() => {
-    live.current = { sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, widths, scale, menuFor, aiOpen, help, panel };
+    live.current = { sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel };
   });
 
   const focusCanvas = useCallback(() => wrapRef.current?.focus({ preventScroll: true }), []);
@@ -601,7 +597,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       const info = idx.get(id);
       if (!info?.parentId) return;
       const parent = idx.get(info.parentId)?.node;
-      const stride = parent && info.parentId === root && KIND_OF(parent, true) === "both" ? 2 : 1;
+      const stride = parent && info.parentId === root && effectiveLayout(parent, true) === "both" ? 2 : 1;
       run(() => {
         reorderSibling(doc, id, dir * stride);
       });
@@ -1024,6 +1020,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
         {
           positions,
           edges: layout.edges,
+          grow: layout.grow,
           index,
           selectedId: sel,
           selectedIds: selIds,
@@ -1037,14 +1034,14 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
         },
         nodeCache,
       ),
-    [positions, layout.edges, index, drag, sel, selIds, edit, editable, remoteByNode, pressing, commentCounts, recent, nodeCache],
+    [positions, layout.edges, layout.grow, index, drag, sel, selIds, edit, editable, remoteByNode, pressing, commentCounts, recent, nodeCache],
   );
 
   // Edges only care which subtree is being dragged, not every pointer move.
   const dragSubtree = drag?.subtree ?? null;
   const edges = useMemo<Edge[]>(
-    () => buildFlowEdges(layout.edges, index, scale, dragSubtree),
-    [layout.edges, index, scale, dragSubtree],
+    () => buildFlowEdges(layout.edges, index, scale, dragSubtree, { positions, spines: layout.spines }),
+    [layout.edges, layout.spines, positions, index, scale, dragSubtree],
   );
 
   // ---- viewport: fit once on load, keep the selection in view
@@ -1066,12 +1063,22 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   }, [sel, edit?.id, rf]);
 
   const selInfo = sel ? index.get(sel) : undefined;
+  // The shape the selected node is drawn in (its own layout, else the nearest ancestor's).
+  const selShape = useMemo<LayoutKind | undefined>(() => {
+    if (!sel || !index.has(sel)) return undefined;
+    const chain: NodeData[] = [];
+    for (let id: string | null = sel; id; id = index.get(id)?.parentId ?? null) {
+      const info = index.get(id);
+      if (!info) break;
+      chain.push(info.node);
+    }
+    return shownLayout(chain);
+  }, [sel, index]);
   const showTools = editable && !!sel && !edit && !drag && !menuFor && !ai && !help && !box;
   // Several nodes selected: a count bar with 삭제 replaces the node toolbar.
   const showMulti = showTools && multi;
-  // 자식 추가 sits where the children grow: opposite the node's incoming edge.
-  const selIn = sel ? layout.edges.find((e) => e.to === sel)?.toSide : undefined;
-  const plusSide = selIn === "right" ? Position.Left : Position.Right;
+  // 자식 추가 sits where the children grow.
+  const plusSide = EDGE_POS[(sel && layout.grow[sel]) || "right"];
 
   const jumpToNode = useCallback(
     (id: string) => {
@@ -1097,9 +1104,9 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       const kind = a === "aiExpand" ? "expand" : a === "aiOrganize" ? "organize" : "reduce";
       if (editable) setAi({ kind, nodeId: id, ready: paidSearch(kind, id) });
     }
-    else if (a === "decorate") {
+    else if (a === "decorate" || a === "layout") {
       setSelectedId(id);
-      setDecor((d) => ({ id, nonce: (d?.nonce ?? 0) + 1 }));
+      setDecor((d) => ({ id, nonce: (d?.nonce ?? 0) + 1, section: a === "layout" ? "layout" : "color" }));
     }
   };
 
@@ -1234,6 +1241,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
             nodes={flowNodes}
             edges={edges}
             nodeTypes={NODE_TYPES}
+            edgeTypes={EDGE_TYPES}
             nodesDraggable={false}
             nodesConnectable={false}
             nodesFocusable={false}
@@ -1316,11 +1324,12 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
                   node={selInfo.node}
                   mapId={mapId}
                   isRoot={sel === rootId}
-                  initialSection={decor?.id === sel ? "color" : null}
+                  initialSection={decor?.id === sel ? decor.section : null}
                   onPatch={(p) => patchNode(sel, p)}
                   onDelete={() => removeNode(sel)}
                   onAi={(kind) => setAi({ kind, nodeId: sel, ready: paidSearch(kind, sel) })}
                   hasChildren={selInfo.node.children.length > 0}
+                  layout={selShape}
                 />
               </Panel>
             ) : (

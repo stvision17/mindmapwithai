@@ -16,6 +16,8 @@ export type MindNodeData = {
   depth: number;
   /** The side of this node's box its incoming edge attaches to; null for the root. */
   inSide: Side | null;
+  /** The side this node's children come out of (its collapse button sits there). */
+  grow: Side;
   /** CSS colour of the branch this node belongs to. */
   hue: string;
   width: number;

@@ -1,3 +1,8 @@
+import type { LayoutKind } from "./doc";
+
+/** Every new map (blank or from a template) starts as 오른쪽 트리; existing maps keep theirs. */
+export const NEW_MAP_LAYOUT: LayoutKind = "right";
+
 export type TemplateKey = "blank" | "brainstorm" | "schedule" | "features" | "docOutline" | "kids";
 
 export const TEMPLATES: Record<TemplateKey, { label: string; description: string; outline: string }> = {

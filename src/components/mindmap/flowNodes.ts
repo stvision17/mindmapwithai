@@ -1,6 +1,6 @@
 import { MarkerType, type Edge } from "@xyflow/react";
 import type { NodeData } from "@/lib/mindmap/doc";
-import type { EdgeSpec, Rect, Side } from "@/lib/mindmap/layouts";
+import { sideMid, type EdgeSpec, type Point, type Rect, type Side, type SpineSpec } from "@/lib/mindmap/layouts";
 import type { MindNodeData, RemoteMark } from "./editorContext";
 import type { MindFlowNode } from "./MindNode";
 import { recentMark, recentTitle } from "@/lib/mindmap/recent";
@@ -27,6 +27,8 @@ export interface BuildInput {
   positions: Record<string, Rect>;
   /** The layout engine's edges: each node's incoming edge says which side it attaches to. */
   edges: readonly EdgeSpec[];
+  /** The layout engine's `grow`: the side each node's children come out of (default right). */
+  grow?: Readonly<Record<string, Side>>;
   index: Map<string, NodeInfo>;
   /** The primary (last clicked) selected node. */
   selectedId: string | null;
@@ -80,6 +82,7 @@ function sameData(a: MindNodeData, b: MindNodeData): boolean {
   return (
     a.depth === b.depth &&
     a.inSide === b.inSide &&
+    a.grow === b.grow &&
     a.hue === b.hue &&
     a.width === b.width &&
     a.height === b.height &&
@@ -122,6 +125,7 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
       n: info.node,
       depth: info.depth,
       inSide: inSides.get(id) ?? null,
+      grow: input.grow?.[id] ?? "right",
       hue: info.hue,
       width,
       height,
@@ -173,18 +177,31 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
 
 const HANDLE: Record<Side, string> = { left: "l", right: "r", top: "t", bottom: "b" };
 
+/** Data of a routed edge (`MindEdge`): the engine's route and where its source was laid out. */
+export type MindEdgeData = Pick<EdgeSpec, "style" | "fromSide" | "toSide"> & {
+  points: Point[];
+  /** Layout position of the source handle: the live handle's offset from it moves the route. */
+  s0: Point;
+};
+/** Data of a spine edge (`SpineEdge`). */
+export type SpineEdgeData = { points: Point[]; s0: Point; shape: SpineSpec["shape"] };
+
 /**
- * React Flow edges from the layout engine's edges. `curve` keeps React Flow's default bezier
- * (the look every `both` map has always had); `elbow` is a step path, `straight` a line and
- * `arrow` a line with an arrowhead. The id stays `e-<target>`: each node has one incoming edge.
+ * React Flow edges from the layout engine's edges. A plain `curve` keeps React Flow's default
+ * bezier (the look every `both` map has always had). Every other edge carries the engine's
+ * route points and is drawn by the `mind` edge (elbows rounded, arrows with an arrowhead).
+ * Spines (fishbone, flow) come last, as `spine` edges from the owner to its last child.
+ * The id stays `e-<target>`: each node has one incoming edge.
  */
 export function buildFlowEdges(
   specs: readonly EdgeSpec[],
   index: ReadonlyMap<string, NodeInfo>,
   scale: number,
   dragSubtree: ReadonlySet<string> | null,
+  extra: { positions?: Readonly<Record<string, Rect>>; spines?: readonly SpineSpec[] } = {},
 ): Edge[] {
   const out: Edge[] = [];
+  const { positions, spines } = extra;
   for (const s of specs) {
     const info = index.get(s.to);
     if (!info || !index.has(s.from)) continue;
@@ -201,16 +218,53 @@ export function buildFlowEdges(
         stroke: info.hue,
         strokeWidth: (info.depth === 1 ? 3 : 2) * scale,
         strokeLinecap: "round",
+        strokeLinejoin: "round",
         opacity: dragSubtree?.has(s.to) ? 0.45 : 1,
       },
     };
-    if (s.style === "elbow") edge.type = "step";
+    const from = positions?.[s.from];
+    if (s.points && from) {
+      edge.type = "mind";
+      edge.data = {
+        style: s.style,
+        fromSide: s.fromSide,
+        toSide: s.toSide,
+        points: s.points,
+        s0: sideMid(from, s.fromSide),
+      } satisfies MindEdgeData;
+      if (s.style === "arrow") edge.markerEnd = { type: MarkerType.ArrowClosed, color: info.hue };
+    } else if (s.style === "elbow") edge.type = "step";
     else if (s.style === "straight") edge.type = "straight";
     else if (s.style === "arrow") {
       edge.type = "straight";
       edge.markerEnd = { type: MarkerType.ArrowClosed, color: info.hue };
     }
     out.push(edge);
+  }
+  for (const sp of spines ?? []) {
+    const owner = index.get(sp.owner);
+    const from = positions?.[sp.owner];
+    if (!owner || !from || !index.has(sp.to) || sp.points.length < 2) continue;
+    const side: Side = sp.shape === "flow" ? "bottom" : "right";
+    out.push({
+      id: `spine-${sp.owner}`,
+      type: "spine",
+      source: sp.owner,
+      target: sp.to,
+      sourceHandle: `${HANDLE[side]}-src`,
+      targetHandle: "l-tgt",
+      ariaLabel: "줄기",
+      selectable: false,
+      focusable: false,
+      interactionWidth: 0,
+      data: { points: sp.points, s0: sideMid(from, side), shape: sp.shape } satisfies SpineEdgeData,
+      style: {
+        stroke: owner.hue,
+        strokeWidth: (sp.shape === "fishbone" ? 3.5 : 2.5) * scale,
+        strokeLinecap: "round",
+        opacity: dragSubtree?.has(sp.owner) ? 0.45 : 1,
+      },
+    });
   }
   return out;
 }
