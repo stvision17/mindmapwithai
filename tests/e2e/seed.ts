@@ -1,4 +1,10 @@
-import type { DB } from "@/server/db/client";
+import * as Y from "yjs";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { createPool, type DB } from "@/server/db/client";
+import { map } from "@/server/db/schema";
+import { fromOutline } from "@/lib/mindmap/outline";
+import type { LayoutKind } from "@/lib/mindmap/doc";
 import { createAuth } from "@/server/auth/auth";
 import { createActiveUser } from "@/server/services/accounts";
 
@@ -20,5 +26,22 @@ export async function seedUsers(db: DB) {
       { username: u.username, nickname: u.nickname, password: u.password },
       { role: u.role },
     );
+  }
+}
+
+/**
+ * Replaces a map's stored document before anyone opens it (the collab server only keeps live
+ * state for open maps). For e2e fixtures the editor UI cannot make, such as a map from before
+ * map shapes existed (no root layout).
+ */
+export async function writeMapDoc(mapId: string, outline: string, opts?: { layout?: LayoutKind }) {
+  const doc = new Y.Doc();
+  fromOutline(doc, outline, opts);
+  const pool = createPool(process.env.E2E_DATABASE_URL ?? "postgres://postgres:postgres@localhost:54329/mindmap_e2e");
+  try {
+    await drizzle(pool).update(map).set({ ydoc: Buffer.from(Y.encodeStateAsUpdate(doc)) }).where(eq(map.id, mapId));
+  } finally {
+    await pool.end();
+    doc.destroy();
   }
 }

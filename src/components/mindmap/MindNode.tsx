@@ -5,6 +5,7 @@ import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { Check, ExternalLink, StickyNote } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { resolveKey } from "@/lib/mindmap/keyboard";
+import type { Side } from "@/lib/mindmap/layouts";
 import { useEditorActions, type MindNodeData } from "./editorContext";
 import { NODE_ICONS, safeImage, safeLink } from "./nodeVisuals";
 
@@ -12,17 +13,33 @@ export type MindFlowNode = Node<MindNodeData, "mind">;
 
 const hidden = "!pointer-events-none !opacity-0 !size-px !min-w-0 !min-h-0 !border-0";
 
+/** The branch-colour stripe, on the side the incoming line attaches to. */
+const STRIPE: Record<Side, string> = {
+  left: "inset-y-[22%] left-0 w-(--stripe)",
+  right: "inset-y-[22%] right-0 w-(--stripe)",
+  top: "inset-x-[22%] top-0 h-(--stripe)",
+  bottom: "inset-x-[22%] bottom-0 h-(--stripe)",
+};
+
+/** The collapse button, half outside the side the children come out of. */
+const KNOB: Record<Side, string> = {
+  right: "top-1/2 -right-[0.7rem] translate-x-1/2 -translate-y-1/2",
+  left: "top-1/2 -left-[0.7rem] -translate-x-1/2 -translate-y-1/2",
+  bottom: "left-1/2 -bottom-[0.7rem] -translate-x-1/2 translate-y-1/2",
+  top: "left-1/2 -top-[0.7rem] -translate-x-1/2 -translate-y-1/2",
+};
+
 function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
   const a = useEditorActions();
-  const { n, depth, inSide, hue, width, height, selected, primary, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments, recent, recentTip } =
+  const { n, depth, inSide, grow, hue, width, height, selected, primary, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments, recent, recentTip } =
     data;
   const isRoot = depth === 0;
   const Icon = n.icon ? NODE_ICONS[n.icon]?.Icon : undefined;
   const image = safeImage(n.imageUrl);
   const link = safeLink(n.link);
   const label = n.text.replace(/\s+/g, " ").trim();
-  // The collapse button sits opposite the incoming edge (where the children grow); the stripe on it.
-  const outer = inSide === "right" ? "left" : "right";
+  // The stripe marks the side the line comes in on; the collapse button sits where the children grow.
+  const knob = KNOB[grow];
 
   return (
     <div
@@ -68,7 +85,7 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
       {depth >= 2 && (
         <span
           aria-hidden
-          className={cn("absolute inset-y-[22%] w-(--stripe) rounded-full bg-(--hue)", inSide === "right" ? "right-0" : "left-0")}
+          className={cn("absolute rounded-full bg-(--hue)", STRIPE[inSide ?? "left"])}
         />
       )}
 
@@ -139,9 +156,9 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
             a.toggleCollapse(id);
           }}
           className={cn(
-            "absolute top-1/2 z-10 grid h-[1.375rem] min-w-[1.375rem] -translate-y-1/2 cursor-pointer place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold text-foreground shadow-card",
+            "absolute z-10 grid h-[1.375rem] min-w-[1.375rem] cursor-pointer place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold text-foreground shadow-card",
             "before:absolute before:-inset-3 before:content-['']",
-            outer === "right" ? "-right-[0.7rem] translate-x-1/2" : "-left-[0.7rem] -translate-x-1/2",
+            knob,
           )}
         >
           {n.collapsed ? childCount : "−"}
@@ -151,8 +168,8 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         <span
           aria-label={`접힌 생각 ${childCount}개`}
           className={cn(
-            "absolute top-1/2 grid h-[1.375rem] min-w-[1.375rem] -translate-y-1/2 place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold",
-            outer === "right" ? "-right-[0.7rem] translate-x-1/2" : "-left-[0.7rem] -translate-x-1/2",
+            "absolute grid h-[1.375rem] min-w-[1.375rem] place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold",
+            knob,
           )}
         >
           {childCount}

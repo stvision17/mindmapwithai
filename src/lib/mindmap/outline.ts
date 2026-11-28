@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { AppError } from "@/server/errors";
-import { addChild, getTree, initDoc, type TreeNode } from "./doc";
+import { addChild, getTree, initDoc, type LayoutKind, type TreeNode } from "./doc";
 
 export type OutlineItem = { depth: number; text: string };
 
@@ -50,8 +50,8 @@ export function parseOutline(outline: string): OutlineItem[] {
   return items;
 }
 
-/** Builds the tree of an empty document from a `- text` indented outline. */
-export function fromOutline(doc: Y.Doc, outline: string): string {
+/** Builds the tree of an empty document from a `- text` indented outline; `opts` go to `initDoc`. */
+export function fromOutline(doc: Y.Doc, outline: string, opts?: { layout?: LayoutKind }): string {
   if (doc.getMap("meta").get("rootId")) {
     throw new AppError("VALIDATION", "document is not empty");
   }
@@ -63,7 +63,7 @@ export function fromOutline(doc: Y.Doc, outline: string): string {
 
   let rootId = "";
   doc.transact(() => {
-    rootId = initDoc(doc, items[0].text);
+    rootId = initDoc(doc, items[0].text, opts);
     const stack: string[] = [rootId]; // stack[d] = id of the latest node at depth d
     for (const item of items.slice(1)) {
       const depth = Math.min(item.depth, stack.length); // no skipping levels

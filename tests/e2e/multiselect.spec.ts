@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { E2E_USERS } from "./seed";
+import { E2E_USERS, writeMapDoc } from "./seed";
 
 // Feedback round 1, decision 4: multi-select. Ctrl(⌘)+click toggles, Shift+drag on empty
 // canvas draws a selection box (a plain drag still pans), and the 선택 모드 toggle lets
@@ -25,10 +25,13 @@ const selected = (page: Page) => page.locator('[data-testid="mind-node"][data-se
 const count = (page: Page) => page.getByTestId("selection-count");
 
 /** A new map with root → 가, 나, 다 (가 and 다 on the right, 나 on the left). */
+/** Root + 가, 나, 다 on a map stored like one from before map shapes (양쪽 펼침: 가 and 다 right, 나 left). */
 async function mapWithThree(page: Page) {
-  const res = await page.request.post("/api/maps", { data: { title: unique("다중선택"), templateKey: "blank" } });
+  const title = unique("다중선택");
+  const res = await page.request.post("/api/maps", { data: { title, templateKey: "blank" } });
   expect(res.status()).toBe(201);
   const mapId = (await res.json()).map.id as string;
+  await writeMapDoc(mapId, `- ${title}`);
   await page.goto(`/maps/${mapId}`);
   await expect(page.getByTestId("collab-status")).toHaveAttribute("data-status", "connected", { timeout: 15_000 });
   await expect(rootNode(page)).toBeVisible();

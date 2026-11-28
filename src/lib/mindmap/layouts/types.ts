@@ -1,10 +1,39 @@
-import type { TreeNode } from "../doc";
+import type { LayoutKind, TreeNode } from "../doc";
 
 export type Side = "left" | "right" | "top" | "bottom";
 export type EdgeStyle = "curve" | "elbow" | "straight" | "arrow";
-export type EdgeSpec = { from: string; to: string; style: EdgeStyle; fromSide: Side; toSide: Side };
+export type Point = { x: number; y: number };
+export type EdgeSpec = {
+  from: string;
+  to: string;
+  style: EdgeStyle;
+  fromSide: Side;
+  toSide: Side;
+  /** The shape (region kind) that drew this edge. */
+  shape?: LayoutKind;
+  /**
+   * The route from its start point, without the end: the line ends at the middle of the
+   * target's `toSide` (see `routeOf`). Absent only on a plain `curve`, which is React Flow's
+   * default bezier between the two sides. A `curve` with points is a bezier to points[1]
+   * followed by straight lines.
+   */
+  points?: Point[];
+};
+/**
+ * A shape's backbone line (the fishbone spine, the flow spine), drawn apart from the edges.
+ * `to` is the owner's last child, so a renderer has a node at each end.
+ */
+export type SpineSpec = { owner: string; to: string; shape: LayoutKind; points: Point[] };
 /** `x,y` = top-left. */
 export type Rect = { x: number; y: number; w: number; h: number };
+
+/** The middle of one side of a box. */
+export function sideMid(r: Rect, side: Side): Point {
+  if (side === "left") return { x: r.x, y: r.y + r.h / 2 };
+  if (side === "right") return { x: r.x + r.w, y: r.y + r.h / 2 };
+  if (side === "top") return { x: r.x + r.w / 2, y: r.y };
+  return { x: r.x + r.w / 2, y: r.y + r.h };
+}
 
 export type LayoutOpts = {
   nodeWidth: (n: TreeNode) => number;
@@ -28,12 +57,16 @@ export type RegionBox = {
   y1: number;
   /** The block's top node (its owner), local frame. */
   anchor: Rect;
-  nodes: (Rect & { id: string })[];
+  /** `grow`: the side the node's children come out of (where its collapse button goes). */
+  nodes: (Rect & { id: string; grow: Side })[];
   edges: EdgeSpec[];
+  spines: SpineSpec[];
   /** Local point p → parent frame: x = sx * p.x + tx, y = p.y + ty. sx = -1 mirrors the block. */
   subs: { b: RegionBox; sx: 1 | -1; tx: number; ty: number }[];
   /** Never mirrored (flow, org): a mirrored placement keeps the slot but draws it unmirrored. */
   fixed?: boolean;
+  /** Set on a region's box: the shape that laid it out. Inner blocks inherit it. */
+  kind?: LayoutKind;
 };
 
 export const bw = (b: RegionBox) => b.x1 - b.x0;
@@ -45,21 +78,22 @@ export class BlockBuilder {
   private nodes: RegionBox["nodes"] = [];
   private subs: RegionBox["subs"] = [];
   private edges: EdgeSpec[] = [];
+  private spines: SpineSpec[] = [];
   private x0 = Infinity;
   private y0 = Infinity;
   private x1 = -Infinity;
   private y1 = -Infinity;
 
-  private grow(x: number, y: number, w: number, h: number) {
+  private extend(x: number, y: number, w: number, h: number) {
     if (x < this.x0) this.x0 = x;
     if (y < this.y0) this.y0 = y;
     if (x + w > this.x1) this.x1 = x + w;
     if (y + h > this.y1) this.y1 = y + h;
   }
 
-  node(id: string, x: number, y: number, w: number, h: number): Rect {
-    this.nodes.push({ id, x, y, w, h });
-    this.grow(x, y, w, h);
+  node(id: string, x: number, y: number, w: number, h: number, grow: Side): Rect {
+    this.nodes.push({ id, x, y, w, h, grow });
+    this.extend(x, y, w, h);
     return { x, y, w, h };
   }
 
@@ -67,7 +101,7 @@ export class BlockBuilder {
   place(b: RegionBox, x: number, y: number, flip = false): Rect {
     const ty = y - b.y0;
     const a = b.anchor;
-    this.grow(x, y, bw(b), bh(b));
+    this.extend(x, y, bw(b), bh(b));
     if (flip) {
       const tx = x + b.x1;
       this.subs.push({ b, sx: -1, tx, ty });
@@ -78,8 +112,12 @@ export class BlockBuilder {
     return { x: a.x + tx, y: a.y + ty, w: a.w, h: a.h };
   }
 
-  edge(from: string, to: string, style: EdgeStyle, fromSide: Side, toSide: Side) {
-    this.edges.push({ from, to, style, fromSide, toSide });
+  edge(from: string, to: string, style: EdgeStyle, fromSide: Side, toSide: Side, points?: Point[]) {
+    this.edges.push(points ? { from, to, style, fromSide, toSide, points } : { from, to, style, fromSide, toSide });
+  }
+
+  spine(owner: string, to: string, shape: LayoutKind, points: Point[]) {
+    this.spines.push({ owner, to, shape, points });
   }
 
   build(anchor: Rect): RegionBox {
@@ -91,6 +129,7 @@ export class BlockBuilder {
       anchor,
       nodes: this.nodes,
       edges: this.edges,
+      spines: this.spines,
       subs: this.subs,
     };
   }
