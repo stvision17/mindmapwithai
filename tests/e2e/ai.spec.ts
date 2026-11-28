@@ -33,10 +33,10 @@ test.beforeEach(async ({ page }) => {
   await openNewMap(page);
 });
 
-test("가지 확장 shows preview and apply adds children", async ({ page }) => {
+test("가지 늘리기 shows preview and apply adds children", async ({ page }) => {
   await rootNode(page).click();
-  await page.getByRole("button", { name: "AI 가지 확장" }).click();
-  const dialog = page.getByRole("dialog", { name: "AI 가지 확장" });
+  await page.getByRole("button", { name: "AI 가지 늘리기" }).click();
+  const dialog = page.getByRole("dialog", { name: "AI 가지 늘리기" });
   await expect(dialog.getByText("AI 아이디어 1")).toBeVisible();
   await expect(nodes(page)).toHaveCount(1);
   // Keys typed in the dialog never reach the editor shortcuts.
@@ -54,8 +54,8 @@ test("가지 확장 shows preview and apply adds children", async ({ page }) => 
 
 test("cancel leaves map unchanged", async ({ page }) => {
   await rootNode(page).click();
-  await page.getByRole("button", { name: "AI 가지 확장" }).click();
-  const dialog = page.getByRole("dialog", { name: "AI 가지 확장" });
+  await page.getByRole("button", { name: "AI 가지 늘리기" }).click();
+  const dialog = page.getByRole("dialog", { name: "AI 가지 늘리기" });
   await expect(dialog.getByText("AI 아이디어 1")).toBeVisible();
   await dialog.getByRole("button", { name: "취소" }).click();
   await expect(dialog).toHaveCount(0);

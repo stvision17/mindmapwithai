@@ -10,8 +10,8 @@ export type AiKind = "expand" | "organize" | "summarize" | "document";
 export type AiApply = { kind: "expand"; ideas: string[] } | { kind: "organize"; outline: string };
 
 const TITLES: Record<AiKind, string> = {
-  expand: "AI 가지 확장",
-  organize: "AI 가지 정리",
+  expand: "AI 가지 늘리기",
+  organize: "AI 가지 정리하기",
   summarize: "AI 맵 요약",
   document: "AI 문서화",
 };
@@ -25,10 +25,25 @@ type Result =
 const btn =
   "inline-flex h-11 cursor-pointer items-center justify-center gap-2 rounded-control px-4 text-[0.9375rem] font-semibold transition-colors disabled:cursor-default disabled:opacity-50";
 
+/** What a key-opened dialog says it will do before anything is spent. */
+function readyText(kind: AiKind, nodeLabel: string | undefined): string {
+  if (kind === "expand") {
+    return nodeLabel?.includes("검색")
+      ? "웹을 검색해서 이 가지에 붙일 아이디어를 찾아요. 아이디어마다 출처 링크가 붙어요."
+      : "이 가지에 붙일 하위 아이디어를 AI가 제안해요.";
+  }
+  if (kind === "organize") return "이 가지의 하위 항목을 뜻이 비슷한 것끼리 묶어 정리해요.";
+  if (kind === "summarize") return "맵 전체를 AI가 요약해요.";
+  return "맵 전체를 AI가 문서로 만들어요.";
+}
+
 /**
  * Asks the server for an AI result and previews it. Nothing changes in the map until
  * 「적용」 (expand/organize); summaries and documents are only shown, copied or saved.
  * Keys typed inside never reach the editor's shortcuts.
+ *
+ * `ready` (opened by a keyboard shortcut): nothing is requested until the user presses Enter
+ * or 「실행」, so a stray key press never spends credit. Toolbar/menu clicks start at once.
  */
 export function AiPreviewDialog({
   kind,
@@ -36,10 +51,12 @@ export function AiPreviewDialog({
   nodeId,
   nodeLabel,
   mapTitle,
+  ready = false,
   onApply,
   onClose,
 }: {
   kind: AiKind;
+  ready?: boolean;
   mapId: string;
   nodeId?: string;
   nodeLabel?: string;
@@ -48,10 +65,11 @@ export function AiPreviewDialog({
   onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [state, setState] = useState<{ status: "loading" } | { status: "error"; message: string } | { status: "done"; result: Result }>({
-    status: "loading",
-  });
-  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<
+    { status: "ready" } | { status: "loading" } | { status: "error"; message: string } | { status: "done"; result: Result }
+  >({ status: ready ? "ready" : "loading" });
+  // Attempt -1 = waiting in the ready state; each attempt >= 0 is exactly one request.
+  const [attempt, setAttempt] = useState(ready ? -1 : 0);
   const [picked, setPicked] = useState<boolean[]>([]);
   const [copied, setCopied] = useState(false);
   const title = TITLES[kind];
@@ -71,7 +89,7 @@ export function AiPreviewDialog({
     };
   }, []);
   useEffect(() => {
-    if (started.current === attempt) return;
+    if (attempt < 0 || started.current === attempt) return;
     started.current = attempt;
     fetch(`/api/ai/${kind}`, {
       method: "POST",
@@ -89,6 +107,11 @@ export function AiPreviewDialog({
         if (mounted.current) setState({ status: "error", message: "네트워크 오류로 AI를 부르지 못했어요" });
       });
   }, [kind, mapId, nodeId, attempt]);
+
+  const start = () => {
+    setState({ status: "loading" });
+    setAttempt((a) => a + 1);
+  };
 
   const result = state.status === "done" ? state.result : null;
   const text = result?.feature === "summarize" ? result.summary : result?.feature === "document" ? result.markdown : "";
@@ -136,6 +159,25 @@ export function AiPreviewDialog({
           if (e.key === "Escape") {
             e.preventDefault();
             onClose();
+            return;
+          }
+          // Enter starts the call only from the dialog itself or 「실행」: on 취소/닫기 it must
+          // keep activating that button, never spend credit.
+          const t = e.target as HTMLElement;
+          if (
+            state.status === "ready" &&
+            e.key === "Enter" &&
+            !e.repeat &&
+            !e.shiftKey &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.altKey &&
+            !e.nativeEvent.isComposing &&
+            e.keyCode !== 229 &&
+            (t === ref.current || t.dataset.aiRun !== undefined)
+          ) {
+            e.preventDefault();
+            start();
           }
         }}
         className="flex max-h-[85dvh] w-full flex-col rounded-t-2xl border border-border bg-popover text-popover-foreground shadow-raised outline-none animate-in duration-200 slide-in-from-bottom sm:max-w-lg sm:rounded-2xl sm:zoom-in-95"
@@ -160,6 +202,15 @@ export function AiPreviewDialog({
             <p className="mb-3 text-sm text-muted-foreground">
               대상 가지: <span className="font-semibold text-foreground">{nodeLabel || "(빈 노드)"}</span>
             </p>
+          )}
+          {state.status === "ready" && (
+            <div data-testid="ai-ready" className="rounded-xl border border-border bg-card p-4 text-[0.9375rem]">
+              <p>{readyText(kind, nodeLabel)}</p>
+              <p className="mt-2 text-sm text-muted-foreground">
+                <kbd className="rounded border border-border bg-muted px-1 py-px font-sans text-xs font-semibold text-foreground">Enter</kbd> 또는
+                「실행」을 누르면 시작해요. 누르기 전에는 크레딧이 쓰이지 않아요.
+              </p>
+            </div>
           )}
           {state.status === "loading" && (
             <p role="status" className="flex items-center gap-2 py-6 text-muted-foreground">
@@ -200,14 +251,7 @@ export function AiPreviewDialog({
 
         <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-border px-4 py-3">
           {state.status === "error" && (
-            <button
-              type="button"
-              onClick={() => {
-                setState({ status: "loading" });
-                setAttempt((a) => a + 1);
-              }}
-              className={cn(btn, "text-foreground hover:bg-accent")}
-            >
+            <button type="button" onClick={start} className={cn(btn, "text-foreground hover:bg-accent")}>
               다시 시도
             </button>
           )}
@@ -230,10 +274,17 @@ export function AiPreviewDialog({
               <button type="button" onClick={onClose} className={cn(btn, "text-foreground hover:bg-accent")}>
                 취소
               </button>
-              {(kind === "expand" || kind === "organize") && (
-                <button type="button" disabled={!canApply} onClick={apply} className={cn(btn, "bg-primary text-primary-foreground")}>
-                  적용
+              {state.status === "ready" ? (
+                <button type="button" data-ai-run onClick={start} className={cn(btn, "bg-primary text-primary-foreground")}>
+                  <Sparkles aria-hidden className="size-4" />
+                  실행
                 </button>
+              ) : (
+                (kind === "expand" || kind === "organize") && (
+                  <button type="button" disabled={!canApply} onClick={apply} className={cn(btn, "bg-primary text-primary-foreground")}>
+                    적용
+                  </button>
+                )
               )}
             </>
           )}

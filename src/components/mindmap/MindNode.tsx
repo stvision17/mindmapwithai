@@ -214,7 +214,9 @@ function NodeTextEditor({ id, initial, depth, minWidth }: { id: string; initial:
     const el = ref.current;
     if (!el) return;
     el.focus({ preventScroll: true });
-    el.setSelectionRange(el.value.length, el.value.length);
+    // Re-editing opens with all text selected: typing replaces it, Enter/Esc keep it, and an
+    // arrow key collapses the selection (the field's own behaviour).
+    el.setSelectionRange(0, el.value.length);
     fitHeight(el);
   }, []);
 
@@ -238,12 +240,14 @@ function NodeTextEditor({ id, initial, depth, minWidth }: { id: string; initial:
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       onInput={(e) => fitHeight(e.currentTarget)}
-      onBlur={() => finish(true)}
+      onBlur={() => finish(true)} // click-away ends the edit exactly like Enter
       onKeyDown={(e) => {
         e.stopPropagation();
         const cmd = resolveKey(
           {
             key: e.key,
+            code: e.code,
+            altKey: e.altKey,
             isComposing: e.nativeEvent.isComposing || e.keyCode === 229,
             shiftKey: e.shiftKey,
             ctrlKey: e.ctrlKey,

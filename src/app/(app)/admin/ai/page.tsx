@@ -29,8 +29,9 @@ type Snapshot = {
 type AdminUser = { id: string; username: string | null; nickname: string; role: string | null };
 
 const FEATURE_LABEL: Record<string, string> = {
-  expand: "가지 확장",
-  organize: "가지 정리",
+  expand: "가지 늘리기",
+  organize: "가지 정리하기",
+  reduce: "가지 줄이기",
   summarize: "맵 요약",
   document: "문서화",
   recheck: "충전 확인",

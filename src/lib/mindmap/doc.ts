@@ -237,6 +237,47 @@ export function moveNode(doc: Y.Doc, id: string, newParentId: string, index: num
 }
 
 /**
+ * Swaps a node with the sibling `offset` places away in sibling order (−1 = the one above).
+ * The root's children alternate right/left in the layout, so the editor passes ±2 there to
+ * stay on the same side. Returns false (and writes nothing) when there is no such sibling.
+ */
+export function reorderSibling(doc: Y.Doc, id: string, offset: number): boolean {
+  const node = readNode(id, requireNode(doc, id));
+  if (node.parentId === null || offset === 0) return false;
+  const kids = sortedChildren(doc, node.parentId);
+  const i = kids.findIndex((k) => k.id === id);
+  const j = i + offset;
+  if (i < 0 || j < 0 || j >= kids.length) return false;
+  doc.transact(() => {
+    const nodes = nodesMap(doc);
+    let orders = kids.map((k) => k.order);
+    // Equal orders (ties broken by id) can't be swapped; renumber the siblings first.
+    if (new Set(orders).size !== orders.length) {
+      orders = kids.map((_, n) => n + 1);
+      kids.forEach((k, n) => nodes.get(k.id)!.set("order", orders[n]));
+    }
+    nodes.get(kids[i].id)!.set("order", orders[j]);
+    nodes.get(kids[j].id)!.set("order", orders[i]);
+  });
+  return true;
+}
+
+/**
+ * Outdent: the node (with its subtree) becomes its parent's next sibling.
+ * No-op (false) on the root and on the root's direct children.
+ */
+export function outdentNode(doc: Y.Doc, id: string): boolean {
+  const node = readNode(id, requireNode(doc, id));
+  if (node.parentId === null) return false;
+  const parent = readNode(node.parentId, requireNode(doc, node.parentId));
+  if (parent.parentId === null) return false;
+  const uncles = sortedChildren(doc, parent.parentId);
+  const p = uncles.findIndex((u) => u.id === parent.id);
+  moveNode(doc, id, parent.parentId, p + 1);
+  return true;
+}
+
+/**
  * Builds the tree by walking down from the root. Nodes whose parent vanished,
  * or that sit in a cycle not reachable from the root, are left out; a visited
  * set guarantees termination.

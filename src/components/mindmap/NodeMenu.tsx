@@ -1,19 +1,21 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CornerDownRight, ListPlus, ListTree, MessageCircle, Palette, Sparkles, Trash2, type LucideIcon } from "lucide-react";
+import { CornerDownRight, ListMinus, ListPlus, ListTree, MessageCircle, Palette, Sparkles, Trash2, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type NodeMenuAction = "addChild" | "addSibling" | "decorate" | "comment" | "aiExpand" | "aiOrganize" | "delete";
+export type NodeMenuAction = "addChild" | "addSibling" | "decorate" | "comment" | "aiExpand" | "aiOrganize" | "aiReduce" | "delete";
 
 const ITEMS: { key: NodeMenuAction; label: string; Icon: LucideIcon; hint?: string }[] = [
-  { key: "addChild", label: "자식 추가", Icon: CornerDownRight },
-  { key: "addSibling", label: "형제 추가", Icon: ListPlus },
+  { key: "addChild", label: "자식 추가", Icon: CornerDownRight, hint: "Space" },
+  { key: "addSibling", label: "형제 추가", Icon: ListPlus, hint: "Tab" },
   { key: "decorate", label: "꾸미기", Icon: Palette },
-  { key: "comment", label: "댓글", Icon: MessageCircle },
-  { key: "aiExpand", label: "AI 가지 확장", Icon: Sparkles },
-  { key: "aiOrganize", label: "AI 가지 정리", Icon: ListTree },
-  { key: "delete", label: "삭제", Icon: Trash2 },
+  { key: "comment", label: "댓글", Icon: MessageCircle, hint: "C" },
+  { key: "aiExpand", label: "AI 가지 늘리기", Icon: Sparkles, hint: "Q" },
+  { key: "aiOrganize", label: "AI 가지 정리하기", Icon: ListTree, hint: "W" },
+  // 가지 줄이기 is coming (feedback round 1, task 3): listed but disabled until then.
+  { key: "aiReduce", label: "AI 가지 줄이기", Icon: ListMinus, hint: "곧 추가" },
+  { key: "delete", label: "삭제", Icon: Trash2, hint: "Del" },
 ];
 
 /** Node menu for long-press (touch) and right-click (mouse), placed at the pointer. */
@@ -71,8 +73,8 @@ export function NodeMenu({
   }, [onClose]);
 
   const disabled = (k: NodeMenuAction) =>
-    k !== "comment" && (!editable || (isRoot && (k === "addSibling" || k === "delete")) || (k === "aiOrganize" && !hasChildren));
-  const items = editable ? ITEMS : ITEMS.filter((i) => i.key !== "aiExpand" && i.key !== "aiOrganize");
+    k !== "comment" && (!editable || (isRoot && (k === "addSibling" || k === "delete")) || (k === "aiOrganize" && !hasChildren) || k === "aiReduce");
+  const items = editable ? ITEMS : ITEMS.filter((i) => !i.key.startsWith("ai"));
 
   return (
     <div

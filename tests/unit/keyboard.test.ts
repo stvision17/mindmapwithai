@@ -3,6 +3,7 @@ import { resolveKey, type KeyInput } from "@/lib/mindmap/keyboard";
 
 const k = (key: string, o: Partial<KeyInput> = {}): KeyInput => ({
   key,
+  code: "",
   isComposing: false,
   shiftKey: false,
   ctrlKey: false,
@@ -26,7 +27,7 @@ describe("resolveKey", () => {
 
   it("Tab in select mode adds sibling", () => {
     expect(resolveKey(k("Tab"), "select")).toBe("addSibling");
-    expect(resolveKey(k("Tab", { shiftKey: true }), "select")).toBeNull();
+    expect(resolveKey(k("Tab", { shiftKey: true }), "select")).toBe("outdent");
   });
 
   it("Enter in select mode edits the selected node; F2 too", () => {
@@ -43,6 +44,7 @@ describe("resolveKey", () => {
     expect(resolveKey(k("ArrowLeft"), "select")).toBe("navLeft");
     expect(resolveKey(k("ArrowRight"), "select")).toBe("navRight");
     expect(resolveKey(k("a"), "select")).toBeNull();
+    expect(resolveKey(k("Escape"), "select")).toBe("clearSelection");
   });
 
   it("Enter in edit mode commits", () => {
@@ -74,5 +76,98 @@ describe("resolveKey", () => {
     expect(resolveKey(k("Tab", { ctrlKey: true }), "select")).toBeNull();
     expect(resolveKey(k("Enter", { metaKey: true }), "select")).toBeNull();
     expect(resolveKey(k("Backspace", { ctrlKey: true }), "select")).toBeNull();
+  });
+
+  // ---- feedback round 1 shortcuts
+
+  const c = (code: string, key: string, o: Partial<KeyInput> = {}) => k(key, { code, ...o });
+
+  it("Q/W/E/C match the physical key, with Korean IME (Process or jamo) and without", () => {
+    const cases: [string, string, string, string][] = [
+      ["KeyQ", "q", "ㅂ", "aiExpand"],
+      ["KeyW", "w", "ㅈ", "aiOrganize"],
+      ["KeyE", "e", "ㄷ", "aiReduce"],
+      ["KeyC", "c", "ㅊ", "comment"],
+    ];
+    for (const [code, latin, jamo, cmd] of cases) {
+      expect(resolveKey(c(code, latin), "select")).toBe(cmd);
+      expect(resolveKey(c(code, "Process"), "select")).toBe(cmd);
+      expect(resolveKey(c(code, jamo), "select")).toBe(cmd);
+      expect(resolveKey(c(code, latin.toUpperCase(), { shiftKey: true }), "select")).toBeNull();
+      expect(resolveKey(c(code, latin, { altKey: true }), "select")).toBeNull();
+      // no code reported (synthetic events): fall back to the Latin key
+      expect(resolveKey(k(latin), "select")).toBe(cmd);
+    }
+    // a jamo alone without a code is not guessed
+    expect(resolveKey(k("ㅂ"), "select")).toBeNull();
+    // the physical key wins over a remapped key
+    expect(resolveKey(c("KeyA", "q"), "select")).toBeNull();
+  });
+
+  it("/ toggles collapse and ? opens help, by code too", () => {
+    expect(resolveKey(c("Slash", "/"), "select")).toBe("toggleCollapse");
+    expect(resolveKey(c("Slash", "Process"), "select")).toBe("toggleCollapse");
+    expect(resolveKey(c("NumpadDivide", "/"), "select")).toBe("toggleCollapse");
+    expect(resolveKey(c("Slash", "?", { shiftKey: true }), "select")).toBe("help");
+    expect(resolveKey(c("Slash", "Process", { shiftKey: true }), "select")).toBe("help");
+    expect(resolveKey(k("?", { shiftKey: true }), "select")).toBe("help");
+    expect(resolveKey(k("/"), "select")).toBe("toggleCollapse");
+  });
+
+  it("Ctrl+Q and Ctrl+E map to AI; Ctrl+W/T/N are never bound", () => {
+    expect(resolveKey(c("KeyQ", "q", { ctrlKey: true }), "select")).toBe("aiExpand");
+    expect(resolveKey(c("KeyQ", "Process", { ctrlKey: true }), "select")).toBe("aiExpand");
+    expect(resolveKey(c("KeyE", "e", { ctrlKey: true }), "select")).toBe("aiReduce");
+    expect(resolveKey(c("KeyE", "e", { metaKey: true }), "select")).toBe("aiReduce");
+    expect(resolveKey(c("KeyW", "w", { ctrlKey: true }), "select")).toBeNull();
+    expect(resolveKey(c("KeyT", "t", { ctrlKey: true }), "select")).toBeNull();
+    expect(resolveKey(c("KeyN", "n", { ctrlKey: true }), "select")).toBeNull();
+    expect(resolveKey(c("KeyQ", "Q", { ctrlKey: true, shiftKey: true }), "select")).toBeNull();
+  });
+
+  it("Ctrl+C/V/X/A/F stay with the browser", () => {
+    for (const [code, key] of [["KeyC", "c"], ["KeyV", "v"], ["KeyX", "x"], ["KeyA", "a"], ["KeyF", "f"]]) {
+      expect(resolveKey(c(code, key, { ctrlKey: true }), "select")).toBeNull();
+      expect(resolveKey(c(code, key, { metaKey: true }), "select")).toBeNull();
+      expect(resolveKey(c(code, key, { ctrlKey: true }), "edit")).toBeNull();
+    }
+  });
+
+  it("undo/redo match the physical key with the IME on", () => {
+    expect(resolveKey(c("KeyZ", "Process", { ctrlKey: true }), "select")).toBe("undo");
+    expect(resolveKey(c("KeyZ", "ㅋ", { ctrlKey: true, shiftKey: true }), "select")).toBe("redo");
+    expect(resolveKey(c("KeyY", "ㅛ", { ctrlKey: true }), "select")).toBe("redo");
+  });
+
+  it("Alt+ArrowUp/Down reorder; other Alt combinations do nothing", () => {
+    expect(resolveKey(c("ArrowUp", "ArrowUp", { altKey: true }), "select")).toBe("moveUp");
+    expect(resolveKey(c("ArrowDown", "ArrowDown", { altKey: true }), "select")).toBe("moveDown");
+    expect(resolveKey(c("ArrowLeft", "ArrowLeft", { altKey: true }), "select")).toBeNull();
+    expect(resolveKey(c("ArrowUp", "ArrowUp", { altKey: true, ctrlKey: true }), "select")).toBeNull();
+    expect(resolveKey(c("Space", " ", { altKey: true }), "select")).toBeNull();
+    expect(resolveKey(c("Enter", "Enter", { altKey: true }), "edit")).toBeNull();
+  });
+
+  it("a held key (repeat) never repeats one-shot commands; arrows still repeat", () => {
+    const oneShot = [
+      ["KeyQ", "q"], ["KeyW", "w"], ["KeyE", "e"], ["KeyC", "c"], ["Slash", "/"],
+      ["Space", " "], ["Tab", "Tab"], ["Delete", "Delete"], ["Enter", "Enter"],
+    ];
+    for (const [code, key] of oneShot) expect(resolveKey(c(code, key, { repeat: true }), "select")).toBeNull();
+    expect(resolveKey(c("KeyQ", "q", { repeat: true, ctrlKey: true }), "select")).toBeNull();
+    expect(resolveKey(c("ArrowUp", "ArrowUp", { repeat: true, altKey: true }), "select")).toBeNull();
+    expect(resolveKey(c("ArrowDown", "ArrowDown", { repeat: true }), "select")).toBe("navDown");
+  });
+
+  it("new shortcuts are all null while composing and in edit mode", () => {
+    const presses = [
+      c("KeyQ", "q"), c("KeyW", "w"), c("KeyE", "e"), c("KeyC", "c"), c("Slash", "/"),
+      c("Slash", "?", { shiftKey: true }), c("KeyQ", "q", { ctrlKey: true }), c("KeyE", "e", { ctrlKey: true }),
+      c("ArrowUp", "ArrowUp", { altKey: true }), c("Tab", "Tab", { shiftKey: true }),
+    ];
+    for (const p of presses) {
+      expect(resolveKey({ ...p, isComposing: true }, "select")).toBeNull();
+      expect(resolveKey(p, "edit")).toBeNull();
+    }
   });
 });
