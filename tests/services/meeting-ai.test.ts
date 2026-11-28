@@ -19,7 +19,8 @@ import type { AiClient, AiRequest } from "@/server/ai/client";
 import { FLAG_KEY, SPAN_KEY, getTree, type TreeNode } from "@/lib/mindmap/doc";
 import { createKeyedQueue } from "@/server/mcp/handler";
 import type { CollabHandle } from "@/server/runtime";
-import { REPORT_LIMIT_MESSAGE, createMeeting, deleteMeeting, getMeetingDetail } from "@/server/meetings/service";
+import { REPORT_LIMIT_MESSAGE, createMeeting, deleteMeeting, getMeetingDetail, setSpeakerNames } from "@/server/meetings/service";
+import { renameSpeakerTokens } from "@/server/meetings/speakers";
 import { createAnthropicAiClient } from "@/server/ai/client";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { ensureMeetingMap, meetingMapRow } from "@/server/meetings/map";
@@ -28,7 +29,7 @@ import {
   AI_SPENT_NOTE, FINAL_MAX_RETRIES, FINAL_TIMEOUT_MS, FinalSchema, InterimSchema, MAX_FINAL_REPORTS, MergeSchema, generateFinalReport, generateInterimReport,
   hasInterimTimer, type MeetingAiDeps,
 } from "@/server/meetings/ai";
-import { writeMeetingMap } from "@/server/meetings/map-writer";
+import { renameSpeakersInMap, writeMeetingMap } from "@/server/meetings/map-writer";
 import { applyReview } from "@/server/meetings/review";
 import { createMeetingAudioServer, type MeetingAudioHandle } from "@/server/meetings/audio-socket";
 import { signMeetingToken } from "@/server/meetings/audio-auth";
@@ -863,6 +864,117 @@ describe("meeting AI: the meeting map", () => {
     await deleteMeeting(db, owner, id);
     const [row] = await db.select().from(map).where(eq(map.id, mapId));
     expect(row.deletedAt).toBeNull();
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────── speaker names
+
+describe("meeting AI: speaker names", () => {
+  /** Adds a node under `parentText` as `actor` (meeting-ai = AI-owned; any other ai actor = protected), with extra keys. */
+  async function addAs(mapId: string, actor: string, parentText: string, text: string, extra: Record<string, unknown> = {}) {
+    let id = "";
+    await env.handle.editMap(mapId, { userId: actor, kind: "ai" }, (doc) => {
+      const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+      const parent = [...nodes.values()].find((n) => n.get("text") === parentText)!;
+      const m = new Y.Map<unknown>();
+      id = crypto.randomUUID();
+      const keys = { id, parentId: parent.get("id"), text, order: "z", collapsed: false, color: null, emoji: null, note: "", links: [], ...extra };
+      for (const [k, v] of Object.entries(keys)) m.set(k, v);
+      nodes.set(id, m);
+    });
+    return id;
+  }
+
+  /** Adds a node from a person's live connection (stamped human). */
+  async function addHuman(mapId: string, parentText: string, text: string) {
+    const c = env.connect(signCollabToken(TEST_SECRET, owner.id), mapId);
+    const nodes = c.doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+    await waitFor(() => [...nodes.values()].some((n) => n.get("text") === parentText), 8000, "client synced");
+    const parent = [...nodes.values()].find((n) => n.get("text") === parentText)!;
+    const id = crypto.randomUUID();
+    c.doc.transact(() => {
+      const m = new Y.Map<unknown>();
+      const keys = { id, parentId: parent.get("id"), text, order: "y", collapsed: false, color: null, emoji: null, note: "", links: [] };
+      for (const [k, v] of Object.entries(keys)) m.set(k, v);
+      nodes.set(id, m);
+    });
+    await waitFor(async () => (await nodeNamed(mapId, text)) !== undefined, 8000, "human node on the server");
+    return id;
+  }
+
+  const rawNode = async (mapId: string, id: string) => (await liveDoc(mapId)).getMap("nodes").get(id) as Y.Map<unknown>;
+  const attendee = async (id: string, name: string) =>
+    (await db.query.meetingAttendee.findMany({ where: (a, { eq: e }) => e(a.meetingId, id) })).find((a) => a.name === name)!;
+
+  it("naming speakers replaces 화자n in AI-owned nodes only", async () => {
+    const id = await newMeeting({ status: "done" });
+    const mapId = await withMap(id);
+    const root = "회의: 주간회의";
+    const aiNode = await addAs(mapId, MEETING_AI_USER_ID, root, "화자1 예산 제안", { note: "화자1과 화자2가 논의", [FLAG_KEY]: { reason: "숫자 확인" } });
+    const wNode = await addAs(mapId, owner.id, root, "화자1 W 정리");
+    const humanNode = await addHuman(mapId, root, "화자1 사람 글");
+    await db.insert(meetingReport).values({
+      meetingId: id,
+      interim: { summary: ["화자1 발언"], decisions: [], todos: [] },
+      final: { summary: ["화자1이 예산을 제안"], decisions: ["화자2 동의"], todos: [{ task: "화자1 정리", owner: "화자1", due: "금요일" }] },
+      review: [{ id: "r1", kind: "flag", segmentId: "s", seq: 0, original: "화자1", reason: "화자1 확인", state: "open" }],
+    });
+    const kim = await attendee(id, "김철수");
+    const ai = counted(
+      scripted(() => {
+        throw new Error("no AI call");
+      }).client,
+    );
+    // the report is renamed with the mapping (DB only, no AI call)
+    await setSpeakerNames(db, owner, id, [{ speaker: 0, attendeeId: kim.id }]);
+    const rep = await reportOf(id);
+    expect(rep.final).toEqual({ summary: ["김철수이 예산을 제안"], decisions: ["화자2 동의"], todos: [{ task: "김철수 정리", owner: "김철수", due: "금요일" }] });
+    expect(rep.interim).toEqual({ summary: ["김철수 발언"], decisions: [], todos: [] });
+    // review quotes are matched against segment text: never renamed
+    expect(rep.review[0]).toMatchObject({ original: "화자1", reason: "화자1 확인" });
+
+    await renameSpeakersInMap(deps(ai.client), id);
+    expect(ai.calls).toHaveLength(0);
+    const n = await rawNode(mapId, aiNode);
+    expect(n.get("text")).toBe("김철수 예산 제안");
+    expect(n.get("note")).toBe("김철수과 화자2가 논의");
+    expect(n.get(FLAG_KEY)).toEqual({ reason: "숫자 확인" }); // the red stays
+    expect(n.get("editedKind")).toBe("ai");
+    expect(n.get("editedBy")).toBe(MEETING_AI_USER_ID);
+    expect((await rawNode(mapId, wNode)).get("text")).toBe("화자1 W 정리");
+    const h = await rawNode(mapId, humanNode);
+    expect(h.get("text")).toBe("화자1 사람 글");
+    expect(h.get("editedKind")).toBe("human");
+    // nothing left to rename: a second run writes nothing
+    const sv = Y.encodeStateVector(await liveDoc(mapId));
+    await renameSpeakersInMap(deps(ai.client), id);
+    expect(Y.encodeStateVector(await liveDoc(mapId))).toEqual(sv);
+  });
+
+  it("화자1 does not match inside 화자12", async () => {
+    const id = await newMeeting({ status: "done" });
+    const mapId = await withMap(id);
+    const node = await addAs(mapId, MEETING_AI_USER_ID, "회의: 주간회의", "화자12와 화자1, 화자10");
+    const kim = await attendee(id, "김철수");
+    const lee = await attendee(id, "이영희");
+    await setSpeakerNames(db, owner, id, [{ speaker: 0, attendeeId: kim.id }, { speaker: 9, attendeeId: lee.id }]);
+    await renameSpeakersInMap(deps(null), id);
+    expect((await rawNode(mapId, node)).get("text")).toBe("화자12와 김철수, 이영희");
+    // names are inserted as plain text ($ patterns stay as they are)
+    expect(renameSpeakerTokens("화자1$& 화자2 화자11", new Map([[1, "$1김"]]))).toBe("$1김$& 화자2 화자11");
+  });
+
+  it("the map rename is skipped when the meeting map was deleted; the report is still renamed", async () => {
+    const id = await newMeeting({ status: "done" });
+    const mapId = await withMap(id);
+    await addAs(mapId, MEETING_AI_USER_ID, "회의: 주간회의", "화자1 의견");
+    await db.insert(meetingReport).values({ meetingId: id, final: { summary: ["화자1 의견"], decisions: [], todos: [] } });
+    await db.update(map).set({ deletedAt: new Date() }).where(eq(map.id, mapId));
+    const spy = spyCollab(env.handle);
+    await setSpeakerNames(db, owner, id, [{ speaker: 0, attendeeId: (await attendee(id, "김철수")).id }]);
+    await renameSpeakersInMap({ ...deps(null), collab: spy.handle }, id);
+    expect(spy.log).toEqual([]);
+    expect((await reportOf(id)).final).toEqual({ summary: ["김철수 의견"], decisions: [], todos: [] });
   });
 });
 

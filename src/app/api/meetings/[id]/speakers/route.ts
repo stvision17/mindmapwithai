@@ -15,7 +15,10 @@ export async function PUT(req: Request, { params }: Ctx) {
     const { id } = await params;
     const b = await readJson(req);
     const db = getRuntime().db;
+    // also renames 화자n in the stored report text (DB only)
     await setSpeakerNames(db, me, id, b.map as { speaker: number; attendeeId: string }[]);
+    // the meeting map follows through the server.ts closure (map writes never run in Next-bundled code)
+    getRuntime().onSpeakersNamed?.(id);
     return Response.json(await getMeetingDetail(db, me, id));
   } catch (e) {
     return errorResponse(e);
