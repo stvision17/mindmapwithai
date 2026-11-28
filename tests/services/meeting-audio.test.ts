@@ -211,6 +211,58 @@ describe("meeting audio socket", () => {
     expect(await fs.readdir(path.join(meetingDir(id), "chunks"))).toEqual(["0.pcm"]);
   });
 
+  it("live STT closing unexpectedly (1011) marks it unavailable and recording continues", async () => {
+    const base = createFakeSttClient();
+    const stt: SttClient = {
+      ...base,
+      async openLive(hw) {
+        const live = await base.openLive(hw);
+        let closeCb: ((e?: Error) => void) | null = null;
+        let sent = 0;
+        return {
+          ...live,
+          send(pcm) {
+            live.send(pcm);
+            if (++sent === 1) setImmediate(() => closeCb?.(new Error("live STT closed 1011 RuntimeError: boom")));
+          },
+          onClose(cb) {
+            closeCb = cb;
+            live.onClose(cb);
+          },
+        };
+      },
+    };
+    await start({ stt });
+    const id = await newMeeting();
+    const ev = events(id);
+    const c = await connect(id);
+    c.chunk(0);
+    await c.waitMsg(ackOf(0));
+    await waitFor(async () => (await row(id)).sttLiveAvailable === false, 8000, "stt unavailable");
+    await waitFor(() => ev.some((e) => e.type === "status" && e.sttLive === false), 8000, "status event");
+    c.chunk(1);
+    c.chunk(2);
+    await c.waitMsg(ackOf(2));
+    expect((await fs.readdir(path.join(meetingDir(id), "chunks"))).sort()).toEqual(["0.pcm", "1.pcm", "2.pcm"]);
+    expect((await row(id)).status).toBe("recording");
+  });
+
+  it("seq and finish:<n> are bounded by the elapsed time", async () => {
+    await start();
+    const id = await newMeeting();
+    const c = await connect(id);
+    c.chunk(0);
+    c.chunk(5000); // 5000 s into a recording that started just now: acked, not stored
+    await c.waitMsg(ackOf(5000));
+    c.ws.send("finish:9000000");
+    await c.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    expect(await fs.readdir(path.join(meetingDir(id), "chunks"))).toEqual(["0.pcm"]);
+    const m = await row(id);
+    expect(m.lastSeq).toBe(60);
+    expect(m.durationMs).toBe(61_000);
+    expect(m.hasGaps).toBe(true);
+  });
+
   it("stops at the limit and queues the final pass", async () => {
     await start({ limitsOverride: limits({ limitSec: 3, warnSec: 1 }) });
     const id = await newMeeting();

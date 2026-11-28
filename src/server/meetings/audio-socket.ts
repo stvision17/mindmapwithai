@@ -50,6 +50,8 @@ const PING_MS = 30_000;
 const LIVE_END_TIMEOUT_MS = 25_000;
 const DESTROY_WAIT_MS = 3_000;
 const MS_PER_SEQ = 1000;
+/** Chunks may run ahead of the server's clock by this much (browser buffering, clock skew). */
+const SEQ_SLACK = 60;
 
 interface State {
   id: string;
@@ -124,6 +126,15 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     const p = s.queue.then(fn).catch((e) => console.error(`[meeting-audio] ${s.id}`, e));
     s.queue = p;
     return p;
+  }
+
+  /**
+   * Highest seq a recording can have: one chunk per second, so never more than the elapsed time
+   * (and the hard cap) plus slack. Keeps a stray seq or `finish:<huge>` from writing gigabytes of silence.
+   */
+  function maxSeq(s: State): number {
+    const elapsed = Math.ceil(Math.max(0, ms() - s.startedAt) / 1000);
+    return Math.min(elapsed, Math.ceil(s.limits.hardCapSec)) + SEQ_SLACK;
   }
 
   function remainingSec(s: State): number {
@@ -273,7 +284,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     s.live = null;
     if (live) await withTimeout(live.end().catch(() => {}), LIVE_END_TIMEOUT_MS);
     await s.segWrites;
-    const last = Math.max(clientLastSeq, s.highestStored);
+    const last = Math.min(Math.max(clientLastSeq, s.highestStored), maxSeq(s));
     const at = now();
     try {
       const wav = await assembleWav(s.id, last);
@@ -323,6 +334,11 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     if (s.mode === "finished") {
       // late chunk: keep it only when it fills a hole in 0..lastSeq
       if (seq <= s.lastSeq && (await storeChunk(s.id, seq, pcm))) s.lateDirty = true;
+      send(ws, { type: "ack", seq });
+      return;
+    }
+    if (seq > maxSeq(s)) {
+      console.warn(`[meeting-audio] ${s.id} dropped out-of-range seq ${seq}`);
       send(ws, { type: "ack", seq });
       return;
     }
