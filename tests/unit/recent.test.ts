@@ -41,6 +41,9 @@ describe("relativeAgo / recentTitle", () => {
     expect(relativeAgo(24 * 3600_000)).toBe("1일 전");
     expect(relativeAgo(2.5 * 24 * 3600_000)).toBe("2일 전");
   });
+  it("a stamp ahead of now reads as 방금", () => {
+    expect(recentTitle("민수", NOW - (NOW + 5000))).toBe("민수 · 방금");
+  });
   it("title uses nickname or the unknown fallback", () => {
     expect(recentTitle("민수", 3 * 3600_000)).toBe("민수 · 3시간 전");
     expect(recentTitle(null, 0)).toBe("알 수 없는 사용자 · 방금");

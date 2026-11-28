@@ -11,7 +11,7 @@ export function recentMark(node: NodeData, now: number): "ai" | "human" | null {
 
 /** "방금" under a minute, then n분 / n시간 / n일 전. */
 export function relativeAgo(ms: number): string {
-  const min = Math.floor(ms / 60_000);
+  const min = Math.floor(Math.max(0, ms) / 60_000);
   if (min < 1) return "방금";
   if (min < 60) return `${min}분 전`;
   const h = Math.floor(min / 60);
