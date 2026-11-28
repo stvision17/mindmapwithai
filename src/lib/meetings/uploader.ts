@@ -47,7 +47,9 @@ export async function uploadRecording(meetingId: string, file: File, o: UploadOp
   const parts = Math.max(1, Math.ceil(file.size / size));
   const aborted = () => new UploadError("ABORTED", "업로드를 멈췄어요");
 
-  const head = await f(base, { signal: o.signal });
+  // the file's identity rides on every request, so the server never mixes parts of two files
+  const ident = { name: file.name, size: String(file.size), lastModified: String(file.lastModified) };
+  const head = await f(`${base}?${new URLSearchParams({ total: String(parts), ...ident })}`, { signal: o.signal });
   if (!head.ok) throw await failure(head);
   const have = new Set(((await head.json()) as { received: number[] }).received);
 
@@ -59,7 +61,7 @@ export async function uploadRecording(meetingId: string, file: File, o: UploadOp
       continue;
     }
     const blob = file.slice(i * size, i * size + len);
-    const url = `${base}?${new URLSearchParams({ index: String(i), total: String(parts), name: file.name })}`;
+    const url = `${base}?${new URLSearchParams({ index: String(i), total: String(parts), ...ident })}`;
     for (let attempt = 0; ; attempt++) {
       if (o.signal?.aborted) throw aborted();
       let res: Response | null = null;

@@ -9,6 +9,7 @@ import { getAuth } from "./src/server/auth/auth";
 import { createCollabServer } from "./src/server/collab/server";
 import { collabSecret } from "./src/server/collab/auth";
 import { createMeetingAudioServer } from "./src/server/meetings/audio-socket";
+import { sweepUploadLeftovers } from "./src/server/meetings/files";
 import { sttClientFromEnv } from "./src/server/meetings/stt-client";
 import { meetingsEnabled } from "./src/server/meetings/flag";
 import { getAi } from "./src/server/ai/runtime";
@@ -53,6 +54,7 @@ app.prepare().then(() => {
     // read at call time: the job queue swaps in its own handler later
     onRecordingFinished: (id) => getRuntime().onRecordingFinished?.(id),
   });
+  if (meetingsEnabled()) sweepUploadLeftovers().catch((e) => console.warn("[meeting-upload] startup cleanup failed", e));
   getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)
 
   // Served before Next: proxy.ts (middleware) never sees /mcp, so Bearer-only requests are not sent to /login.
