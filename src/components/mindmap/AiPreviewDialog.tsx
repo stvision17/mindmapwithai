@@ -5,13 +5,19 @@ import { Check, Copy, Download, ExternalLink, LoaderCircle, Sparkles, X } from "
 import { cn } from "@/lib/utils";
 import type { ExpandIdea, OrganizeItem, ReduceItem, SplitResult } from "@/lib/mindmap/aiApply";
 import { isLongText } from "@/lib/mindmap/editRules";
+import { resolveBatchParts } from "@/lib/mindmap/organizeTarget";
 import { safeLink } from "@/lib/mindmap/links";
 import { categoryFromText, SEARCH_CATEGORIES, SEARCH_CATEGORY_LABELS, type SearchCategory } from "@/lib/mindmap/searchCategory";
 
 export type AiKind = "expand" | "organize" | "reduce" | "summarize" | "document";
 
-/** One node's part of a 정리하기 apply: tidied children, or long text split into branches. */
-export type OrganizeApply = { kind: "organize"; items: OrganizeItem[] } | ({ kind: "split" } & SplitResult);
+/**
+ * One node's part of a 정리하기 apply: tidied children, or long text split into branches. `targetId` (a meeting-map W
+ * on a short leaf, Task 7c): the node the result belongs to, the leaf's parent; the editor applies to `targetId ?? nodeId`.
+ */
+export type OrganizeApply =
+  | { kind: "organize"; items: OrganizeItem[]; targetId?: string }
+  | ({ kind: "split"; targetId?: string } & SplitResult);
 
 export type AiApply =
   | { kind: "expand"; ideas: ExpandIdea[] }
@@ -34,8 +40,8 @@ const TITLES: Record<AiKind, string> = {
   document: "AI 문서화",
 };
 
-type OrganizeResult = { feature: "organize"; mode?: undefined; items: OrganizeItem[] };
-type SplitResultBody = { feature: "organize"; mode: "split" } & SplitResult;
+type OrganizeResult = { feature: "organize"; mode?: undefined; items: OrganizeItem[]; targetId?: string };
+type SplitResultBody = { feature: "organize"; mode: "split"; targetId?: string } & SplitResult;
 type BatchPart = AiTarget & { result?: OrganizeResult | SplitResultBody; error?: string };
 
 type Result =
@@ -116,6 +122,7 @@ export function AiPreviewDialog({
   targets,
   skipped = 0,
   over = 0,
+  labelOf,
   onApply,
   onClose,
 }: {
@@ -133,6 +140,8 @@ export function AiPreviewDialog({
   nodeId?: string;
   nodeLabel?: string;
   mapTitle: string;
+  /** A node's current text, for the target a meeting-map W answers with (`targetId`). */
+  labelOf?: (id: string) => string | undefined;
   onApply: (a: AiApply) => void;
   onClose: () => void;
 }) {
@@ -259,12 +268,13 @@ export function AiPreviewDialog({
     if (result?.feature === "expand") {
       const ideas = result.ideas.filter((_, i) => picked[i]);
       if (ideas.length) onApply({ kind: "expand", ideas });
-    } else if (result?.feature === "organize" && result.mode === "split") {
-      onApply({ kind: "split", title: result.title, items: result.items, from: result.from });
     } else if (result?.feature === "organize") {
-      onApply({ kind: "organize", items: result.items });
+      onApply(toApply(result));
     } else if (result?.feature === "batch") {
-      const parts = result.parts.flatMap((p) => (p.result ? [{ nodeId: p.id, apply: toApply(p.result) }] : []));
+      // each part applies to its target (a meeting leaf's parent); two parts for one target apply once
+      const parts = resolveBatchParts(
+        result.parts.flatMap((p) => (p.result ? [{ nodeId: p.id, targetId: p.result.targetId, apply: toApply(p.result) }] : [])),
+      );
       if (parts.length) onApply({ kind: "batch", parts });
     } else if (result?.feature === "reduce" && hasMerge) {
       onApply({ kind: "reduce", items: result.items });
@@ -278,6 +288,11 @@ export function AiPreviewDialog({
     (result?.feature === "batch" && result.parts.some((p) => p.result)) ||
     (result?.feature === "expand" && picked.some(Boolean));
   const failedParts = result?.feature === "batch" ? result.parts.filter((p) => !p.result).length : 0;
+  // A meeting-map W on a short leaf answers for the leaf's parent: the preview names that branch.
+  const single = result?.feature === "organize" ? result : null;
+  const retargeted = !!single?.targetId && single.targetId !== nodeId;
+  const shownLabel = retargeted ? (labelOf?.(single!.targetId!) ?? "") : nodeLabel;
+  const partLabel = (p: BatchPart) => (p.result?.targetId && p.result.targetId !== p.id ? (labelOf?.(p.result.targetId) ?? p.label) : p.label);
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-end bg-foreground/25 p-0 sm:place-items-center sm:p-4" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -349,9 +364,10 @@ export function AiPreviewDialog({
               대상 가지: <span className="font-semibold text-foreground">{targets.length}개</span>
             </p>
           )}
-          {!batch && nodeLabel !== undefined && (
-            <p className="mb-3 text-sm text-muted-foreground">
-              대상 가지: <span className="font-semibold text-foreground">{nodeLabel || "(빈 노드)"}</span>
+          {!batch && shownLabel !== undefined && (
+            <p data-testid="ai-target" className="mb-3 text-sm text-muted-foreground">
+              대상 가지: <span className="font-semibold text-foreground">{oneLine(shownLabel) || "(빈 노드)"}</span>
+              {retargeted && <span> (고른 가지의 상위 가지를 회의 받아쓰기와 함께 정리해요)</span>}
             </p>
           )}
           {state.status === "ready" && (
@@ -470,15 +486,15 @@ export function AiPreviewDialog({
             </p>
           )}
           {result?.feature === "organize" && result.mode === "split" && <SplitPreview result={result} />}
-          {result?.feature === "organize" && result.mode !== "split" && <OrganizePreview branch={nodeLabel ?? ""} items={result.items} />}
+          {result?.feature === "organize" && result.mode !== "split" && <OrganizePreview branch={shownLabel ?? ""} items={result.items} />}
           {result?.feature === "batch" && (
             <div className="space-y-3">
               {result.parts.map((p) => (
-                <section key={p.id} data-testid="batch-part" aria-label={oneLine(p.label) || "(빈 노드)"}>
+                <section key={p.id} data-testid="batch-part" aria-label={oneLine(partLabel(p)) || "(빈 노드)"}>
                   {p.result?.mode === "split" ? (
                     <SplitPreview result={p.result} />
                   ) : p.result ? (
-                    <OrganizePreview branch={p.label} items={p.result.items} />
+                    <OrganizePreview branch={partLabel(p)} items={p.result.items} />
                   ) : (
                     <div role="alert" className="rounded-xl bg-destructive-soft p-3 text-[0.9375rem] text-destructive">
                       <span className="font-semibold">{oneLine(p.label) || "(빈 노드)"}</span>: {p.error}
@@ -575,7 +591,10 @@ export function AiPreviewDialog({
 
 /** The batch apply for one part's server result. */
 function toApply(r: OrganizeResult | SplitResultBody): OrganizeApply {
-  return r.mode === "split" ? { kind: "split", title: r.title, items: r.items, from: r.from } : { kind: "organize", items: r.items };
+  const target = r.targetId ? { targetId: r.targetId } : {};
+  return r.mode === "split"
+    ? { kind: "split", title: r.title, items: r.items, from: r.from, ...target }
+    : { kind: "organize", items: r.items, ...target };
 }
 
 const oneLine = (t: string) => t.replace(/\s+/g, " ").trim();
