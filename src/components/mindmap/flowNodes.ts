@@ -161,6 +161,9 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
       position: { x, y },
       width,
       height,
+      // Known from the layout box: a replaced node object keeps its size (and React Flow its
+      // handle bounds) instead of hiding its edges until it is measured again.
+      measured: { width, height },
       draggable: false,
       selectable: false,
       connectable: false,
