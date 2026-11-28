@@ -19,7 +19,8 @@ import type { AiClient, AiRequest } from "@/server/ai/client";
 import { FLAG_KEY, SPAN_KEY, getTree, type TreeNode } from "@/lib/mindmap/doc";
 import { createKeyedQueue } from "@/server/mcp/handler";
 import type { CollabHandle } from "@/server/runtime";
-import { createMeeting, deleteMeeting } from "@/server/meetings/service";
+import { createMeeting, deleteMeeting, getMeetingDetail } from "@/server/meetings/service";
+import { createAnthropicAiClient } from "@/server/ai/client";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { ensureMeetingMap, meetingMapRow } from "@/server/meetings/map";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
@@ -307,11 +308,58 @@ describe("meeting AI: reports", () => {
     await applyReview(db, owner, id, item.id, "revert");
     expect((await finals(id))[0].text).toBe(before);
     expect((await reportOf(id)).review[0].state).toBe("reverted");
+    // GET /api/meetings/[id] carries the report (the map is meeting.mapId)
+    const detail = await getMeetingDetail(db, owner, id);
+    expect(detail.report?.final).toEqual((await reportOf(id)).final);
+    expect(detail.report?.review.map((r) => r.state)).toEqual(["reverted"]);
     // a viewer may not, an unknown item is not found
     const viewer = session(await createUser(db, { username: `vw_${Math.random().toString(36).slice(2, 7)}` }));
     await db.insert(projectMember).values({ projectId, userId: viewer.id, role: "viewer" });
     await expect(applyReview(db, viewer, id, item.id, "accept")).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(applyReview(db, owner, id, "nope", "accept")).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("a suggestion with $ patterns is applied as plain text", async () => {
+    const id = await newMeeting({ status: "done" });
+    await setFinals(id, [[0, 5_000, "가격은 오천 원", 0]]);
+    const ai = scripted(() => ({
+      report: REPORT,
+      review: [{ kind: "fix", line: 1, original: "오천 원", suggestion: "$$5,000 $& $'", reason: "숫자" }],
+      delta: EMPTY_DELTA,
+    }));
+    await generateFinalReport(deps(ai.client), id);
+    const [item] = (await reportOf(id)).review;
+    await applyReview(db, owner, id, item.id, "accept");
+    expect((await finals(id))[0].text).toBe("가격은 $$5,000 $& $'");
+    // carried to a re-run's new segment the same way
+    await setFinals(id, [[0, 5_000, "가격은 오천 원", 0]]);
+    await generateFinalReport(deps(ai.client), id);
+    expect((await finals(id))[0].text).toBe("가격은 $$5,000 $& $'");
+    await applyReview(db, owner, id, item.id, "revert");
+    expect((await finals(id))[0].text).toBe("가격은 오천 원");
+  });
+
+  it("the meeting schemas pass the API's structured-output helpers (Haiku and Sonnet paths)", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const reply = async (params: Record<string, unknown>) => {
+      seen.push(params);
+      return { model: params.model, stop_reason: "end_turn", parsed_output: { report: REPORT, review: [], delta: EMPTY_DELTA }, usage: {} };
+    };
+    const client = createAnthropicAiClient("k", { sdk: { messages: { parse: reply, create: reply }, beta: { messages: { parse: reply } } } });
+    const cases = [
+      ["claude-haiku-5-5", InterimSchema],
+      ["claude-sonnet-5-5", FinalSchema],
+      ["claude-sonnet-5-5", MergeSchema],
+    ] as const;
+    for (const [model, schema] of cases) {
+      await client.generate({ feature: "meeting_final", model, system: "s", prompt: "p", schema: schema as never, effort: "medium" });
+    }
+    for (const p of seen) {
+      const json = JSON.stringify((p.output_config as { format: unknown }).format);
+      expect(json).toContain('"type":"json_schema"');
+      expect(json).not.toMatch(/prefixItems|maxLength|minLength|"minimum"|"maximum"|maxItems|"minItems":[2-9]|oneOf/);
+    }
+    expect(seen).toHaveLength(3);
   });
 
   it("exhausted credit skips interim without stopping", async () => {

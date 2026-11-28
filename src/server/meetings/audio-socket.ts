@@ -429,8 +429,10 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
             and(eq(meeting.status, "failed"), eq(meeting.error, ASSEMBLY_RETRY_ERROR)),
           ),
         ))
-        .returning({ id: meeting.id });
+        .returning({ id: meeting.id, mapId: meeting.mapId });
       requeued = r.length > 0;
+      // the final pass may have created the map since this state was made: the status event carries the current one
+      if (requeued) s.mapId = r[0].mapId;
       if (!requeued) await db.update(meeting).set(audio).where(eq(meeting.id, s.id));
     } catch (e) {
       s.lateDirty = true;
