@@ -363,6 +363,21 @@ describe("meeting upload (no ffmpeg needed)", () => {
     expect(peak).toBe(2);
   });
 
+  it("startup cleanup keeps a part temp file younger than 10 minutes (it may still be streaming)", async () => {
+    const id = await newMeeting();
+    await put(id, Buffer.from("aa"), 0, 2, "a.mp3", owner, 4);
+    const young = path.join(meetingDir(id), "upload-1.abcd.tmp");
+    const old = path.join(meetingDir(id), "upload-1.ef01.tmp");
+    await fs.writeFile(young, "x");
+    await fs.writeFile(old, "x");
+    const t = new Date(Date.now() - 11 * 60_000);
+    await fs.utimes(old, t, t);
+    await fs.mkdir(path.join(dir, "not a meeting id"), { recursive: true });
+    await sweepUploadLeftovers();
+    await sweepAbandonedUploads(db); // a foreign folder name is ignored
+    expect((await fs.readdir(meetingDir(id))).sort()).toEqual(["upload", "upload-1.abcd.tmp"]);
+  });
+
   it("startup cleanup removes assembled sources and temp files but keeps parts", async () => {
     const id = await newMeeting();
     await put(id, Buffer.from("aa"), 0, 2, "a.mp3", owner, 4);

@@ -8,7 +8,7 @@ import { AppError } from "@/server/errors";
 import { getRuntime } from "@/server/runtime";
 import { publish } from "./events";
 import {
-  assembleUpload, clearUpload, convertToWav, MAX_CONVERTS, meetingDir, meetingRoot, probeAudio, readUploadMeta,
+  assembleUpload, clearUpload, convertToWav, isMeetingId, MAX_CONVERTS, meetingDir, meetingRoot, probeAudio, readUploadMeta,
   removeMeetingFiles, sameUpload, storeUploadPart, UPLOAD_FORMAT_MESSAGE, uploadBytes, uploadExtension, uploadParts,
   uploadTouchedAt, wavDurationMs, withConvertSlot, withUploadLock,
 } from "./files";
@@ -227,16 +227,18 @@ export async function sweepAbandonedUploads(
 
   let dirs: string[] = [];
   try {
-    dirs = await fs.readdir(meetingRoot());
+    dirs = (await fs.readdir(meetingRoot())).filter(isMeetingId);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
-  if (!dirs.length) return;
   // only folders whose meeting row says deleted: a folder with no row at all is left alone (wrong DB, restore…)
-  const deleted = await db
-    .select({ id: meeting.id })
-    .from(meeting)
-    .where(and(inArray(meeting.id, dirs), isNotNull(meeting.deletedAt)));
+  const deleted: { id: string }[] = [];
+  for (let i = 0; i < dirs.length; i += 500) {
+    deleted.push(...(await db
+      .select({ id: meeting.id })
+      .from(meeting)
+      .where(and(inArray(meeting.id, dirs.slice(i, i + 500)), isNotNull(meeting.deletedAt)))));
+  }
   for (const d of deleted) {
     await removeMeetingFiles(d.id).catch((e) => console.warn(`[meetings] ${d.id} files not removed yet`, (e as Error).message));
   }
