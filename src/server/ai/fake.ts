@@ -30,6 +30,29 @@ export function createFakeAiClient(): AiClient {
           answer = { items: [{ depth: 0, text: "AI 묶음" }, ...items] };
           break;
         }
+        case "reduce": {
+          // Merges every pair of neighbouring siblings into one "A·B 통합" node (refs in pair
+          // order); a lone last sibling is kept. Children follow their own item.
+          const lines = parseOutline(map)
+            .slice(1)
+            .map((i) => {
+              const m = /^\[(n\d+)\]\s?(.*)$/.exec(i.text);
+              return { depth: i.depth - 1, ref: m?.[1] ?? "", text: m?.[2] ?? i.text };
+            });
+          const items: { depth: number; text: string; refs: string[] }[] = [];
+          const taken = new Set<number>();
+          lines.forEach((l, k) => {
+            if (taken.has(k)) return;
+            const next = lines.findIndex((o, j) => j > k && o.depth <= l.depth);
+            const partner = next >= 0 && lines[next].depth === l.depth && !taken.has(next) ? next : -1;
+            if (partner >= 0) {
+              taken.add(partner);
+              items.push({ depth: l.depth, text: `${l.text}·${lines[partner].text} 통합`, refs: [l.ref, lines[partner].ref] });
+            } else items.push({ depth: l.depth, text: l.text, refs: [l.ref] });
+          });
+          answer = { items };
+          break;
+        }
         case "summarize":
           answer = { summary: `가짜 요약: ${parseOutline(map)[0]?.text ?? ""}` };
           break;

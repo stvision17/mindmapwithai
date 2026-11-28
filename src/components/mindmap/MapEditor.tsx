@@ -64,7 +64,7 @@ import { ExportMenu } from "./ExportMenu";
 import { buildFlowNodes, remoteMarks, type NodeCache } from "./flowNodes";
 import { AiPreviewDialog, type AiApply, type AiKind } from "./AiPreviewDialog";
 import { ShortcutHelp } from "./ShortcutHelp";
-import { applyExpand, applyOrganize } from "@/lib/mindmap/aiApply";
+import { applyExpand, applyOrganize, applyReduce, type CommentMove } from "@/lib/mindmap/aiApply";
 
 /** Transaction origin of this user's edits; the undo manager tracks only these. */
 const LOCAL = "mindmap-local-edit";
@@ -75,7 +75,6 @@ const noop = () => {};
 const FIT = { padding: 0.15, maxZoom: 1, minZoom: 0.35 };
 const TOAST_MS = 2600;
 const NEEDS_CHILDREN = "하위 가지가 있어야 해요";
-const REDUCE_SOON = "AI 가지 줄이기는 곧 추가돼요";
 
 export interface MapEditorProps {
   mapId: string;
@@ -459,7 +458,6 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       if (kind !== "expand" && info.node.children.length === 0) return showToast(NEEDS_CHILDREN);
       setSelectedId(id);
       setMenu(null);
-      if (kind === "reduce") return showToast(REDUCE_SOON); // the feature itself lands in a later task
       setAi({ kind, nodeId: id, ready: true });
     },
     [showToast],
@@ -909,13 +907,12 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     setMenu(null);
     if (!id) return;
     if (a === "comment") openComments(id);
-    else if (a === "aiReduce") showToast(REDUCE_SOON);
     else if (a === "addChild") addChildTo(id);
     else if (a === "addSibling") addSiblingOf(id);
     else if (a === "delete") removeNode(id);
-    else if (a === "aiExpand" || a === "aiOrganize") {
+    else if (a === "aiExpand" || a === "aiOrganize" || a === "aiReduce") {
       setSelectedId(id);
-      if (editable) setAi({ kind: a === "aiExpand" ? "expand" : "organize", nodeId: id });
+      if (editable) setAi({ kind: a === "aiExpand" ? "expand" : a === "aiOrganize" ? "organize" : "reduce", nodeId: id });
     }
     else if (a === "decorate") {
       setSelectedId(id);
@@ -925,16 +922,33 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
 
   /** Applies a confirmed AI result as one undoable edit of this user. */
   const applyAi = (nodeId: string, a: AiApply) => {
+    let moves: CommentMove[] = [];
     const ok = run(() => {
       if (a.kind === "expand") {
         if (live.current.index.get(nodeId)?.node.collapsed) updateNode(doc, nodeId, { collapsed: false });
         applyExpand(doc, nodeId, a.ideas);
-      } else {
+      } else if (a.kind === "organize") {
         applyOrganize(doc, nodeId, a.items);
+      } else {
+        moves = applyReduce(doc, nodeId, a.items);
       }
     });
     live.current.um.stopCapturing();
     if (ok) setSelectedId(nodeId);
+    // 가지 줄이기: the merged-away nodes' comments follow their survivor. Not undone by Ctrl+Z
+    // (comments live on the server, the undo stack only covers the map).
+    if (ok && moves.length) {
+      fetch("/api/comments/move", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mapId, moves }),
+      })
+        .then((res) => {
+          if (!res.ok) showToast("지워진 노드의 댓글을 옮기지 못했어요");
+        })
+        .catch(() => showToast("지워진 노드의 댓글을 옮기지 못했어요"))
+        .finally(refreshComments);
+    }
   };
 
   return (

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { fromOutline, parseOutline, toOutline } from "@/lib/mindmap/outline";
+import { findInTree, fromOutline, parseOutline, toOutline } from "@/lib/mindmap/outline";
 import { addChild, deleteSubtree, getTree, moveNode, updateNode, type TreeNode } from "@/lib/mindmap/doc";
-import { applyExpand, applyOrganize, withOriginal } from "@/lib/mindmap/aiApply";
+import { applyExpand, applyOrganize, applyReduce, withOriginal } from "@/lib/mindmap/aiApply";
 
 function docOf(outline: string) {
   const doc = new Y.Doc();
@@ -147,5 +147,112 @@ describe("AI apply helpers", () => {
     um.undo();
     expect(toOutline(doc)).toBe(before);
     expect(at(doc, 0, 0).note).toBe("");
+  });
+
+  describe("applyReduce", () => {
+    it("merges into the first node: survivor keeps its id, gets the text and a 통합 note; the others are gone", () => {
+      const doc = docOf("- r\n  - b\n    - 사과\n    - 능금\n    - 배");
+      const b = at(doc, 0);
+      const [apple, neung, pear] = b.children.map((n) => n.id);
+      updateNode(doc, apple, { color: "c2" });
+      const moves = applyReduce(doc, b.id, [
+        { depth: 0, text: "사과류", ids: [apple, neung], from: ["사과", "능금"] },
+        { depth: 0, text: "배", ids: [pear], from: ["배"] },
+      ]);
+      expect(toOutline(doc)).toBe("- r\n  - b\n    - 사과류\n    - 배");
+      expect(at(doc, 0, 0)).toMatchObject({ id: apple, color: "c2", note: "통합: 사과\n통합: 능금" });
+      expect(at(doc, 0, 1).id).toBe(pear);
+      expect(moves).toEqual([{ to: apple, from: [neung] }]);
+    });
+
+    it("carries merged-away nodes' link and note into the survivor's note", () => {
+      const doc = docOf("- r\n  - b\n    - 가\n    - 나");
+      const b = at(doc, 0);
+      const [ga, na] = b.children.map((n) => n.id);
+      updateNode(doc, ga, { note: "기존 메모" });
+      updateNode(doc, na, { link: "https://example.com/na", note: "나의 메모" });
+      applyReduce(doc, b.id, [{ depth: 0, text: "가", ids: [ga, na], from: ["가", "나"] }]);
+      expect(toOutline(doc)).toBe("- r\n  - b\n    - 가");
+      expect(at(doc, 0, 0).note).toBe("기존 메모\n통합: 나 (https://example.com/na)\n나의 메모");
+    });
+
+    it("re-parents a collaborator-added child of a merged-away node to the survivor (never deletes it)", () => {
+      const doc = docOf("- r\n  - b\n    - 가\n    - 나\n      - 나1");
+      const b = at(doc, 0);
+      const [ga, na] = b.children.map((n) => n.id);
+      const na1 = b.children[1].children[0].id;
+      const fresh = addChild(doc, na, "새로 추가"); // unseen by the AI
+      const moves = applyReduce(doc, b.id, [
+        { depth: 0, text: "가나", ids: [ga, na], from: ["가", "나"] },
+        { depth: 1, text: "나1", ids: [na1], from: ["나1"] },
+      ]);
+      const survivor = at(doc, 0, 0);
+      expect(survivor.id).toBe(ga);
+      expect(survivor.children.map((n) => n.id).sort()).toEqual([na1, fresh].sort());
+      expect(findInTree(getTree(doc), na)).toBeNull();
+      expect(moves).toEqual([{ to: ga, from: [na] }]);
+    });
+
+    it("handles a merged-away node inside another merged-away node without losing anything", () => {
+      const doc = docOf("- r\n  - b\n    - 가\n    - 나\n      - 다\n      - 라");
+      const b = at(doc, 0);
+      const [ga, na] = b.children.map((n) => n.id);
+      const [da, ra] = b.children[1].children.map((n) => n.id);
+      const fresh = addChild(doc, da, "다 아래 새것");
+      applyReduce(doc, b.id, [
+        { depth: 0, text: "가나", ids: [ga, na], from: ["가", "나"] },
+        { depth: 1, text: "라다", ids: [ra, da], from: ["라", "다"] },
+      ]);
+      expect(toOutline(doc)).toBe("- r\n  - b\n    - 가나\n      - 라다\n        - 다 아래 새것");
+      expect(at(doc, 0, 0, 0, 0).id).toBe(fresh);
+    });
+
+    it("skips stale ids: a vanished survivor hands over to the next live id; a node moved out of the branch is untouched", () => {
+      const doc = docOf("- r\n  - b\n    - 가\n    - 나\n    - 다\n  - 밖");
+      const b = at(doc, 0);
+      const [ga, na, da] = b.children.map((n) => n.id);
+      const out = at(doc, 1).id;
+      deleteSubtree(doc, ga); // a collaborator deleted the first ref
+      moveNode(doc, da, out, 0); // and moved another one out of the branch
+      const moves = applyReduce(doc, b.id, [{ depth: 0, text: "가나다", ids: [ga, na, da], from: ["가", "나", "다"] }]);
+      expect(toOutline(doc)).toBe("- r\n  - b\n    - 나\n  - 밖\n    - 다");
+      expect(at(doc, 0, 0).id).toBe(na);
+      expect(at(doc, 0, 0).note).toBe("");
+      expect(moves).toEqual([]);
+    });
+
+    it("an item with no live node is skipped; its children go to its parent", () => {
+      const doc = docOf("- r\n  - b\n    - 가\n      - 가1");
+      const b = at(doc, 0);
+      const ga = b.children[0].id;
+      const ga1 = b.children[0].children[0].id;
+      moveNode(doc, ga1, b.id, 1);
+      deleteSubtree(doc, ga);
+      applyReduce(doc, b.id, [{ depth: 0, text: "가", ids: [ga], from: ["가"] }, { depth: 1, text: "가1", ids: [ga1], from: ["가1"] }]);
+      expect(toOutline(doc)).toBe("- r\n  - b\n    - 가1");
+    });
+
+    it("is one undo step that restores the tree with the same ids", () => {
+      const doc = docOf("- r\n  - b\n    - 사과\n    - 능금\n      - 홍옥");
+      const b = at(doc, 0);
+      const [apple, neung] = b.children.map((n) => n.id);
+      const hong = b.children[1].children[0].id;
+      const before = toOutline(doc);
+      const LOCAL = Symbol("local");
+      const um = new Y.UndoManager(doc.getMap("nodes"), { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 });
+      doc.transact(() => {
+        applyReduce(doc, b.id, [
+          { depth: 0, text: "사과류", ids: [apple, neung], from: ["사과", "능금"] },
+          { depth: 1, text: "홍옥", ids: [hong], from: ["홍옥"] },
+        ]);
+      }, LOCAL);
+      expect(toOutline(doc)).toBe("- r\n  - b\n    - 사과류\n      - 홍옥");
+      expect(um.undoStack.length).toBe(1);
+      um.undo();
+      expect(toOutline(doc)).toBe(before);
+      expect(at(doc, 0, 1).id).toBe(neung);
+      expect(at(doc, 0, 1, 0).id).toBe(hong);
+      expect(at(doc, 0, 0).note).toBe("");
+    });
   });
 });

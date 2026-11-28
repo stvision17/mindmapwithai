@@ -230,11 +230,16 @@ test("W needs children; with children it opens 정리하기 ready; 실행 button
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 
-  // E (줄이기) is wired but not built yet: a toast, never a call.
+  // E / Ctrl+E open 줄이기 in its ready state: no call until 실행.
+  const reduce = page.getByRole("dialog", { name: "AI 가지 줄이기" });
   await page.keyboard.press("e");
-  await expect(toast(page)).toHaveText("AI 가지 줄이기는 곧 추가돼요");
+  await expect(reduce.getByTestId("ai-ready")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(reduce).toHaveCount(0);
   await page.keyboard.press("ControlOrMeta+e");
-  await expect(toast(page)).toHaveText("AI 가지 줄이기는 곧 추가돼요");
+  await expect(reduce.getByTestId("ai-ready")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(reduce).toHaveCount(0);
   expect(calls).toBe(1);
 });
 

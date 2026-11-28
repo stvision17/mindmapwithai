@@ -60,7 +60,7 @@ export function NodeToolbar({
   onPatch: (p: Patch) => void;
   onDelete?: () => void;
   /** AI 가지 늘리기 / 정리하기 / 줄이기 (editors only; the toolbar is never shown to viewers). */
-  onAi?: (kind: "expand" | "organize") => void;
+  onAi?: (kind: "expand" | "organize" | "reduce") => void;
   hasChildren?: boolean;
 }) {
   const [open, setOpen] = useState<Section | null>(initialSection);
@@ -119,12 +119,12 @@ export function NodeToolbar({
             >
               <ListTree aria-hidden className="size-[1.125rem]" />
             </button>
-            {/* 가지 줄이기 is coming (feedback round 1, task 3): shown, but disabled until then. */}
             <button
               type="button"
-              title="AI 가지 줄이기 (곧 추가돼요)"
+              title={hasChildren ? "AI 가지 줄이기" : "AI 가지 줄이기 (하위 가지가 있어야 해요)"}
               aria-label="AI 가지 줄이기"
-              disabled
+              disabled={!hasChildren}
+              onClick={() => onAi("reduce")}
               className={cn(toolBtn, "text-primary")}
             >
               <ListMinus aria-hidden className="size-[1.125rem]" />

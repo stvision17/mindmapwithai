@@ -1,16 +1,17 @@
 import { z } from "zod";
 import { AppError } from "@/server/errors";
-import type { OrganizeItem } from "@/lib/mindmap/aiApply";
+import type { OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
 import type { AiClient, AiEffort } from "./client";
 import { assertRefsCoverExactly, refOf, stripRefEcho, type BranchRefs } from "./refs";
 
-export type BranchFeature = "expand" | "organize" | "summarize" | "document";
+export type BranchFeature = "expand" | "organize" | "reduce" | "summarize" | "document";
 
 /** Default model per feature (admin-overridable via `ai.model.<feature>`). */
 export const DEFAULT_MODELS: Record<BranchFeature, string> = {
   expand: "claude-haiku-5-5",
   summarize: "claude-haiku-5-5",
   organize: "claude-sonnet-5-5",
+  reduce: "claude-sonnet-5-5",
   document: "claude-sonnet-5-5",
 };
 
@@ -18,6 +19,7 @@ export const EFFORT: Record<BranchFeature, AiEffort> = {
   expand: "low",
   summarize: "low",
   organize: "low",
+  reduce: "low",
   document: "medium",
 };
 
@@ -43,6 +45,13 @@ export const SYSTEM_PROMPTS: Record<BranchFeature, string> = {
     "Group the items by meaning under new, short group labels where it helps; a group label has no ref. You may change nesting and order.",
     "Every original item must appear exactly once, with its own ref. Keep its text as it is, unless the label is needlessly long: then shorten it to a concise label with the same meaning (never empty, never longer than the original, no new facts).",
     "Never drop, merge or duplicate items, and never reuse a ref. The text never contains the reference itself.",
+    DATA_RULE,
+  ].join("\n"),
+  reduce: [
+    "You make one branch of a mind map smaller by merging items that mean the same or nearly the same thing. You get the branch as an indented outline; its first line is the branch itself and every other line starts with a reference such as [n1].",
+    "Return the branch's new children as a flat pre-order list of {depth, text, refs}, where depth 0 is a direct child of the branch and refs lists the references of the original items that this item stands for.",
+    "An item with one ref keeps that original item as it is. An item with several refs merges those originals into one node: give it a short label that covers all of them (no new facts). Merge only items that really overlap; keep distinct ideas apart. Keep the nesting of the remaining items.",
+    "Every original ref must appear in exactly one item's refs. Never invent refs, never leave one out, never use one twice, and never return an item with no refs. The text never contains a reference.",
     DATA_RULE,
   ].join("\n"),
   summarize: [
@@ -140,6 +149,59 @@ export async function organizeBranch(ai: AiClient, input: { refs: BranchRefs; mo
   assertRefsCoverExactly(b, used, "AI 정리 결과");
 
   // No skipped levels: a child is at most one level below the previous item.
+  let prev = -1;
+  return raw.map((i) => {
+    const depth = Math.min(i.depth, prev + 1);
+    prev = depth;
+    return { ...i, depth };
+  });
+}
+
+/**
+ * 가지 줄이기: the model sees the branch with per-request refs and returns a flat pre-order
+ * list of items, each standing for one or more original refs (several = a merge). Every
+ * original ref must be in exactly one item. Returns items with real node ids: `ids[0]` is the
+ * node meant to survive, `from` the texts the model saw (same order). A single-ref item keeps
+ * its original label; only merges get a new one.
+ */
+export async function reduceBranch(ai: AiClient, input: { refs: BranchRefs; model?: string }): Promise<ReduceItem[]> {
+  const b = input.refs;
+  if (!b.size) throw new AppError("VALIDATION", "줄일 하위 항목이 없어요");
+  if (b.size > MAX_ORGANIZE_ITEMS) {
+    throw new AppError("VALIDATION", `가지가 너무 커요. 하위 항목이 ${MAX_ORGANIZE_ITEMS}개 이하인 가지만 줄일 수 있어요`);
+  }
+  const res = await ai.generate({
+    feature: "reduce",
+    model: input.model ?? DEFAULT_MODELS.reduce,
+    effort: EFFORT.reduce,
+    system: SYSTEM_PROMPTS.reduce,
+    // Constraint-free schema (structured outputs / CLI --json-schema); checked below.
+    schema: z.object({ items: z.array(z.object({ depth: z.number(), text: z.string(), refs: z.array(z.string()) })) }),
+    maxTokens: 16000,
+    prompt: `<map>\n${b.outline}\n</map>\n\nMerge the similar items among the children of the first line.`,
+  });
+  if (res.items.length > MAX_ORGANIZE_ITEMS) throw new AppError("VALIDATION", "AI 줄이기 결과가 너무 큽니다");
+
+  const used: string[] = [];
+  const raw: ReduceItem[] = [];
+  for (const i of res.items) {
+    const depth = Number.isFinite(i.depth) ? Math.max(0, Math.floor(i.depth)) : 0;
+    const refs = i.refs.map((r) => refOf(r)).filter((r): r is string => r !== null);
+    if (!refs.length) throw new AppError("VALIDATION", "AI 줄이기 결과에 원래 항목이 없는 항목이 있습니다. 다시 시도해 주세요");
+    used.push(...refs);
+    const origs = refs.map((r) => b.get(r));
+    if (origs.some((o) => !o)) continue; // reported by the coverage check below
+    const known = origs as { id: string; text: string }[];
+    const first = norm(known[0].text);
+    let text = first;
+    if (known.length > 1) {
+      const said = norm(i.text);
+      text = (refs.reduce((t, r, k) => stripRefEcho(t, r, norm(known[k].text)), said) || first).slice(0, MAX_TEXT);
+    }
+    raw.push({ depth, text, ids: known.map((o) => o.id), from: known.map((o) => o.text) });
+  }
+  assertRefsCoverExactly(b, used, "AI 줄이기 결과");
+
   let prev = -1;
   return raw.map((i) => {
     const depth = Math.min(i.depth, prev + 1);

@@ -13,8 +13,7 @@ const ITEMS: { key: NodeMenuAction; label: string; Icon: LucideIcon; hint?: stri
   { key: "comment", label: "댓글", Icon: MessageCircle, hint: "C" },
   { key: "aiExpand", label: "AI 가지 늘리기", Icon: Sparkles, hint: "Q" },
   { key: "aiOrganize", label: "AI 가지 정리하기", Icon: ListTree, hint: "W" },
-  // 가지 줄이기 is coming (feedback round 1, task 3): listed but disabled until then.
-  { key: "aiReduce", label: "AI 가지 줄이기", Icon: ListMinus, hint: "곧 추가" },
+  { key: "aiReduce", label: "AI 가지 줄이기", Icon: ListMinus, hint: "E" },
   { key: "delete", label: "삭제", Icon: Trash2, hint: "Del" },
 ];
 
@@ -73,7 +72,7 @@ export function NodeMenu({
   }, [onClose]);
 
   const disabled = (k: NodeMenuAction) =>
-    k !== "comment" && (!editable || (isRoot && (k === "addSibling" || k === "delete")) || (k === "aiOrganize" && !hasChildren) || k === "aiReduce");
+    k !== "comment" && (!editable || (isRoot && (k === "addSibling" || k === "delete")) || ((k === "aiOrganize" || k === "aiReduce") && !hasChildren));
   const items = editable ? ITEMS : ITEMS.filter((i) => !i.key.startsWith("ai"));
 
   return (

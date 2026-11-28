@@ -11,9 +11,9 @@ import { currentState } from "@/server/services/versions";
 import { getTree } from "@/lib/mindmap/doc";
 import { findInTree, treeToOutline } from "@/lib/mindmap/outline";
 import { isCreditExhaustedError, type AiClient, type AiRequest, type AiUsage } from "./client";
-import { DEFAULT_MODELS, expandBranch, mapToDocument, organizeBranch, summarizeMap, type BranchFeature } from "./branch";
+import { DEFAULT_MODELS, expandBranch, mapToDocument, organizeBranch, reduceBranch, summarizeMap, type BranchFeature } from "./branch";
 import { branchRefs } from "./refs";
-import type { OrganizeItem } from "@/lib/mindmap/aiApply";
+import type { OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
 import { checkAndRecordUsage, isSelectableModel, logAiCall, refundUsage } from "./usage";
 
 export const AI_KEYS = {
@@ -33,6 +33,7 @@ export const MAX_OUTLINE_CHARS = 40_000;
 export type AiInput =
   | { feature: "expand"; mapId: string; nodeId: string; count?: number }
   | { feature: "organize"; mapId: string; nodeId: string }
+  | { feature: "reduce"; mapId: string; nodeId: string }
   | { feature: "summarize"; mapId: string }
   | { feature: "document"; mapId: string };
 
@@ -40,6 +41,8 @@ export type AiOutput =
   | { feature: "expand"; ideas: string[] }
   /** The branch's new children with real node ids (see `OrganizeItem`). */
   | { feature: "organize"; items: OrganizeItem[] }
+  /** The branch's new children; an item with several ids is a merge (see `ReduceItem`). */
+  | { feature: "reduce"; items: ReduceItem[] }
   | { feature: "summarize"; summary: string }
   | { feature: "document"; markdown: string };
 
@@ -99,7 +102,7 @@ function capped(outline: string): string {
 async function execute(ai: AiClient, deps: AiDeps, input: AiInput): Promise<AiOutput> {
   const { tree, title } = await loadTree(deps, input.mapId);
   const model = await modelFor(deps.db, input.feature);
-  if (input.feature === "expand" || input.feature === "organize") {
+  if (input.feature === "expand" || input.feature === "organize" || input.feature === "reduce") {
     const found = findInTree(tree, input.nodeId);
     if (!found) throw new AppError("NOT_FOUND", "노드를 찾을 수 없습니다");
     if (input.feature === "expand") {
@@ -112,9 +115,10 @@ async function execute(ai: AiClient, deps: AiDeps, input: AiInput): Promise<AiOu
       });
       return { feature: "expand", ideas };
     }
-    if (!found.node.children.length) throw new AppError("VALIDATION", "정리할 하위 항목이 없어요");
+    if (!found.node.children.length) throw new AppError("VALIDATION", "하위 가지가 있어야 해요");
     const refs = branchRefs(found.node);
     capped(refs.outline);
+    if (input.feature === "reduce") return { feature: "reduce", items: await reduceBranch(ai, { refs, model }) };
     return { feature: "organize", items: await organizeBranch(ai, { refs, model }) };
   }
   const mapOutline = capped(treeToOutline(tree));

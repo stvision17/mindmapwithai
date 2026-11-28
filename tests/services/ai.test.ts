@@ -16,7 +16,7 @@ import { branchRefs } from "@/server/ai/refs";
 import { getSetting, setSetting } from "@/server/services/settings";
 import type { AiClient, AiRequest } from "@/server/ai/client";
 import { createAnthropicAiClient, isCreditExhaustedError } from "@/server/ai/client";
-import { expandBranch, organizeBranch, summarizeMap, mapToDocument } from "@/server/ai/branch";
+import { expandBranch, organizeBranch, reduceBranch, summarizeMap, mapToDocument } from "@/server/ai/branch";
 import { checkAndRecordUsage, estimateCostUsd, monthlyAiReport } from "@/server/ai/usage";
 import { runAi, recheckCredit, AI_KEYS } from "@/server/ai/service";
 import { createClaudeCliClient, buildCliArgs, cliEnv, type CliExec } from "@/server/ai/cli";
@@ -230,6 +230,70 @@ describe("branch functions", () => {
     expect(schema).not.toMatch(/maxLength|minLength|minimum|maximum|oneOf/);
   });
 
+  const R4 = ["- 과일", "  - 사과", "  - 능금", "  - 배"].join("\n");
+
+  it("reduce prompt shows refs, never node ids; default model is Sonnet with low effort", async () => {
+    const { refs, ids } = refsOf(R4);
+    const ai = fakeAi(() => ({ items: [{ depth: 0, refs: ["n1", "n2"], text: "사과" }, { depth: 0, refs: ["n3"], text: "배" }] }));
+    await reduceBranch(ai.client, { refs });
+    expect(ai.calls[0].prompt).toContain("- 과일\n  - [n1] 사과\n  - [n2] 능금\n  - [n3] 배");
+    for (const id of ids) expect(ai.calls[0].prompt).not.toContain(id);
+    expect(ai.calls[0].model).toBe("claude-sonnet-5-5");
+    expect(ai.calls[0].effort).toBe("low");
+    expect(ai.calls[0].feature).toBe("reduce");
+  });
+
+  it("reduceBranch returns merges with real ids; a single-ref item keeps its original label", async () => {
+    const { refs, ids } = refsOf(R4);
+    const ai = fakeAi(() => ({
+      items: [
+        { depth: 0, refs: ["n1", "n2"], text: " [n1] 사과류 " }, // echoed tag stripped
+        { depth: 2, refs: ["n3"], text: "배 (바꾼 이름)" }, // skipped level clamped; rename ignored
+      ],
+    }));
+    expect(await reduceBranch(ai.client, { refs })).toEqual([
+      { depth: 0, text: "사과류", ids: [ids[0], ids[1]], from: ["사과", "능금"] },
+      { depth: 1, text: "배", ids: [ids[2]], from: ["배"] },
+    ]);
+  });
+
+  it("reduceBranch rejects a missing, duplicated or unknown ref and an item with no refs", async () => {
+    const { refs } = refsOf(R4);
+    const answers = [
+      [{ depth: 0, refs: ["n1", "n2"], text: "사과" }], // n3 missing
+      [{ depth: 0, refs: ["n1", "n2"], text: "사과" }, { depth: 0, refs: ["n3", "n2"], text: "배" }], // n2 twice
+      [{ depth: 0, refs: ["n1", "n2", "n2"], text: "사과" }, { depth: 0, refs: ["n3"], text: "배" }], // twice in one item
+      [{ depth: 0, refs: ["n1", "n2", "n3"], text: "사과" }, { depth: 0, refs: ["n9"], text: "새것" }], // unknown
+      [{ depth: 0, refs: ["n1", "n2", "n3"], text: "사과" }, { depth: 0, refs: [], text: "새 묶음" }], // no refs
+      [{ depth: 0, refs: ["n1", "n2", "n3"], text: "사과" }, { depth: 0, refs: [" "], text: "새 묶음" }], // blank ref
+    ];
+    for (const items of answers) {
+      await expect(reduceBranch(fakeAi(() => ({ items })).client, { refs })).rejects.toMatchObject({ code: "VALIDATION" });
+    }
+  });
+
+  it("reduceBranch falls back to the first original label when a merge's text is empty, and caps it at 200", async () => {
+    const { refs } = refsOf(R4);
+    const empty = fakeAi(() => ({ items: [{ depth: 0, refs: ["n1", "n2", "n3"], text: "  " }] }));
+    expect((await reduceBranch(empty.client, { refs }))[0].text).toBe("사과");
+    const long = fakeAi(() => ({ items: [{ depth: 0, refs: ["n1"], text: "x" }, { depth: 1, refs: ["n2", "n3"], text: "가".repeat(300) }] }));
+    expect((await reduceBranch(long.client, { refs }))[1].text).toBe("가".repeat(200));
+  });
+
+  it("reduceBranch rejects an oversized branch before calling the model; its schema stays CLI-compatible", async () => {
+    const big = refsOf(["- 큰 가지", ...Array.from({ length: 301 }, (_, i) => `  - 항목 ${i}`)].join("\n"));
+    const none = forbiddenClient();
+    await expect(reduceBranch(none, { refs: big.refs })).rejects.toMatchObject({ code: "VALIDATION" });
+    expect(none.touched).toBe(0);
+    const { refs } = refsOf(R4);
+    const ai = fakeAi(() => ({ items: [{ depth: 0, refs: ["n1", "n2", "n3"], text: "사과" }] }));
+    await reduceBranch(ai.client, { refs });
+    const args = buildCliArgs(ai.calls[0] as AiRequest<unknown>);
+    const schema = args[args.indexOf("--json-schema") + 1];
+    expect(JSON.parse(schema)).toMatchObject({ properties: { items: { items: { required: ["depth", "text", "refs"] } } } });
+    expect(schema).not.toMatch(/maxLength|minLength|minItems|minimum|maximum|oneOf/);
+  });
+
   it("summarizeMap keeps at most 5 lines and mapToDocument returns markdown", async () => {
     const s = fakeAi(() => ({ summary: "1\n2\n\n3\n4\n5\n6\n7" }));
     expect((await summarizeMap(s.client, { mapOutline: OUTLINE })).split("\n")).toEqual(["1", "2", "3", "4", "5"]);
@@ -428,6 +492,19 @@ describe("runAi (routing, permissions, logging)", () => {
     const idle = forbiddenClient();
     expect(await recheckCredit(db, idle)).toEqual({ exhausted: false });
     expect(idle.touched).toBe(0);
+  });
+
+  it("reduce runs on the node's subtree and never edits the map", async () => {
+    const outline = ["- 맵", "  - 과일", "    - 사과", "    - 능금", "  - 채소"].join("\n");
+    const { owner, map: m, doc } = await mapWith(outline, "red_owner");
+    const fruit = getTree(doc).children[0];
+    const ai = fakeAi(() => ({ items: [{ depth: 0, refs: ["n1", "n2"], text: "사과류" }] }));
+    const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "reduce", mapId: m.id, nodeId: fruit.id });
+    expect(out).toEqual({ feature: "reduce", items: [{ depth: 0, text: "사과류", ids: fruit.children.map((c) => c.id), from: ["사과", "능금"] }] });
+    expect(ai.calls[0].prompt).not.toContain("채소");
+    expect(toOutline(doc)).toBe(outline);
+    const leaf = fruit.children[0];
+    await expect(runAi({ db, api: forbiddenClient(), cli: null }, owner.id, { feature: "reduce", mapId: m.id, nodeId: leaf.id })).rejects.toMatchObject({ code: "VALIDATION" });
   });
 
   it("organize runs on the node's subtree", async () => {
