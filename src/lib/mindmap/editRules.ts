@@ -27,3 +27,15 @@ export function endEditAction(o: {
   }
   return value === o.previous ? { kind: "keep" } : { kind: "write", text: value };
 }
+
+/** Characters above which a node's text counts as long (spec 2.6). */
+export const LONG_TEXT_CHARS = 80;
+
+/**
+ * Long text (spec 2.6): over 80 characters (code points) or any line break. AI 정리하기 on a
+ * long node splits its text into sub-branches instead of tidying its children. The server
+ * decides from the stored text; the editor mirrors it for its gates and wording.
+ */
+export function isLongText(text: string): boolean {
+  return /[\r\n]/.test(text) || [...text].length > LONG_TEXT_CHARS;
+}

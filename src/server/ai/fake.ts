@@ -18,6 +18,17 @@ export function createFakeAiClient(): AiClient {
           break;
         }
         case "organize": {
+          // Long text (split prompt): one item per line or sentence, titled "요약: " plus the
+          // first 8 characters of the text.
+          const long = /<long_text>\n([\s\S]*?)\n<\/long_text>/.exec(req.prompt)?.[1];
+          if (long !== undefined) {
+            const parts = long
+              .split(/\n+|(?<=[.!?。])\s+/)
+              .map((t) => t.trim())
+              .filter(Boolean);
+            answer = { title: `요약: ${long.trim().slice(0, 8)}`, items: parts.map((text) => ({ depth: 0, text })) };
+            break;
+          }
           // Everything under one new group label, original order kept; labels over 20
           // characters are shortened to their first 10 plus "…".
           const items = parseOutline(map)

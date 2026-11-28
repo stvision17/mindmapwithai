@@ -176,3 +176,86 @@ test("가지 늘리기 on a 검색 node: web search wording, source per idea, li
   await expect(dialog.getByTestId("expand-idea")).toHaveCount(5);
   expect(aiCalls).toHaveLength(1);
 });
+
+const LONG_A =
+  "회의에서 내년 예산을 확정했습니다. 일정은 다음 주로 미루기로 했습니다. 담당자는 김 대리로 정했습니다. 다음 회의는 금요일 오후 세 시에 열기로 했습니다.";
+const LONG_B =
+  "새 제품의 출시일은 삼월 첫째 주로 잡았습니다. 홍보 자료는 디자인 팀이 맡기로 했습니다. 가격은 지난 제품과 같게 두기로 했습니다. 고객 설문은 출시 뒤 한 달 안에 합니다.";
+
+/** Adds a child of the root with `text` (typed into the node editor). */
+async function addRootChild(page: Page, text: string) {
+  const nodeText = page.getByRole("textbox", { name: "노드 텍스트" });
+  await rootNode(page).click();
+  await page.keyboard.press(" ");
+  await expect(nodeText).toBeFocused();
+  await page.keyboard.type(text);
+  await page.keyboard.press("Enter");
+  await expect(nodeText).toHaveCount(0);
+  return nodes(page).filter({ hasText: text.slice(0, 20) });
+}
+
+test("가지 정리하기 on long text: preview → 적용 → sub-branches, short title, 원문 in the note; one undo", async ({ page }) => {
+  const target = await addRootChild(page, LONG_A);
+  const id = await target.getAttribute("data-node-id");
+  await target.click();
+  await page.keyboard.press("w");
+  const dialog = page.getByRole("dialog", { name: "AI 가지 정리하기" });
+  await expect(dialog.getByTestId("ai-ready")).toContainText("긴 글을 내용 단위로 나눠");
+  await dialog.getByRole("button", { name: "실행" }).click();
+
+  // The fake splits by sentence and titles the node "요약: " + its first 8 characters.
+  const title = `요약: ${LONG_A.slice(0, 8)}`;
+  await expect(dialog.getByTestId("split-title").locator("ins")).toHaveText(title);
+  await expect(dialog.getByTestId("split-item")).toHaveCount(4);
+  await expect(dialog.getByTestId("split-item").first()).toHaveText(/회의에서 내년 예산을 확정했습니다\./);
+  await expect(nodes(page)).toHaveCount(2); // nothing changes before 적용
+
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(nodes(page)).toHaveCount(6);
+  const renamed = page.locator(`[data-testid="mind-node"][data-node-id="${id}"]`);
+  await expect(renamed).toContainText(title);
+  await expect(nodes(page).filter({ hasText: "담당자는 김 대리로 정했습니다." })).toBeVisible();
+  await expect(renamed.getByLabel("메모 있음")).toBeVisible();
+  await renamed.click();
+  await page.getByRole("toolbar", { name: "노드 꾸미기" }).getByRole("button", { name: "메모" }).click();
+  await expect(page.getByRole("textbox", { name: "메모" })).toHaveValue(`원문: ${LONG_A}`);
+  await rootNode(page).click();
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(nodes(page)).toHaveCount(2);
+  await expect(nodes(page).filter({ hasText: LONG_A.slice(0, 20) })).toBeVisible();
+});
+
+test("가지 정리하기 with several long nodes selected: one call each, one preview, one apply", async ({ page }) => {
+  const a = await addRootChild(page, LONG_A);
+  const b = await addRootChild(page, LONG_B);
+  await addRootChild(page, "짧은 가지");
+  await a.click();
+  await b.click({ modifiers: ["ControlOrMeta"] });
+  await nodes(page).filter({ hasText: "짧은 가지" }).click({ modifiers: ["ControlOrMeta"] });
+  await expect(page.getByTestId("selection-count")).toContainText("3");
+
+  const aiCalls: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/ai/")) aiCalls.push(r.url());
+  });
+  await page.keyboard.press("w");
+  const dialog = page.getByRole("dialog", { name: "AI 가지 정리하기" });
+  await expect(dialog.getByTestId("ai-ready")).toContainText("2개");
+  await expect(dialog.getByTestId("batch-skipped")).toContainText("짧은 가지 1개는 건너뛰었어요");
+  await dialog.getByRole("button", { name: "실행" }).click();
+  await expect(dialog.getByTestId("batch-part")).toHaveCount(2);
+  await expect(dialog.getByTestId("split-item")).toHaveCount(8);
+  expect(aiCalls).toHaveLength(2);
+
+  await dialog.getByRole("button", { name: "적용" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(nodes(page)).toHaveCount(4 + 8);
+  await expect(nodes(page).filter({ hasText: `요약: ${LONG_A.slice(0, 8)}` })).toBeVisible();
+  await expect(nodes(page).filter({ hasText: `요약: ${LONG_B.slice(0, 8)}` })).toBeVisible();
+
+  // Both nodes come back with one undo.
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(nodes(page)).toHaveCount(4);
+});

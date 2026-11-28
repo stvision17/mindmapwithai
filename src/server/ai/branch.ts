@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AppError } from "@/server/errors";
-import type { ExpandIdea, OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
+import type { ExpandIdea, OrganizeItem, ReduceItem, SplitItem } from "@/lib/mindmap/aiApply";
 import { safeLink } from "@/lib/mindmap/links";
 import type { SearchCategory } from "@/lib/mindmap/searchCategory";
 import { SEARCH_REFUSED_MESSAGE, warnSearchAnswer, type AiClient, type AiEffort, type SearchToolOptions } from "./client";
@@ -138,6 +138,25 @@ export const SYSTEM_PROMPTS: Record<BranchFeature, string> = {
     DATA_RULE,
   ].join("\n"),
 };
+
+/**
+ * 가지 정리 on a long node (spec 2.6): split its text into sub-branches. Same feature key,
+ * model setting, effort and usage logging as `organize`; only the prompt differs.
+ */
+export const SPLIT_SYSTEM_PROMPT = [
+  "You turn the long text of one mind map node into a small branch. You get the path to the node and its full text.",
+  "Return a short title for the node (a few words, at most 30 characters, no trailing punctuation) and the node's new children as a flat pre-order list of {depth, text}, where depth 0 is a direct child of the node and the deepest allowed depth is 2.",
+  "Split the text by meaning: one idea, fact or step per item, each a concise label (a few words up to one short sentence). Group related items under a depth-0 item where it helps. Use only what the text says (no new facts) and leave nothing important out. Return at most 30 items.",
+  DATA_RULE,
+].join("\n");
+/** Limits of a split result (checked after the call; the schema itself stays constraint-free). */
+export const MAX_SPLIT_ITEMS = 30;
+export const MAX_SPLIT_TITLE = 30;
+const MAX_SPLIT_DEPTH = 2;
+/** Node text accepted for splitting (node texts are capped far below this; a guard only). */
+const MAX_SPLIT_TEXT = 20_000;
+
+export type SplitOutput = { feature: "organize"; mode: "split"; title: string; items: SplitItem[]; from: string };
 
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 const key = (s: string) => norm(s).toLowerCase();
@@ -351,6 +370,51 @@ export async function reduceBranch(ai: AiClient, input: { refs: BranchRefs; mode
     prev = depth;
     return { ...i, depth };
   });
+}
+
+/**
+ * 가지 정리 on long text: the model sees the node's path and its full text (line breaks
+ * kept) and returns a short title plus 1–30 sub-branches (depth 0–2, no skipped levels).
+ * `from` is the exact stored text, so the editor writes the title only if it is unchanged.
+ */
+export async function splitBranch(ai: AiClient, input: { text: string; nodePath: string[]; model?: string }): Promise<SplitOutput> {
+  if (!input.text.trim()) throw new AppError("VALIDATION", "나눌 글이 없어요");
+  if (input.text.length > MAX_SPLIT_TEXT) throw new AppError("VALIDATION", "글이 너무 길어서 AI로 나눌 수 없어요");
+  const path = input.nodePath.slice(0, -1).map(norm);
+  const res = await ai.generate({
+    feature: "organize",
+    model: input.model ?? DEFAULT_MODELS.organize,
+    effort: EFFORT.organize,
+    system: SPLIT_SYSTEM_PROMPT,
+    // Constraint-free schema (structured outputs / CLI --json-schema); checked below.
+    schema: z.object({ title: z.string(), items: z.array(z.object({ depth: z.number(), text: z.string() })) }),
+    maxTokens: 8000,
+    prompt: [
+      "<map>",
+      `<node_path>${path.length ? path.join(" > ") : "(root)"}</node_path>`,
+      `<long_text>\n${input.text}\n</long_text>`,
+      "</map>",
+      "",
+      "Split the long text into a short title and sub-branches.",
+    ].join("\n"),
+  });
+  if (res.items.length > MAX_SPLIT_ITEMS) {
+    throw new AppError("VALIDATION", `AI가 가지를 너무 많이 만들었어요(${MAX_SPLIT_ITEMS}개까지). 다시 시도해 주세요`);
+  }
+  const title = [...norm(res.title)].slice(0, MAX_SPLIT_TITLE).join("").trim();
+  if (!title) throw new AppError("VALIDATION", "AI가 짧은 제목을 만들지 못했어요. 다시 시도해 주세요");
+  let prev = -1;
+  const items: SplitItem[] = [];
+  for (const i of res.items) {
+    const text = norm(i.text).slice(0, MAX_TEXT);
+    if (!text) continue;
+    const d = Number.isFinite(i.depth) ? Math.max(0, Math.floor(i.depth)) : 0;
+    const depth = Math.min(d, MAX_SPLIT_DEPTH, prev + 1);
+    prev = depth;
+    items.push({ depth, text });
+  }
+  if (!items.length) throw new AppError("VALIDATION", "AI가 글을 나누지 못했어요. 다시 시도해 주세요");
+  return { feature: "organize", mode: "split", title, items, from: input.text };
 }
 
 export async function summarizeMap(ai: AiClient, input: { mapOutline: string; model?: string }): Promise<string> {
