@@ -22,7 +22,7 @@ export interface CollabHandle {
    * Edits the map as a server-side actor (e.g. the Claude bot over MCP): runs `fn` in one
    * transaction on a direct connection, so every node it writes is stamped with the actor
    * (kind "ai"), persists, and works when nobody has the map open. Not atomic: writes made
-   * before `fn` throws persist, so validate before writing.
+   * before `fn` throws persist, so validate inside `fn`, against the doc it gets, before writing.
    */
   editMap(mapId: string, actor: { userId: string; kind: "ai" }, fn: (doc: Y.Doc) => void): Promise<void>;
   /** Current in-memory state of a loaded map document, or null when nobody has it open. */

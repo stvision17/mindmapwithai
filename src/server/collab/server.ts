@@ -295,7 +295,13 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
    * WARNING: Yjs has no rollback. If `fn` throws partway, the writes it already made stay in
    * the live document, reach connected clients and are persisted (`disconnect()` runs the
    * store hooks). Callers must validate everything (ids, sizes, permissions) before the
-   * first write, and `fn` must not throw after writing.
+   * first write, and `fn` must not throw after writing. Run that validation inside `fn`,
+   * against the `doc` it receives: the live document can change (other clients' edits)
+   * between a caller's own check and the moment `fn` runs.
+   *
+   * The document is kept warm after the call (`unloadImmediately: false`), so a burst of
+   * calls reuses it; it unloads after the debounced store. The explicit store below still
+   * persists each call before it resolves.
    */
   async function editMap(mapId: string, actor: { userId: string; kind: "ai" }, fn: (doc: Y.Doc) => void): Promise<void> {
     const name = docName(mapId);
@@ -306,7 +312,7 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
       const document = direct.document as Document;
       await document.saveMutex.runExclusive(() => store(name, document));
     } finally {
-      await direct.disconnect();
+      await direct.disconnect({ unloadImmediately: false });
     }
   }
 
