@@ -12,6 +12,8 @@ import { getTree } from "@/lib/mindmap/doc";
 import { findInTree, treeToOutline } from "@/lib/mindmap/outline";
 import { isCreditExhaustedError, type AiClient, type AiRequest, type AiUsage } from "./client";
 import { DEFAULT_MODELS, expandBranch, mapToDocument, organizeBranch, summarizeMap, type BranchFeature } from "./branch";
+import { branchRefs } from "./refs";
+import type { OrganizeItem } from "@/lib/mindmap/aiApply";
 import { checkAndRecordUsage, isSelectableModel, logAiCall, refundUsage } from "./usage";
 
 export const AI_KEYS = {
@@ -36,7 +38,8 @@ export type AiInput =
 
 export type AiOutput =
   | { feature: "expand"; ideas: string[] }
-  | { feature: "organize"; outline: string }
+  /** The branch's new children with real node ids (see `OrganizeItem`). */
+  | { feature: "organize"; items: OrganizeItem[] }
   | { feature: "summarize"; summary: string }
   | { feature: "document"; markdown: string };
 
@@ -110,7 +113,9 @@ async function execute(ai: AiClient, deps: AiDeps, input: AiInput): Promise<AiOu
       return { feature: "expand", ideas };
     }
     if (!found.node.children.length) throw new AppError("VALIDATION", "정리할 하위 항목이 없어요");
-    return { feature: "organize", outline: await organizeBranch(ai, { subtreeOutline: capped(treeToOutline(found.node)), model }) };
+    const refs = branchRefs(found.node);
+    capped(refs.outline);
+    return { feature: "organize", items: await organizeBranch(ai, { refs, model }) };
   }
   const mapOutline = capped(treeToOutline(tree));
   if (input.feature === "summarize") return { feature: "summarize", summary: await summarizeMap(ai, { mapOutline, model }) };

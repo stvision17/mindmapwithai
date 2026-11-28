@@ -3,11 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Download, LoaderCircle, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { parseOutline } from "@/lib/mindmap/outline";
+import type { OrganizeItem } from "@/lib/mindmap/aiApply";
 
 export type AiKind = "expand" | "organize" | "summarize" | "document";
 
-export type AiApply = { kind: "expand"; ideas: string[] } | { kind: "organize"; outline: string };
+export type AiApply = { kind: "expand"; ideas: string[] } | { kind: "organize"; items: OrganizeItem[] };
 
 const TITLES: Record<AiKind, string> = {
   expand: "AI 가지 늘리기",
@@ -18,7 +18,7 @@ const TITLES: Record<AiKind, string> = {
 
 type Result =
   | { feature: "expand"; ideas: string[] }
-  | { feature: "organize"; outline: string }
+  | { feature: "organize"; items: OrganizeItem[] }
   | { feature: "summarize"; summary: string }
   | { feature: "document"; markdown: string };
 
@@ -32,7 +32,7 @@ function readyText(kind: AiKind, nodeLabel: string | undefined): string {
       ? "웹을 검색해서 이 가지에 붙일 아이디어를 찾아요. 아이디어마다 출처 링크가 붙어요."
       : "이 가지에 붙일 하위 아이디어를 AI가 제안해요.";
   }
-  if (kind === "organize") return "이 가지의 하위 항목을 뜻이 비슷한 것끼리 묶어 정리해요.";
+  if (kind === "organize") return "이 가지의 하위 항목을 뜻이 비슷한 것끼리 묶고, 너무 긴 이름은 짧게 줄여요.";
   if (kind === "summarize") return "맵 전체를 AI가 요약해요.";
   return "맵 전체를 AI가 문서로 만들어요.";
 }
@@ -142,7 +142,7 @@ export function AiPreviewDialog({
       const ideas = result.ideas.filter((_, i) => picked[i]);
       if (ideas.length) onApply({ kind: "expand", ideas });
     } else if (result?.feature === "organize") {
-      onApply({ kind: "organize", outline: result.outline });
+      onApply({ kind: "organize", items: result.items });
     }
   }
 
@@ -242,12 +242,12 @@ export function AiPreviewDialog({
               ))}
             </ul>
           )}
-          {result?.feature === "organize" && <OutlinePreview outline={result.outline} />}
+          {result?.feature === "organize" && <OrganizePreview branch={nodeLabel ?? ""} items={result.items} />}
           {(result?.feature === "summarize" || result?.feature === "document") && (
             <pre className="rounded-xl border border-border bg-card p-3 font-sans text-[0.9375rem] leading-relaxed whitespace-pre-wrap">{text}</pre>
           )}
           {result?.feature === "organize" && (
-            <p className="mt-3 text-sm text-muted-foreground">적용하면 이 가지의 하위 항목이 위 구조로 바뀌어요. 원래 항목의 꾸미기와 메모는 그대로 남아요.</p>
+            <p className="mt-3 text-sm text-muted-foreground">적용하면 이 가지의 하위 항목이 위 구조로 바뀌어요. 원래 항목의 꾸미기·메모·댓글은 그대로 남고, 줄인 이름의 원문은 메모에 남아요.</p>
           )}
         </div>
 
@@ -296,20 +296,39 @@ export function AiPreviewDialog({
   );
 }
 
-function OutlinePreview({ outline }: { outline: string }) {
-  const items = parseOutline(outline);
+function OrganizePreview({ branch, items }: { branch: string; items: OrganizeItem[] }) {
   return (
     <ul aria-label="정리된 구조" className="space-y-0.5 rounded-xl border border-border bg-card p-3">
+      <li className="text-[0.9375rem] leading-relaxed font-semibold">{branch || "(빈 노드)"}</li>
       {items.map((it, i) => (
         <li
           key={i}
-          style={{ paddingLeft: `${it.depth * 1.25}rem` }}
-          className={cn("text-[0.9375rem] leading-relaxed", it.depth === 0 && "font-semibold")}
+          data-testid="organize-item"
+          data-kind={it.id === undefined ? "group" : it.from !== undefined ? "shortened" : "kept"}
+          style={{ paddingLeft: `${(it.depth + 1) * 1.25}rem` }}
+          className="text-[0.9375rem] leading-relaxed"
         >
           <span aria-hidden className="mr-1.5 text-muted-foreground">
-            {it.depth === 0 ? "" : "•"}
+            •
           </span>
-          {it.text}
+          {it.id === undefined ? (
+            <>
+              <span className="font-semibold">{it.text}</span>
+              <span className="ml-1.5 rounded bg-primary-soft px-1 py-px text-xs font-semibold text-primary-soft-foreground">새 묶음</span>
+            </>
+          ) : it.from !== undefined ? (
+            <>
+              <span className="sr-only">줄임: </span>
+              <del className="text-muted-foreground">{it.from}</del>
+              <span aria-hidden className="mx-1 text-muted-foreground">
+                →
+              </span>
+              <span className="sr-only"> 에서 </span>
+              <ins className="font-semibold no-underline">{it.text}</ins>
+            </>
+          ) : (
+            it.text || "(빈 노드)"
+          )}
         </li>
       ))}
     </ul>

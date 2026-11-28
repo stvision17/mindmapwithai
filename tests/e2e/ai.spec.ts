@@ -72,3 +72,43 @@ test("요약 opens a read-only preview", async ({ page }) => {
   await expect(dialog).toHaveCount(0);
   await expect(nodes(page)).toHaveCount(1);
 });
+
+test("가지 정리하기 previews groups and shortened labels; 적용 keeps node ids; one undo", async ({ page }) => {
+  const long = "이건 정말로 쓸데없이 아주 길게 쓴 노드 이름이에요";
+  const nodeText = page.getByRole("textbox", { name: "노드 텍스트" });
+  await rootNode(page).click();
+  for (const [key, text] of [[" ", "짧음"], ["Tab", long]] as const) {
+    await page.keyboard.press(key);
+    await expect(nodeText).toBeFocused();
+    await page.keyboard.type(text);
+    await page.keyboard.press("Enter");
+    await expect(nodeText).toHaveCount(0);
+  }
+  await expect(nodes(page)).toHaveCount(3);
+  const longId = await nodes(page).filter({ hasText: long }).getAttribute("data-node-id");
+
+  await rootNode(page).click();
+  await page.getByRole("button", { name: "AI 가지 정리하기" }).click();
+  const dialog = page.getByRole("dialog", { name: "AI 가지 정리하기" });
+  const items = dialog.getByTestId("organize-item");
+  await expect(items).toHaveCount(3);
+  await expect(items.nth(0)).toHaveAttribute("data-kind", "group");
+  await expect(items.nth(0)).toContainText("AI 묶음");
+  await expect(items.nth(1)).toHaveAttribute("data-kind", "kept");
+  await expect(items.nth(2)).toHaveAttribute("data-kind", "shortened");
+  await expect(items.nth(2).locator("del")).toHaveText(long);
+  await expect(items.nth(2).locator("ins")).toHaveText(`${long.slice(0, 10)}…`);
+  await expect(nodes(page)).toHaveCount(3); // nothing changes before 적용
+
+  await dialog.getByRole("button", { name: "적용" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(nodes(page)).toHaveCount(4);
+  const shortened = nodes(page).filter({ hasText: `${long.slice(0, 10)}…` });
+  await expect(shortened).toBeVisible();
+  expect(longId).toBeTruthy();
+  await expect(shortened).toHaveAttribute("data-node-id", longId!);
+
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(nodes(page)).toHaveCount(3);
+  await expect(nodes(page).filter({ hasText: long })).toBeVisible();
+});

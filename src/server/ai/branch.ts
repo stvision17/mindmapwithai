@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { AppError } from "@/server/errors";
-import { parseOutline } from "@/lib/mindmap/outline";
+import type { OrganizeItem } from "@/lib/mindmap/aiApply";
 import type { AiClient, AiEffort } from "./client";
+import { assertRefsCoverExactly, refOf, type BranchRefs } from "./refs";
 
 export type BranchFeature = "expand" | "organize" | "summarize" | "document";
 
@@ -37,9 +38,11 @@ export const SYSTEM_PROMPTS: Record<BranchFeature, string> = {
     DATA_RULE,
   ].join("\n"),
   organize: [
-    "You tidy up one branch of a mind map. You get the branch as an indented outline; its first line is the branch itself.",
-    "Return the branch's new children as a flat pre-order list of {depth, text}, where depth 0 is a direct child of the branch.",
-    "Group related items under new, short group labels where it helps. Every original item must appear exactly once with its text unchanged, character for character; you may only add group labels and change nesting and order.",
+    "You tidy up one branch of a mind map. You get the branch as an indented outline; its first line is the branch itself and every other line starts with a reference such as [n1].",
+    "Return the branch's new children as a flat pre-order list of {depth, text, ref}, where depth 0 is a direct child of the branch.",
+    "Group the items by meaning under new, short group labels where it helps; a group label has no ref. You may change nesting and order.",
+    "Every original item must appear exactly once, with its own ref. Keep its text as it is, unless the label is needlessly long: then shorten it to a concise label with the same meaning (never empty, never longer than the original, no new facts).",
+    "Never drop, merge or duplicate items, and never reuse a ref.",
     DATA_RULE,
   ].join("\n"),
   summarize: [
@@ -88,11 +91,16 @@ export async function expandBranch(
   return ideas;
 }
 
-/** Returns the reorganized branch as an outline whose first line is the branch itself. */
-export async function organizeBranch(ai: AiClient, input: { subtreeOutline: string; model?: string }): Promise<string> {
-  const original = parseOutline(input.subtreeOutline);
-  if (!original.length) throw new AppError("VALIDATION", "outline is empty");
-  if (original.length - 1 > MAX_ORGANIZE_ITEMS) {
+/**
+ * 가지 정리: the model sees the branch with per-request refs (never real ids) and returns a
+ * flat pre-order list; every original ref must come back exactly once. Returns the new
+ * children of the branch with real node ids: `id` = an existing node, no `id` = a new group
+ * label; `from` (the text the model saw) is set only on items whose label was shortened.
+ */
+export async function organizeBranch(ai: AiClient, input: { refs: BranchRefs; model?: string }): Promise<OrganizeItem[]> {
+  const b = input.refs;
+  if (!b.size) throw new AppError("VALIDATION", "정리할 하위 항목이 없어요");
+  if (b.size > MAX_ORGANIZE_ITEMS) {
     throw new AppError("VALIDATION", `가지가 너무 커요. 하위 항목이 ${MAX_ORGANIZE_ITEMS}개 이하인 가지만 정리할 수 있어요`);
   }
   const res = await ai.generate({
@@ -100,37 +108,43 @@ export async function organizeBranch(ai: AiClient, input: { subtreeOutline: stri
     model: input.model ?? DEFAULT_MODELS.organize,
     effort: EFFORT.organize,
     system: SYSTEM_PROMPTS.organize,
-    schema: z.object({ items: z.array(z.object({ depth: z.number(), text: z.string() })) }),
+    // No string/number constraints in the schema (unsupported by structured outputs and the
+    // CLI's --json-schema); everything is checked below.
+    schema: z.object({ items: z.array(z.object({ depth: z.number(), text: z.string(), ref: z.string().nullish() })) }),
     maxTokens: 16000,
-    prompt: `<map>\n${input.subtreeOutline}\n</map>\n\nReorganize the children of the first line.`,
+    prompt: `<map>\n${b.outline}\n</map>\n\nReorganize the children of the first line.`,
   });
+  if (res.items.length > 2 * MAX_ORGANIZE_ITEMS) throw new AppError("VALIDATION", "AI 정리 결과가 너무 큽니다");
 
-  const items = res.items
-    // Not cut: an original label must come back whole to pass the check below.
-    .map((i) => ({ depth: Math.max(0, Math.floor(i.depth)), text: norm(i.text).slice(0, 1000) }))
-    .filter((i) => i.text);
-  if (items.length > 2 * MAX_ORGANIZE_ITEMS) throw new AppError("VALIDATION", "AI 정리 결과가 너무 큽니다");
-
-  // Every original item (except the branch itself) must survive with its exact text.
-  const remaining = new Map<string, number>();
-  for (const i of items) remaining.set(i.text, (remaining.get(i.text) ?? 0) + 1);
-  for (const o of original.slice(1)) {
-    const t = norm(o.text);
-    if (!t) continue;
-    const n = remaining.get(t) ?? 0;
-    if (n <= 0) throw new AppError("VALIDATION", "AI 정리 결과에서 원래 항목이 빠졌습니다. 다시 시도해 주세요");
-    remaining.set(t, n - 1);
+  const used: string[] = [];
+  const raw: OrganizeItem[] = [];
+  for (const i of res.items) {
+    const depth = Number.isFinite(i.depth) ? Math.max(0, Math.floor(i.depth)) : 0;
+    const ref = refOf(i.ref);
+    const text = norm(i.text);
+    if (ref === null) {
+      // A new group label; an empty one is dropped (it holds nothing of the user's).
+      if (text) raw.push({ depth, text: text.slice(0, MAX_TEXT) });
+      continue;
+    }
+    used.push(ref);
+    const orig = b.get(ref);
+    if (!orig) continue; // reported by the coverage check below
+    const before = norm(orig.text);
+    // Kept as is unless it really got shorter: an empty or longer answer, or one that only
+    // differs in spacing, leaves the original label (and adds no 원문 note).
+    if (text && text !== before && text.length <= before.length) raw.push({ depth, text, id: orig.id, from: orig.text });
+    else raw.push({ depth, text: before, id: orig.id });
   }
+  assertRefsCoverExactly(b, used, "AI 정리 결과");
 
   // No skipped levels: a child is at most one level below the previous item.
-  const lines = [`- ${norm(original[0].text)}`];
   let prev = -1;
-  for (const i of items) {
+  return raw.map((i) => {
     const depth = Math.min(i.depth, prev + 1);
-    lines.push(`${"  ".repeat(depth + 1)}- ${i.text}`);
     prev = depth;
-  }
-  return lines.join("\n");
+    return { ...i, depth };
+  });
 }
 
 export async function summarizeMap(ai: AiClient, input: { mapOutline: string; model?: string }): Promise<string> {

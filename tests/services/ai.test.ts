@@ -11,7 +11,8 @@ import type { DB } from "@/server/db/client";
 import { aiCallLog, aiUsage, map, mapMember, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { fromOutline, toOutline } from "@/lib/mindmap/outline";
-import { getTree } from "@/lib/mindmap/doc";
+import { addChild, getTree } from "@/lib/mindmap/doc";
+import { branchRefs } from "@/server/ai/refs";
 import { getSetting, setSetting } from "@/server/services/settings";
 import type { AiClient, AiRequest } from "@/server/ai/client";
 import { createAnthropicAiClient, isCreditExhaustedError } from "@/server/ai/client";
@@ -110,37 +111,107 @@ describe("branch functions", () => {
     expect(ideas).toEqual(["지갑", "충전기"]);
   });
 
-  it("organizeBranch result keeps every original item text", async () => {
-    const sub = ["- 준비물", "  - 여권", "  - 충전기", "  - 지갑"].join("\n");
+  /** A branch (first outline line) with refs for organizeBranch, plus its descendants' ids in pre-order. */
+  function refsOf(outline: string) {
+    const doc = new Y.Doc();
+    fromOutline(doc, `- 맵\n${outline.split("\n").map((l) => `  ${l}`).join("\n")}`);
+    const branch = getTree(doc).children[0];
+    const ids: string[] = [];
+    const walk = (n: ReturnType<typeof getTree>) => n.children.forEach((c) => (ids.push(c.id), walk(c)));
+    walk(branch);
+    return { refs: branchRefs(branch), ids };
+  }
+  const SUB = ["- 준비물", "  - 여권", "  - 충전기", "  - 지갑"].join("\n");
+
+  it("organize prompt shows refs, never node ids", async () => {
+    const { refs, ids } = refsOf(SUB);
+    const ai = fakeAi(() => ({ items: [{ depth: 0, ref: "n1", text: "여권" }, { depth: 0, ref: "n2", text: "충전기" }, { depth: 0, ref: "n3", text: "지갑" }] }));
+    await organizeBranch(ai.client, { refs });
+    expect(ai.calls[0].prompt).toContain("- 준비물\n  - [n1] 여권\n  - [n2] 충전기\n  - [n3] 지갑");
+    for (const id of ids) expect(ai.calls[0].prompt).not.toContain(id);
+    expect(ai.calls[0].model).toBe("claude-sonnet-5-5");
+  });
+
+  it("organizeBranch returns items with real ids, group labels and shortened labels", async () => {
+    const { refs, ids } = refsOf(SUB);
     const good = fakeAi(() => ({
       items: [
         { depth: 0, text: "서류" },
-        { depth: 1, text: "여권" },
-        { depth: 0, text: "물건" },
-        { depth: 1, text: "충전기" },
-        { depth: 1, text: "지갑" },
+        { depth: 1, ref: "n1", text: "여권" },
+        { depth: 0, text: "물건", ref: null },
+        { depth: 3, ref: "n2", text: "충전" }, // shortened; skipped level is clamped
+        { depth: 1, ref: "n3", text: "  지갑 " }, // only spacing differs: unchanged
       ],
     }));
-    const out = await organizeBranch(good.client, { subtreeOutline: sub });
-    expect(out).toBe(["- 준비물", "  - 서류", "    - 여권", "  - 물건", "    - 충전기", "    - 지갑"].join("\n"));
-    expect(good.calls[0].model).toBe("claude-sonnet-5-5");
-
-    const dropping = fakeAi(() => ({ items: [{ depth: 0, text: "여권" }, { depth: 0, text: "지갑" }] }));
-    await expect(organizeBranch(dropping.client, { subtreeOutline: sub })).rejects.toMatchObject({ code: "VALIDATION" });
+    expect(await organizeBranch(good.client, { refs })).toEqual([
+      { depth: 0, text: "서류" },
+      { depth: 1, text: "여권", id: ids[0] },
+      { depth: 0, text: "물건" },
+      { depth: 1, text: "충전", id: ids[1], from: "충전기" },
+      { depth: 1, text: "지갑", id: ids[2] },
+    ]);
   });
 
-  it("organizeBranch keeps long original labels whole", async () => {
+  it("organizeBranch rejects a dropped, duplicated or unknown ref", async () => {
+    const { refs } = refsOf(SUB);
+    const answers = [
+      [{ depth: 0, ref: "n1", text: "여권" }, { depth: 0, ref: "n3", text: "지갑" }], // n2 dropped
+      [{ depth: 0, ref: "n1", text: "여권" }, { depth: 0, ref: "n2", text: "충전기" }, { depth: 0, ref: "n3", text: "지갑" }, { depth: 0, ref: "n1", text: "여권" }],
+      [{ depth: 0, ref: "n1", text: "여권" }, { depth: 0, ref: "n2", text: "충전기" }, { depth: 0, ref: "n3", text: "지갑" }, { depth: 0, ref: "n9", text: "새것" }],
+      // Dropping an item by turning it into a "group label" with the same text is still a drop.
+      [{ depth: 0, ref: "n1", text: "여권" }, { depth: 0, text: "충전기" }, { depth: 0, ref: "n3", text: "지갑" }],
+    ];
+    for (const items of answers) {
+      await expect(organizeBranch(fakeAi(() => ({ items })).client, { refs })).rejects.toMatchObject({ code: "VALIDATION" });
+    }
+  });
+
+  it("organizeBranch keeps the original label when the answer is empty or longer", async () => {
     const long = "가".repeat(300);
-    const ai = fakeAi(() => ({ items: [{ depth: 0, text: "묶음" }, { depth: 1, text: long }] }));
-    const out = await organizeBranch(ai.client, { subtreeOutline: `- 가지\n  - ${long}` });
-    expect(out).toBe(`- 가지\n  - 묶음\n    - ${long}`);
+    const { refs, ids } = refsOf(`- 가지\n  - ${long}\n  - 짧음`);
+    const ai = fakeAi(() => ({ items: [{ depth: 0, text: "묶음" }, { depth: 1, ref: "n1", text: "" }, { depth: 1, ref: "n2", text: "훨씬 더 긴 이름" }] }));
+    expect(await organizeBranch(ai.client, { refs })).toEqual([
+      { depth: 0, text: "묶음" },
+      { depth: 1, text: long, id: ids[0] }, // original labels are never cut
+      { depth: 1, text: "짧음", id: ids[1] },
+    ]);
+  });
+
+  it("organizeBranch cuts new group labels to 200 characters and drops empty ones", async () => {
+    const { refs, ids } = refsOf("- 가지\n  - 하나");
+    const ai = fakeAi(() => ({ items: [{ depth: 0, text: "묶".repeat(250) }, { depth: 0, text: "  " }, { depth: 1, ref: "n1", text: "하나" }] }));
+    expect(await organizeBranch(ai.client, { refs })).toEqual([
+      { depth: 0, text: "묶".repeat(200) },
+      { depth: 1, text: "하나", id: ids[0] },
+    ]);
+  });
+
+  it("organizeBranch accepts an original item whose text is empty", async () => {
+    const doc = new Y.Doc();
+    fromOutline(doc, "- 맵\n  - 가지\n    - 하나");
+    const branch = getTree(doc).children[0];
+    addChild(doc, branch.id, ""); // e.g. a collaborator still typing
+    const refs = branchRefs(getTree(doc).children[0]);
+    const ai = fakeAi(() => ({ items: [{ depth: 0, ref: "n1", text: "하나" }, { depth: 0, ref: "n2", text: "" }] }));
+    const out = await organizeBranch(ai.client, { refs });
+    expect(out.map((i) => i.text)).toEqual(["하나", ""]);
   });
 
   it("organizeBranch rejects an oversized branch before calling the model", async () => {
-    const sub = ["- 큰 가지", ...Array.from({ length: 301 }, (_, i) => `  - 항목 ${i}`)].join("\n");
+    const { refs } = refsOf(["- 큰 가지", ...Array.from({ length: 301 }, (_, i) => `  - 항목 ${i}`)].join("\n"));
     const ai = forbiddenClient();
-    await expect(organizeBranch(ai, { subtreeOutline: sub })).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(organizeBranch(ai, { refs })).rejects.toMatchObject({ code: "VALIDATION" });
     expect(ai.touched).toBe(0);
+  });
+
+  it("the organize schema stays CLI-compatible (no unsupported constraints)", async () => {
+    const { refs } = refsOf(SUB);
+    const ai = fakeAi(() => ({ items: [{ depth: 0, ref: "n1", text: "여권" }, { depth: 0, ref: "n2", text: "충전기" }, { depth: 0, ref: "n3", text: "지갑" }] }));
+    await organizeBranch(ai.client, { refs });
+    const args = buildCliArgs(ai.calls[0] as AiRequest<unknown>);
+    const schema = args[args.indexOf("--json-schema") + 1];
+    expect(JSON.parse(schema)).toMatchObject({ properties: { items: { items: { required: ["depth", "text"] } } } });
+    expect(schema).not.toMatch(/maxLength|minLength|minimum|maximum|oneOf/);
   });
 
   it("summarizeMap keeps at most 5 lines and mapToDocument returns markdown", async () => {
@@ -346,10 +417,11 @@ describe("runAi (routing, permissions, logging)", () => {
   it("organize runs on the node's subtree", async () => {
     const { owner, map: m, doc } = await mapWith(OUTLINE, "org_owner");
     const prep = getTree(doc).children[0];
-    const ai = fakeAi(() => ({ items: [{ depth: 0, text: "서류" }, { depth: 1, text: "여권" }] }));
+    const ai = fakeAi(() => ({ items: [{ depth: 0, text: "서류" }, { depth: 1, ref: "n1", text: "여권" }] }));
     const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: prep.id });
-    expect(out).toEqual({ feature: "organize", outline: "- 준비물\n  - 서류\n    - 여권" });
-    expect(ai.calls[0].prompt).toContain("- 준비물\n  - 여권");
+    expect(out).toEqual({ feature: "organize", items: [{ depth: 0, text: "서류" }, { depth: 1, text: "여권", id: prep.children[0].id }] });
+    expect(ai.calls[0].prompt).toContain("- 준비물\n  - [n1] 여권");
+    expect(ai.calls[0].prompt).not.toContain(prep.children[0].id);
     expect(ai.calls[0].prompt).not.toContain("숙소");
     expect(toOutline(doc)).toBe(OUTLINE); // the server never edits the map
   });

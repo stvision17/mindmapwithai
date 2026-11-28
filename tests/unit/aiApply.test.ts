@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { fromOutline, parseOutline, toOutline } from "@/lib/mindmap/outline";
-import { getTree, updateNode } from "@/lib/mindmap/doc";
-import { applyExpand, applyOrganize } from "@/lib/mindmap/aiApply";
+import { addChild, deleteSubtree, getTree, moveNode, updateNode, type TreeNode } from "@/lib/mindmap/doc";
+import { applyExpand, applyOrganize, withOriginal } from "@/lib/mindmap/aiApply";
 
 function docOf(outline: string) {
   const doc = new Y.Doc();
@@ -27,23 +27,125 @@ describe("AI apply helpers", () => {
     expect(toOutline(doc)).toBe("- 여행\n  - 준비물\n    - 여권\n    - 지갑");
   });
 
-  it("applyOrganize rebuilds the branch and keeps existing nodes (with their decorations)", () => {
+  /** id of the node reached by following child indexes from the root. */
+  const at = (doc: Y.Doc, ...path: number[]) => path.reduce<TreeNode>((n, i) => n.children[i], getTree(doc));
+
+  it("applyOrganize rebuilds the branch by id and keeps decorations (same node ids)", () => {
     const doc = docOf("- 여행\n  - 준비물\n    - 여권\n    - 충전기\n    - 지갑\n  - 숙소");
-    const prep = getTree(doc).children[0];
-    const passport = prep.children[0];
-    updateNode(doc, passport.id, { color: "c3", note: "유효기간 확인" });
-    applyOrganize(doc, prep.id, "- 준비물\n  - 서류\n    - 여권\n  - 물건\n    - 충전기\n    - 지갑");
+    const prep = at(doc, 0);
+    const [passport, charger, wallet] = prep.children.map((c) => c.id);
+    updateNode(doc, passport, { color: "c3", note: "유효기간 확인", emoji: "🛂" });
+    applyOrganize(doc, prep.id, [
+      { depth: 0, text: "서류" },
+      { depth: 1, text: "여권", id: passport },
+      { depth: 0, text: "물건" },
+      { depth: 1, text: "충전기", id: charger },
+      { depth: 1, text: "지갑", id: wallet },
+    ]);
     expect(toOutline(doc)).toBe("- 여행\n  - 준비물\n    - 서류\n      - 여권\n    - 물건\n      - 충전기\n      - 지갑\n  - 숙소");
-    const moved = getTree(doc).children[0].children[0].children[0];
-    expect(moved.id).toBe(passport.id);
-    expect(moved.color).toBe("c3");
-    expect(moved.note).toBe("유효기간 확인");
+    const moved = at(doc, 0, 0, 0);
+    expect(moved).toMatchObject({ id: passport, color: "c3", note: "유효기간 확인", emoji: "🛂" });
+    expect(at(doc, 0, 1, 0).id).toBe(charger);
+    expect(at(doc, 0, 1, 1).id).toBe(wallet);
+  });
+
+  it("applyOrganize does not match by text: two nodes with the same text keep their own ids", () => {
+    const doc = docOf("- r\n  - b\n    - 같음\n    - 같음");
+    const [x, y] = at(doc, 0).children.map((c) => c.id);
+    updateNode(doc, y, { color: "c1" });
+    applyOrganize(doc, at(doc, 0).id, [{ depth: 0, text: "같음", id: y }, { depth: 0, text: "같음", id: x }]);
+    expect(at(doc, 0, 0)).toMatchObject({ id: y, color: "c1" });
+    expect(at(doc, 0, 1).id).toBe(x);
+  });
+
+  it("applyOrganize writes a shortened label and keeps the old one in the note", () => {
+    const doc = docOf("- r\n  - b\n    - 아주 길고 쓸데없이 장황한 이름\n    - 메모 있는 긴 이름입니다");
+    const b = at(doc, 0);
+    const [long, noted] = b.children.map((c) => c.id);
+    updateNode(doc, noted, { note: "기존 메모" });
+    applyOrganize(doc, b.id, [
+      { depth: 0, text: "짧은 이름", id: long, from: "아주 길고 쓸데없이 장황한 이름" },
+      { depth: 0, text: "긴 이름", id: noted, from: "메모 있는 긴 이름입니다" },
+    ]);
+    expect(at(doc, 0, 0)).toMatchObject({ id: long, text: "짧은 이름", note: "원문: 아주 길고 쓸데없이 장황한 이름" });
+    expect(at(doc, 0, 1)).toMatchObject({ id: noted, text: "긴 이름", note: "기존 메모\n원문: 메모 있는 긴 이름입니다" });
+    expect(withOriginal("", "x")).toBe("원문: x");
+  });
+
+  it("applyOrganize leaves a label alone when a collaborator changed it meanwhile", () => {
+    const doc = docOf("- r\n  - b\n    - 원래 긴 이름입니다");
+    const b = at(doc, 0);
+    const n = b.children[0].id;
+    updateNode(doc, n, { text: "동료가 고친 이름" });
+    applyOrganize(doc, b.id, [{ depth: 0, text: "짧게", id: n, from: "원래 긴 이름입니다" }]);
+    expect(at(doc, 0, 0)).toMatchObject({ id: n, text: "동료가 고친 이름", note: "" });
+  });
+
+  it("applyOrganize creates group labels as new nodes", () => {
+    const doc = docOf("- r\n  - b\n    - x");
+    const b = at(doc, 0);
+    const before = new Set(Object.keys(doc.getMap("nodes").toJSON()));
+    applyOrganize(doc, b.id, [{ depth: 0, text: "묶음" }, { depth: 1, text: "x", id: b.children[0].id }]);
+    const group = at(doc, 0, 0);
+    expect(group.text).toBe("묶음");
+    expect(before.has(group.id)).toBe(false);
+    expect(group.children.map((c) => c.id)).toEqual([b.children[0].id]);
   });
 
   it("applyOrganize can lift a grandchild above its old parent", () => {
     const doc = docOf("- r\n  - b\n    - a\n      - x");
-    const b = getTree(doc).children[0];
-    applyOrganize(doc, b.id, "- b\n  - x\n    - a");
+    const b = at(doc, 0);
+    const a = b.children[0];
+    applyOrganize(doc, b.id, [{ depth: 0, text: "x", id: a.children[0].id }, { depth: 1, text: "a", id: a.id }]);
     expect(toOutline(doc)).toBe("- r\n  - b\n    - x\n      - a");
+  });
+
+  it("applyOrganize skips a vanished node or one moved out of the branch; its children go to its parent", () => {
+    const doc = docOf("- r\n  - b\n    - a\n    - gone\n    - away\n    - c\n  - other");
+    const b = at(doc, 0);
+    const [a, gone, away, c] = b.children.map((n) => n.id);
+    const other = at(doc, 1).id;
+    deleteSubtree(doc, gone); // a collaborator deleted it after the AI answered
+    moveNode(doc, away, other, 0); // … and moved this one elsewhere
+    applyOrganize(doc, b.id, [
+      { depth: 0, text: "묶음" },
+      { depth: 1, text: "gone", id: gone },
+      { depth: 2, text: "c", id: c }, // child of the vanished item → goes under 묶음
+      { depth: 1, text: "away", id: away },
+      { depth: 0, text: "a", id: a },
+    ]);
+    expect(toOutline(doc)).toBe("- r\n  - b\n    - 묶음\n      - c\n    - a\n  - other\n    - away");
+  });
+
+  it("applyOrganize keeps a child a collaborator added that the AI never saw", () => {
+    const doc = docOf("- r\n  - b\n    - a\n      - a1\n    - c");
+    const b = at(doc, 0);
+    const [a, c] = b.children.map((n) => n.id);
+    const a1 = b.children[0].children[0].id;
+    const fresh = addChild(doc, a, "새로 추가"); // unseen by the AI
+    const freshTop = addChild(doc, b.id, "위에 추가"); // unseen, directly under the branch
+    applyOrganize(doc, b.id, [{ depth: 0, text: "c", id: c }, { depth: 1, text: "a", id: a }, { depth: 2, text: "a1", id: a1 }]);
+    const tree = at(doc, 0);
+    expect(tree.children.map((n) => n.id)).toContain(freshTop);
+    const cNode = tree.children.find((n) => n.id === c)!;
+    expect(cNode.children[0].id).toBe(a);
+    expect(cNode.children[0].children.map((n) => n.id).sort()).toEqual([a1, fresh].sort());
+  });
+
+  it("applyOrganize is one undo step", () => {
+    const doc = docOf("- r\n  - b\n    - 아주 길고 쓸데없이 장황한 이름\n    - y");
+    const b = at(doc, 0);
+    const [x, y] = b.children.map((n) => n.id);
+    const before = toOutline(doc);
+    const LOCAL = Symbol("local");
+    const um = new Y.UndoManager(doc.getMap("nodes"), { trackedOrigins: new Set([LOCAL]), captureTimeout: 0 });
+    doc.transact(() => {
+      applyOrganize(doc, b.id, [{ depth: 0, text: "묶음" }, { depth: 1, text: "짧게", id: x, from: "아주 길고 쓸데없이 장황한 이름" }, { depth: 1, text: "y", id: y }]);
+    }, LOCAL);
+    expect(toOutline(doc)).not.toBe(before);
+    expect(um.undoStack.length).toBe(1);
+    um.undo();
+    expect(toOutline(doc)).toBe(before);
+    expect(at(doc, 0, 0).note).toBe("");
   });
 });

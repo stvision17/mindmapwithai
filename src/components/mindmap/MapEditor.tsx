@@ -930,7 +930,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
         if (live.current.index.get(nodeId)?.node.collapsed) updateNode(doc, nodeId, { collapsed: false });
         applyExpand(doc, nodeId, a.ideas);
       } else {
-        applyOrganize(doc, nodeId, a.outline);
+        applyOrganize(doc, nodeId, a.items);
       }
     });
     live.current.um.stopCapturing();

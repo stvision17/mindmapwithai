@@ -18,9 +18,16 @@ export function createFakeAiClient(): AiClient {
           break;
         }
         case "organize": {
-          // Everything under one new group label, original order kept.
-          const items = parseOutline(map).slice(1);
-          answer = { items: [{ depth: 0, text: "AI 묶음" }, ...items.map((i) => ({ depth: i.depth, text: i.text }))] };
+          // Everything under one new group label, original order kept; labels over 20
+          // characters are shortened to their first 10 plus "…".
+          const items = parseOutline(map)
+            .slice(1)
+            .map((i) => {
+              const m = /^\[(n\d+)\]\s?(.*)$/.exec(i.text);
+              const text = m?.[2] ?? i.text;
+              return { depth: i.depth, ref: m?.[1], text: text.length > 20 ? `${text.slice(0, 10)}…` : text };
+            });
+          answer = { items: [{ depth: 0, text: "AI 묶음" }, ...items] };
           break;
         }
         case "summarize":
