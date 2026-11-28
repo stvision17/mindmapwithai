@@ -303,7 +303,17 @@ export function createAnthropicAiClient(
           tools,
           output_config: { effort: req.effort },
         } satisfies Anthropic.Messages.MessageCreateParamsNonStreaming;
-        const res = (await sdk.messages.create(params, { maxRetries: 0, timeout: 180_000 })) as SearchMessage;
+        let res: SearchMessage;
+        try {
+          res = (await sdk.messages.create(params, { maxRetries: 0, timeout: 180_000 })) as SearchMessage;
+        } catch (e) {
+          // E.g. a 400 for a domain list or location the API rejects: name the category (no prompt, no key).
+          const err = e as { status?: unknown; type?: unknown };
+          console.warn(
+            `[ai search] request failed: category=${req.category ?? "all"} round=${round} status=${String(err?.status ?? "-")} type=${String(err?.type ?? "-")}`,
+          );
+          throw e;
+        }
         o.onSearchRound?.({ round, stopReason: res.stop_reason ?? null, blockTypes: (res.content ?? []).map((b) => String(b?.type)), text: finalText(res.content) });
         const n = res.usage?.server_tool_use?.web_search_requests ?? 0;
         searches += n;

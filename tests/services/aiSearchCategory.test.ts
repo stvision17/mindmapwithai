@@ -149,6 +149,28 @@ describe("search categories", () => {
   });
 });
 
+it("a rejected request (e.g. a 400 for a domain list) logs the category and rethrows", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const boom = Object.assign(new Error("bad domain"), { status: 400, type: "invalid_request_error" });
+    const create = async () => {
+      throw boom;
+    };
+    const parse = async () => {
+      throw new Error("no");
+    };
+    const client = createAnthropicAiClient("SECRET-KEY", { sdk: { messages: { parse, create }, beta: { messages: { parse } } } as never });
+    await expect(searchExpandBranch(client, { nodePath: ["논문 검색"], siblings: [], children: [], category: "paper" })).rejects.toBe(boom);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = String(warn.mock.calls[0][0]);
+    expect(line).toContain("category=paper");
+    expect(line).toContain("status=400");
+    expect(line).not.toContain("SECRET");
+  } finally {
+    warn.mockRestore();
+  }
+});
+
 describe("runAi with a search category", () => {
   async function mapWith(outline: string, ownerName: string) {
     const owner = await createUser(db, { username: ownerName });
