@@ -2,10 +2,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meeting, meetingAttendee, projectMember } from "@/server/db/schema";
+import { meeting, meetingAttendee, meetingSegment, projectMember } from "@/server/db/schema";
 import {
-  createMeeting, deleteMeeting, getMeetingAccess, listMeetings, meetingSettings, monthlyMinutesUsed, setSpeakerNames,
+  createMeeting, deleteMeeting, getMeetingAccess, listMeetings, meetingSettings, replaceFinalSegments, setStatus, monthlyMinutesUsed, setSpeakerNames,
 } from "@/server/meetings/service";
+import { setSetting } from "@/server/services/settings";
 import { createTestDb } from "../helpers/testDb";
 import { createProjectFor, createUser } from "../helpers/fixtures";
 
@@ -97,5 +98,47 @@ describe("meetings service", () => {
     const list = await listMeetings(db, viewer, projectId);
     expect(list.map((m) => m.id)).toEqual([a.id]);
     await expect(listMeetings(db, stranger, projectId)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("replacing final segments clears speakerMap and does not duplicate", async () => {
+    const a = await createMeeting(db, owner, input());
+    const [first] = await db.select().from(meetingAttendee).where(eq(meetingAttendee.meetingId, a.id));
+    await setSpeakerNames(db, owner, a.id, [{ speaker: 0, attendeeId: first.id }]);
+    const segs = [{ startMs: 0, endMs: 1000, text: "a", speaker: 0 }, { startMs: 1000, endMs: 2000, text: "b", speaker: 1 }];
+    await replaceFinalSegments(db, a.id, segs);
+    await replaceFinalSegments(db, a.id, segs);
+    const rows = await db.select().from(meetingSegment).where(eq(meetingSegment.meetingId, a.id));
+    expect(rows.filter((r) => r.kind === "final")).toHaveLength(2);
+    const [row] = await db.select().from(meeting).where(eq(meeting.id, a.id));
+    expect(row.speakerMap).toEqual({});
+  });
+
+  it("segment (meeting, kind, seq) is unique", async () => {
+    const a = await createMeeting(db, owner, input());
+    const v = { meetingId: a.id, kind: "live" as const, seq: 0, startMs: 0, endMs: 1, text: "x" };
+    await db.insert(meetingSegment).values(v);
+    await expect(db.insert(meetingSegment).values(v)).rejects.toThrow();
+  });
+
+  it("deleteMeeting refuses while recording", async () => {
+    const a = await createMeeting(db, owner, input());
+    await setStatus(db, a.id, "recording");
+    await expect(deleteMeeting(db, owner, a.id)).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
+  it("meetingSettings clamps bad values", async () => {
+    await setSetting(db, "meeting.maxMinutes", -5);
+    await setSetting(db, "meeting.maxConcurrent", 999);
+    await setSetting(db, "meeting.hardCapMinutes", "x");
+    const s = await meetingSettings(db);
+    expect([s.maxMinutes, s.maxConcurrent, s.hardCapMinutes]).toEqual([60, 10, 180]);
+  });
+
+  it("non-string projectId is VALIDATION", async () => {
+    await expect(createMeeting(db, owner, { ...input(), projectId: 5 as unknown as string })).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(listMeetings(db, owner, 5 as unknown as string)).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(
+      createMeeting(db, owner, { ...input(), attendees: [{ userId: 5 as unknown as string, name: "x" }] }),
+    ).rejects.toMatchObject({ code: "VALIDATION" });
   });
 });

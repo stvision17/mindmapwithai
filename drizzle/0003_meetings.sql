@@ -56,4 +56,5 @@ ALTER TABLE "meeting_attendee" ADD CONSTRAINT "meeting_attendee_user_id_user_id_
 ALTER TABLE "meeting_report" ADD CONSTRAINT "meeting_report_meeting_id_meeting_id_fk" FOREIGN KEY ("meeting_id") REFERENCES "public"."meeting"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "meeting_segment" ADD CONSTRAINT "meeting_segment_meeting_id_meeting_id_fk" FOREIGN KEY ("meeting_id") REFERENCES "public"."meeting"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "meeting_project_created_idx" ON "meeting" USING btree ("project_id","created_at");--> statement-breakpoint
-CREATE INDEX "meeting_segment_idx" ON "meeting_segment" USING btree ("meeting_id","kind","seq");
+CREATE INDEX "meeting_attendee_meeting_idx" ON "meeting_attendee" USING btree ("meeting_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "meeting_segment_uq" ON "meeting_segment" USING btree ("meeting_id","kind","seq");

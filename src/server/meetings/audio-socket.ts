@@ -228,18 +228,31 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
 
   async function saveFinals(s: State, segs: SttSegment[]) {
     const off = s.offsetMs ?? 0;
-    const rows = segs
+    const parts = segs
       .filter((g) => g.text.trim())
       .map((g) => ({
-        meetingId: s.id,
-        kind: "live" as const,
-        seq: s.liveSeq++,
         startMs: Math.round(off + g.startMs),
         endMs: Math.round(off + g.endMs),
         text: g.text.trim(),
       }));
-    if (!rows.length) return;
-    const saved = await db.insert(meetingSegment).values(rows).returning();
+    if (!parts.length) return;
+    // (meeting, kind, seq) is unique: on a conflict (another writer took the seq) re-read the top seq and retry.
+    let saved: (typeof meetingSegment.$inferSelect)[] = [];
+    let todo = parts;
+    for (let attempt = 0; attempt < 5 && todo.length; attempt++) {
+      const rows = todo.map((g) => ({ meetingId: s.id, kind: "live" as const, seq: s.liveSeq++, ...g }));
+      const got = await db.insert(meetingSegment).values(rows).onConflictDoNothing().returning();
+      saved = saved.concat(got);
+      if (got.length === rows.length) break;
+      const taken = new Set(got.map((r) => r.seq));
+      todo = rows.filter((r) => !taken.has(r.seq)).map(({ startMs, endMs, text }) => ({ startMs, endMs, text }));
+      const [{ top }] = await db
+        .select({ top: max(meetingSegment.seq) })
+        .from(meetingSegment)
+        .where(and(eq(meetingSegment.meetingId, s.id), eq(meetingSegment.kind, "live")));
+      s.liveSeq = Math.max(s.liveSeq, (top ?? -1) + 1);
+    }
+    if (!saved.length) return;
     const segments: SegmentDto[] = saved
       .sort((a, b) => a.seq - b.seq)
       .map((r) => ({ id: r.id, kind: r.kind, seq: r.seq, startMs: r.startMs, endMs: r.endMs, text: r.text, speaker: r.speaker }));
