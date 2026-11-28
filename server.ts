@@ -14,6 +14,8 @@ import { meetingsEnabled } from "./src/server/meetings/flag";
 import { getAi } from "./src/server/ai/runtime";
 import { applyClientIp, describeTrustedProxies } from "./src/server/clientIp";
 import { createGracefulShutdown } from "./src/server/shutdown";
+import { createMcpHandler, isMcpRequest } from "./src/server/mcp/handler";
+import { pathOf } from "./src/server/requestPath";
 
 loadEnv({ path: path.resolve(process.cwd(), process.env.ENV_FILE ?? ".env") });
 
@@ -35,10 +37,9 @@ if (!dev) {
 const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
 
-const isCollab = (req: IncomingMessage) =>
-  new URL(req.url ?? "/", "http://localhost").pathname === "/collab";
-const isMeetingAudio = (req: IncomingMessage) =>
-  new URL(req.url ?? "/", "http://localhost").pathname === "/meeting-audio";
+// pathOf never throws: `new URL()` on a target like `GET // HTTP/1.1` would crash the process.
+const isCollab = (req: IncomingMessage) => pathOf(req) === "/collab";
+const isMeetingAudio = (req: IncomingMessage) => pathOf(req) === "/meeting-audio";
 
 app.prepare().then(() => {
   const runtime = getRuntime();
@@ -54,9 +55,23 @@ app.prepare().then(() => {
   });
   getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)
 
+  // Served before Next: proxy.ts (middleware) never sees /mcp, so Bearer-only requests are not sent to /login.
+  const mcp = createMcpHandler({ db: runtime.db, getCollab: () => getRuntime().collab });
+
   const server = createServer((req, res) => {
     applyClientIp(req, trustedProxies);
-    handle(req, res);
+    if (isMcpRequest(req)) return void mcp(req, res);
+    if (pathOf(req) === null) {
+      res.writeHead(400).end();
+      return;
+    }
+    Promise.resolve()
+      .then(() => handle(req, res))
+      .catch((err: unknown) => {
+        console.error("> request failed:", err instanceof Error ? err.message : err);
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      });
   });
 
   // Next registers its own 'upgrade' listener (HMR etc.) on the first request.
@@ -65,7 +80,7 @@ app.prepare().then(() => {
   server.on = ((event: string, listener: (...args: never[]) => void) => {
     if (event === "upgrade") {
       return originalOn(event, (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-        if (isCollab(req) || isMeetingAudio(req)) return;
+        if (pathOf(req) === null || isCollab(req) || isMeetingAudio(req)) return;
         (listener as (r: IncomingMessage, s: Duplex, h: Buffer) => void)(req, socket, head);
       });
     }
@@ -74,6 +89,10 @@ app.prepare().then(() => {
 
   originalOn("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     applyClientIp(req, trustedProxies);
+    if (pathOf(req) === null) {
+      socket.destroy(); // malformed target: never handed to Next or the sockets
+      return;
+    }
     if (isMeetingAudio(req)) {
       const audio = getRuntime().meetingAudio;
       if (audio) audio.handleUpgrade(req, socket, head);
