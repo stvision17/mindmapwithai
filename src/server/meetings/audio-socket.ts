@@ -1,0 +1,566 @@
+import type { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
+import { and, count, eq, isNull, max, ne } from "drizzle-orm";
+import { WebSocketServer, type RawData, type WebSocket } from "ws";
+import type { DB } from "@/server/db/client";
+import type { SessionUser } from "@/server/auth/session";
+import { meeting, meetingAttendee, meetingSegment, user } from "@/server/db/schema";
+import { AppError } from "@/server/errors";
+import { getMeetingAccess, meetingSettings, monthlyMinutesUsed, type Meeting, type MeetingStatus } from "./service";
+import { liveLimits, verifyMeetingToken, type LiveLimits } from "./audio-auth";
+import { assembleWav, storeChunk, storedSeqs } from "./files";
+import { publish, type MeetingEvent, type SegmentDto } from "./events";
+import type { LiveStt, SttClient, SttSegment } from "./stt-client";
+
+export interface MeetingAudioDeps {
+  db: DB;
+  stt: SttClient;
+  now?: () => Date;
+  /** Called after a recording was assembled and set to `queued` (also after late chunks re-assembled it). */
+  onRecordingFinished?: (id: string) => void;
+  /** Tests: fixed limits in seconds instead of the admin settings (`limitSec` is written to the meeting at start). */
+  limitsOverride?: LiveLimits;
+  /** HMAC secret for the audio tokens (default BETTER_AUTH_SECRET). */
+  secret?: string;
+  /** Limit / lost-device check interval (default 1 s). */
+  tickMs?: number;
+}
+
+export interface MeetingAudioHandle {
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void;
+  /** Adds `extendSec` to the meeting's limit, up to `hardCapSec`; MEETING_LIMIT when nothing is left to add. */
+  extend(u: SessionUser, meetingId: string): Promise<{ limitSec: number }>;
+  /** The current `status` event for a meeting (SSE connect). */
+  statusEvent(m: Meeting): MeetingEvent;
+  /** Closes sockets, waits for pending chunk writes; recordings stay `recording`. */
+  destroy(): Promise<void>;
+}
+
+/** Close codes sent to the browser recorder. */
+export const CLOSE = {
+  UNAUTHORIZED: 4401,
+  FORBIDDEN: 4403,
+  NOT_FOUND: 4404,
+  CONFLICT: 4409,
+  LIMIT: 4429,
+} as const;
+
+const MAX_PAYLOAD = 1024 * 1024;
+const PING_MS = 30_000;
+const LIVE_END_TIMEOUT_MS = 25_000;
+const DESTROY_WAIT_MS = 3_000;
+const MS_PER_SEQ = 1000;
+
+interface State {
+  id: string;
+  mode: "recording" | "finished";
+  socket: WebSocket | null;
+  /** ms; set while a recording meeting has no socket. */
+  disconnectedAt: number | null;
+  startedAt: number;
+  limitSec: number;
+  limits: LiveLimits;
+  warned: boolean;
+  /** ms when `stop: limit` was first sent; the client then has `lostDeviceSec` to send `finish`. */
+  stopAt: number | null;
+  /** Recording: unknown until finish. Finished: the meeting's lastSeq. */
+  lastSeq: number;
+  highestStored: number;
+  lastForwarded: number;
+  /** Meeting time of the first chunk sent to the current live STT session. */
+  offsetMs: number | null;
+  live: LiveStt | null;
+  liveOpening: boolean;
+  sttLive: boolean;
+  liveSeq: number;
+  lateDirty: boolean;
+  ending: boolean;
+  /** Frames, finish and late re-assembly run one at a time per meeting. */
+  queue: Promise<void>;
+  segWrites: Promise<void>;
+  hotwords: string[];
+  /** Sockets that were already sent `limit` / `stop: limit`. */
+  sentLimit: WeakSet<WebSocket>;
+  sentStop: WeakSet<WebSocket>;
+}
+
+type Reject = { code: number; reason: string };
+
+const send = (ws: WebSocket | null, msg: Record<string, unknown>) => {
+  if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+};
+
+const toBuffer = (d: RawData): Buffer =>
+  Array.isArray(d) ? Buffer.concat(d) : d instanceof ArrayBuffer ? Buffer.from(d) : (d as Buffer);
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  let t: Parameters<typeof clearTimeout>[0];
+  const timeout = new Promise<undefined>((r) => (t = setTimeout(r, ms)));
+  return Promise.race([p, timeout]).finally(() => clearTimeout(t));
+}
+
+export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHandle {
+  const { db, stt } = deps;
+  const now = deps.now ?? (() => new Date());
+  const ms = () => now().getTime();
+  const onFinished = deps.onRecordingFinished ?? (() => {});
+  const secret = () => deps.secret ?? process.env.BETTER_AUTH_SECRET ?? "";
+  const states = new Map<string, State>();
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
+  const alive = new WeakMap<WebSocket, boolean>();
+  let destroyed = false;
+
+  // meeting starts (concurrency check + status change) and restart recovery run one at a time
+  let lock: Promise<unknown> = Promise.resolve();
+  const withLock = <T>(fn: () => Promise<T>): Promise<T> => {
+    const p = lock.then(fn);
+    lock = p.catch(() => {});
+    return p;
+  };
+
+  const limitsFor = async () => deps.limitsOverride ?? (await liveLimits(db));
+
+  function run(s: State, fn: () => Promise<void>): Promise<void> {
+    const p = s.queue.then(fn).catch((e) => console.error(`[meeting-audio] ${s.id}`, e));
+    s.queue = p;
+    return p;
+  }
+
+  function remainingSec(s: State): number {
+    return Math.max(0, Math.ceil(s.limitSec - (ms() - s.startedAt) / 1000));
+  }
+
+  function publishStatus(s: State, status: MeetingStatus, progress = 0) {
+    const e: MeetingEvent = { type: "status", status, progress, sttLive: s.sttLive, deviceConnected: !!s.socket };
+    if (s.mode === "recording") e.remainingSec = remainingSec(s);
+    publish(s.id, e);
+  }
+
+  async function newState(m: Meeting, mode: State["mode"]): Promise<State> {
+    const seqs = await storedSeqs(m.id);
+    const highest = seqs.length ? seqs[seqs.length - 1] : -1;
+    const [{ top }] = await db
+      .select({ top: max(meetingSegment.seq) })
+      .from(meetingSegment)
+      .where(and(eq(meetingSegment.meetingId, m.id), eq(meetingSegment.kind, "live")));
+    const names = await db.select({ name: meetingAttendee.name }).from(meetingAttendee).where(eq(meetingAttendee.meetingId, m.id));
+    return {
+      id: m.id,
+      mode,
+      socket: null,
+      disconnectedAt: ms(),
+      startedAt: m.startedAt?.getTime() ?? ms(),
+      limitSec: m.limitSec,
+      limits: await limitsFor(),
+      warned: false,
+      stopAt: null,
+      lastSeq: m.lastSeq ?? highest,
+      highestStored: highest,
+      lastForwarded: highest, // never re-transcribe what an earlier process already had
+      offsetMs: null,
+      live: null,
+      liveOpening: false,
+      sttLive: m.sttLiveAvailable,
+      liveSeq: (top ?? -1) + 1,
+      lateDirty: false,
+      ending: false,
+      queue: Promise.resolve(),
+      segWrites: Promise.resolve(),
+      hotwords: names.map((n) => n.name.trim()).filter(Boolean),
+      sentLimit: new WeakSet(),
+      sentStop: new WeakSet(),
+    };
+  }
+
+  // ── live STT ────────────────────────────────────────────────────────────────────────────
+
+  async function markSttDown(s: State) {
+    if (!s.sttLive) return;
+    s.sttLive = false;
+    await db.update(meeting).set({ sttLiveAvailable: false }).where(eq(meeting.id, s.id));
+    if (s.mode === "recording") publishStatus(s, "recording");
+  }
+
+  async function saveFinals(s: State, segs: SttSegment[]) {
+    const off = s.offsetMs ?? 0;
+    const rows = segs
+      .filter((g) => g.text.trim())
+      .map((g) => ({
+        meetingId: s.id,
+        kind: "live" as const,
+        seq: s.liveSeq++,
+        startMs: Math.round(off + g.startMs),
+        endMs: Math.round(off + g.endMs),
+        text: g.text.trim(),
+      }));
+    if (!rows.length) return;
+    const saved = await db.insert(meetingSegment).values(rows).returning();
+    const segments: SegmentDto[] = saved
+      .sort((a, b) => a.seq - b.seq)
+      .map((r) => ({ id: r.id, kind: r.kind, seq: r.seq, startMs: r.startMs, endMs: r.endMs, text: r.text, speaker: r.speaker }));
+    publish(s.id, { type: "final", segments });
+  }
+
+  /**
+   * Opens the meeting's live STT session (runs on the meeting queue, so early frames wait for it).
+   * A failed health check, failed open or unexpected close sets sttLiveAvailable=false for the rest
+   * of this recording; there is no automatic reopen — the full pass after the recording covers it.
+   */
+  async function openLive(s: State) {
+    s.liveOpening = true;
+    try {
+      if (s.live || !s.sttLive || s.mode !== "recording" || destroyed) return;
+      if (!(await stt.health())) return void (await markSttDown(s));
+      let live: LiveStt;
+      try {
+        live = await stt.openLive(s.hotwords);
+      } catch (e) {
+        console.warn(`[meeting-audio] ${s.id} live STT unavailable`, (e as Error).message);
+        return void (await markSttDown(s));
+      }
+      if (s.mode !== "recording" || destroyed) return void live.end().catch(() => {});
+      s.live = live;
+      s.offsetMs = null;
+      live.onPartial((text, startMs) => {
+        if (!destroyed) publish(s.id, { type: "partial", text, startMs: Math.round((s.offsetMs ?? 0) + startMs) });
+      });
+      live.onFinal((segs) => {
+        if (destroyed) return;
+        s.segWrites = s.segWrites.then(() => saveFinals(s, segs)).catch((e) => console.error("[meeting-audio] live segment", e));
+      });
+      live.onClose((err) => {
+        if (s.live === live) s.live = null;
+        if (err && !s.ending && !destroyed) {
+          console.warn(`[meeting-audio] ${s.id} live STT closed`, err.message);
+          markSttDown(s).catch((e) => console.error(e));
+        }
+      });
+    } finally {
+      s.liveOpening = false;
+    }
+  }
+
+  // ── limits ──────────────────────────────────────────────────────────────────────────────
+
+  function checkLimit(s: State) {
+    if (s.mode !== "recording") return;
+    const remaining = s.limitSec - (ms() - s.startedAt) / 1000;
+    if (remaining <= 0) {
+      s.stopAt ??= ms();
+      if (s.socket && !s.sentStop.has(s.socket)) {
+        s.sentStop.add(s.socket);
+        send(s.socket, { type: "stop", reason: "limit" });
+      }
+    } else if (remaining <= s.limits.warnSec) {
+      const r = Math.ceil(remaining);
+      if (!s.warned) {
+        s.warned = true;
+        publish(s.id, { type: "warn", remainingSec: r });
+      }
+      if (s.socket && !s.sentLimit.has(s.socket)) {
+        s.sentLimit.add(s.socket);
+        send(s.socket, { type: "limit", remainingSec: r });
+      }
+    }
+  }
+
+  // ── finish ──────────────────────────────────────────────────────────────────────────────
+
+  async function finish(s: State, clientLastSeq: number, lostDevice: boolean) {
+    if (s.mode !== "recording") return;
+    s.ending = true;
+    const live = s.live;
+    s.live = null;
+    if (live) await withTimeout(live.end().catch(() => {}), LIVE_END_TIMEOUT_MS);
+    await s.segWrites;
+    const last = Math.max(clientLastSeq, s.highestStored);
+    const at = now();
+    try {
+      const wav = await assembleWav(s.id, last);
+      const hasGaps = lostDevice || wav.missing.length > 0;
+      await db
+        .update(meeting)
+        .set({ status: "queued", progress: 0, error: null, endedAt: at, durationMs: wav.durationMs, lastSeq: last, hasGaps })
+        .where(eq(meeting.id, s.id));
+    } catch (e) {
+      console.error(`[meeting-audio] ${s.id} assemble failed`, e);
+      await db
+        .update(meeting)
+        .set({ status: "failed", error: "녹음 파일을 만들지 못했습니다", endedAt: at, lastSeq: last })
+        .where(eq(meeting.id, s.id));
+      s.mode = "finished";
+      s.lastSeq = last;
+      publishStatus(s, "failed");
+      return;
+    }
+    s.mode = "finished";
+    s.lastSeq = last;
+    s.stopAt = null;
+    s.ending = false;
+    publishStatus(s, "queued");
+    send(s.socket, { type: "stop", reason: "ended" });
+    onFinished(s.id);
+  }
+
+  /** Late chunks filled some of 0..lastSeq: re-assemble and queue the final pass again. */
+  async function reassembleLate(s: State) {
+    if (s.mode !== "finished" || !s.lateDirty) return;
+    s.lateDirty = false;
+    const wav = await assembleWav(s.id, s.lastSeq);
+    const set: Partial<typeof meeting.$inferInsert> = { status: "queued", progress: 0, error: null, durationMs: wav.durationMs };
+    if (!wav.missing.length) set.hasGaps = false;
+    await db.update(meeting).set(set).where(eq(meeting.id, s.id));
+    publishStatus(s, "queued");
+    onFinished(s.id);
+  }
+
+  // ── frames ──────────────────────────────────────────────────────────────────────────────
+
+  async function onFrame(s: State, ws: WebSocket, buf: Buffer) {
+    if (buf.length < 4) return;
+    const seq = buf.readUInt32BE(0);
+    const pcm = buf.subarray(4);
+    if (s.mode === "finished") {
+      // late chunk: keep it only when it fills a hole in 0..lastSeq
+      if (seq <= s.lastSeq && (await storeChunk(s.id, seq, pcm))) s.lateDirty = true;
+      send(ws, { type: "ack", seq });
+      return;
+    }
+    const fresh = await storeChunk(s.id, seq, pcm);
+    send(ws, { type: "ack", seq });
+    if (fresh) {
+      s.highestStored = Math.max(s.highestStored, seq);
+      if (seq > s.lastForwarded) {
+        s.lastForwarded = seq;
+        if (s.live && s.sttLive) {
+          s.offsetMs ??= seq * MS_PER_SEQ;
+          s.live.send(pcm);
+        }
+      }
+    }
+    checkLimit(s);
+  }
+
+  async function onFinishText(s: State, ws: WebSocket, n: number | null) {
+    if (s.mode === "recording") return finish(s, n ?? s.highestStored, false);
+    await reassembleLate(s);
+    send(ws, { type: "stop", reason: "ended" });
+  }
+
+  // ── connections ─────────────────────────────────────────────────────────────────────────
+
+  async function sessionUser(userId: string): Promise<SessionUser | null> {
+    const [u] = await db.select().from(user).where(eq(user.id, userId)).limit(1);
+    if (!u || u.status !== "active" || u.banned || u.mustChangePassword) return null;
+    return { id: u.id, username: u.username ?? "", nickname: u.name, role: u.role, mustChangePassword: false, theme: u.theme };
+  }
+
+  /** Starts a `ready` meeting: concurrency and monthly limits, then status `recording`. */
+  async function startMeeting(m: Meeting, userId: string): Promise<State | Reject> {
+    const settings = await meetingSettings(db);
+    const [{ n }] = await db
+      .select({ n: count() })
+      .from(meeting)
+      .where(and(eq(meeting.status, "recording"), isNull(meeting.deletedAt), ne(meeting.id, m.id)));
+    if (n >= settings.maxConcurrent) return { code: CLOSE.LIMIT, reason: "MEETING_LIMIT" };
+    if ((await monthlyMinutesUsed(db, userId, now())) >= settings.monthlyMinutesPerUser) {
+      return { code: CLOSE.LIMIT, reason: "MEETING_LIMIT" };
+    }
+    const at = now();
+    const limits = await limitsFor();
+    const limitSec = deps.limitsOverride ? deps.limitsOverride.limitSec : m.limitSec;
+    await db
+      .update(meeting)
+      .set({ status: "recording", startedAt: at, limitSec, sttLiveAvailable: true, hasGaps: false, error: null })
+      .where(eq(meeting.id, m.id));
+    const s = await newState({ ...m, status: "recording", startedAt: at, limitSec, sttLiveAvailable: true }, "recording");
+    s.limits = limits;
+    states.set(m.id, s);
+    return s;
+  }
+
+  async function authenticate(req: IncomingMessage): Promise<State | Reject> {
+    const q = new URL(req.url ?? "/", "http://localhost").searchParams;
+    const tok = verifyMeetingToken(secret(), q.get("token") ?? "", ms());
+    if (!tok) return { code: CLOSE.UNAUTHORIZED, reason: "UNAUTHORIZED" };
+    const param = q.get("meetingId");
+    if (param && param !== tok.meetingId) return { code: CLOSE.UNAUTHORIZED, reason: "UNAUTHORIZED" };
+    const u = await sessionUser(tok.userId);
+    if (!u) return { code: CLOSE.UNAUTHORIZED, reason: "UNAUTHORIZED" };
+    let m: Meeting;
+    try {
+      const r = await getMeetingAccess(db, u, tok.meetingId);
+      if (r.access !== "manage") return { code: CLOSE.FORBIDDEN, reason: "FORBIDDEN" };
+      m = r.meeting;
+    } catch (e) {
+      if (e instanceof AppError && e.code === "NOT_FOUND") return { code: CLOSE.NOT_FOUND, reason: "NOT_FOUND" };
+      throw e;
+    }
+    if (m.source !== "live" || m.status === "uploading" || m.status === "failed") {
+      return { code: CLOSE.CONFLICT, reason: "NOT_RECORDING" };
+    }
+    return withLock(async () => {
+      const known = states.get(m.id);
+      if (known) return known;
+      if (m.status === "ready") return startMeeting(m, u.id);
+      const [fresh] = await db.select().from(meeting).where(eq(meeting.id, m.id)).limit(1);
+      const s = await newState(fresh, fresh.status === "recording" ? "recording" : "finished");
+      states.set(m.id, s);
+      return s;
+    });
+  }
+
+  function attach(s: State, ws: WebSocket) {
+    const prev = s.socket;
+    s.socket = ws;
+    s.disconnectedAt = null;
+    if (prev && prev !== ws) prev.close(CLOSE.CONFLICT, "REPLACED");
+    alive.set(ws, true);
+    ws.on("pong", () => alive.set(ws, true));
+    ws.on("error", (e) => console.warn("[meeting-audio] socket error", e.message));
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) {
+        const buf = toBuffer(data);
+        void run(s, () => onFrame(s, ws, buf));
+        return;
+      }
+      const m = /^finish(?::(-?\d+))?$/.exec(data.toString().trim());
+      if (m) void run(s, () => onFinishText(s, ws, m[1] !== undefined ? Number(m[1]) : null));
+    });
+    ws.on("close", () => {
+      if (s.socket !== ws) return; // replaced by a newer socket
+      s.socket = null;
+      s.disconnectedAt = ms();
+      if (s.mode === "recording") publishStatus(s, "recording");
+      else if (s.lateDirty) void run(s, () => reassembleLate(s));
+    });
+
+    if (s.mode === "finished") {
+      send(ws, { type: "stop", reason: "ended" });
+      return;
+    }
+    publishStatus(s, "recording");
+    checkLimit(s);
+    if (!s.live && !s.liveOpening && s.sttLive) {
+      s.liveOpening = true; // set now so a fast reconnect does not queue a second open
+      void run(s, () => openLive(s));
+    }
+  }
+
+  function handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+    socket.on("error", () => {});
+    if (destroyed) return void socket.destroy();
+    authenticate(req)
+      .catch((e): Reject => {
+        console.error("[meeting-audio] connect failed", e);
+        return { code: 1011, reason: "INTERNAL" };
+      })
+      .then((r) => {
+        if (socket.destroyed || destroyed) return;
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          if ("code" in r) ws.close(r.code, r.reason);
+          else attach(r, ws);
+        });
+      });
+  }
+
+  // ── timers ──────────────────────────────────────────────────────────────────────────────
+
+  const ticker = setInterval(() => {
+    const t = ms();
+    for (const s of states.values()) {
+      if (s.mode !== "recording" || s.ending) continue;
+      if (s.socket) checkLimit(s);
+      const grace = s.limits.lostDeviceSec * 1000;
+      const lost = !s.socket && s.disconnectedAt !== null && t - s.disconnectedAt >= grace;
+      const noFinish = s.stopAt !== null && t - s.stopAt >= grace;
+      if (lost || noFinish) {
+        s.ending = true; // keep the next tick from queueing it again
+        void run(s, () => finish(s, s.highestStored, lost));
+      }
+    }
+  }, deps.tickMs ?? 1000);
+  ticker.unref?.();
+
+  const pinger = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (alive.get(ws) === false) {
+        ws.terminate();
+        continue;
+      }
+      alive.set(ws, false);
+      try {
+        ws.ping();
+      } catch {
+        // closing
+      }
+    }
+  }, PING_MS);
+  pinger.unref?.();
+
+  // Meetings left `recording` by an earlier process: their lost-device clock starts now.
+  void withLock(async () => {
+    const rows = await db
+      .select()
+      .from(meeting)
+      .where(and(eq(meeting.status, "recording"), eq(meeting.source, "live"), isNull(meeting.deletedAt)));
+    for (const m of rows) if (!states.has(m.id)) states.set(m.id, await newState(m, "recording"));
+  }).catch((e) => console.error("[meeting-audio] recovery failed", e));
+
+  // ── public ──────────────────────────────────────────────────────────────────────────────
+
+  async function extend(u: SessionUser, meetingId: string): Promise<{ limitSec: number }> {
+    const { meeting: m, access } = await getMeetingAccess(db, u, meetingId);
+    if (access !== "manage") throw new AppError("FORBIDDEN", "회의를 수정할 권한이 없습니다");
+    if (m.source !== "live" || (m.status !== "ready" && m.status !== "recording")) {
+      throw new AppError("VALIDATION", "녹음 중인 회의만 연장할 수 있습니다");
+    }
+    const s = states.get(meetingId);
+    if (s && (s.stopAt !== null || s.mode !== "recording")) {
+      throw new AppError("MEETING_LIMIT", "녹음 시간이 이미 끝났습니다");
+    }
+    const limits = await limitsFor();
+    const cur = s?.limitSec ?? m.limitSec;
+    const next = Math.min(cur + limits.extendSec, limits.hardCapSec);
+    if (next <= cur) throw new AppError("MEETING_LIMIT", "더 이상 연장할 수 없습니다");
+    await db.update(meeting).set({ limitSec: next }).where(eq(meeting.id, meetingId));
+    if (s) {
+      s.limitSec = next;
+      if (remainingSec(s) > s.limits.warnSec) {
+        s.warned = false;
+        s.sentLimit = new WeakSet();
+      }
+      publishStatus(s, "recording");
+    }
+    return { limitSec: next };
+  }
+
+  function statusEvent(m: Meeting): MeetingEvent {
+    const s = states.get(m.id);
+    const e: MeetingEvent = { type: "status", status: m.status, progress: m.progress, sttLive: m.sttLiveAvailable };
+    if (m.status === "recording") {
+      e.deviceConnected = !!s?.socket;
+      if (s) e.remainingSec = remainingSec(s);
+    }
+    return e;
+  }
+
+  async function destroy() {
+    destroyed = true;
+    clearInterval(ticker);
+    clearInterval(pinger);
+    for (const ws of wss.clients) ws.close(1001, "SHUTDOWN");
+    // pending chunk writes finish; live sessions are dropped (recordings stay `recording`)
+    await withTimeout(Promise.all([...states.values()].map((s) => s.queue)), DESTROY_WAIT_MS);
+    for (const s of states.values()) {
+      const live = s.live;
+      s.live = null;
+      s.ending = true;
+      live?.end().catch(() => {});
+    }
+    for (const ws of wss.clients) ws.terminate();
+    await new Promise<void>((r) => wss.close(() => r()));
+  }
+
+  return { handleUpgrade, extend, statusEvent, destroy };
+}

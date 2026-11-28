@@ -1,0 +1,387 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import WebSocket from "ws";
+import { and, asc, eq } from "drizzle-orm";
+import type { DB } from "@/server/db/client";
+import type { SessionUser } from "@/server/auth/session";
+import { meeting, meetingSegment } from "@/server/db/schema";
+import { createMeeting } from "@/server/meetings/service";
+import { createMeetingAudioServer, type MeetingAudioHandle, type MeetingAudioDeps } from "@/server/meetings/audio-socket";
+import { signMeetingToken } from "@/server/meetings/audio-auth";
+import { createFakeSttClient, type LiveStt, type SttClient } from "@/server/meetings/stt-client";
+import { assembleWav, meetingDir, storeChunk } from "@/server/meetings/files";
+import { subscribe, type MeetingEvent } from "@/server/meetings/events";
+import { createTestDb } from "../helpers/testDb";
+import { createProjectFor, createUser } from "../helpers/fixtures";
+import { waitFor } from "../helpers/collab";
+
+const SECRET = "test-secret-test-secret-test-secret-1234";
+const SEC = 32000; // 1 s of PCM16LE 16 kHz mono
+
+let db: DB;
+let owner: SessionUser;
+let projectId: string;
+let dir: string;
+let clock: number;
+let finished: string[];
+let handle: MeetingAudioHandle | null;
+let server: Server | null;
+let url: string;
+const sockets: WebSocket[] = [];
+const unsubs: (() => void)[] = [];
+
+interface Client {
+  ws: WebSocket;
+  msgs: Record<string, unknown>[];
+  closed: Promise<{ code: number; reason: string }>;
+  chunk(seq: number, fill?: number): void;
+  waitMsg(pred: (m: Record<string, unknown>) => boolean, label?: string): Promise<Record<string, unknown>>;
+}
+
+function connect(meetingId: string, opts: { tokenFor?: string; param?: string } = {}): Promise<Client> {
+  const token = signMeetingToken(SECRET, { meetingId: opts.tokenFor ?? meetingId, userId: owner.id }, clock);
+  const q = new URLSearchParams({ token });
+  if (opts.param) q.set("meetingId", opts.param);
+  const ws = new WebSocket(`${url}?${q}`);
+  ws.on("error", () => {});
+  sockets.push(ws);
+  const msgs: Record<string, unknown>[] = [];
+  ws.on("message", (d, isBinary) => {
+    if (!isBinary) msgs.push(JSON.parse(d.toString()));
+  });
+  const closed = new Promise<{ code: number; reason: string }>((r) =>
+    ws.on("close", (code, reason) => r({ code, reason: reason.toString() })),
+  );
+  const c: Client = {
+    ws,
+    msgs,
+    closed,
+    chunk(seq, fill = 1) {
+      const b = Buffer.alloc(4 + SEC, fill);
+      b.writeUInt32BE(seq, 0);
+      ws.send(b);
+    },
+    waitMsg: async (pred, label = "message") => (await waitFor(() => msgs.find(pred), 8000, label))!,
+  };
+  return new Promise((resolve, reject) => {
+    ws.once("open", () => resolve(c));
+    ws.once("unexpected-response", () => reject(new Error("unexpected response")));
+  });
+}
+
+const ackOf = (seq: number) => (m: Record<string, unknown>) => m.type === "ack" && m.seq === seq;
+
+async function start(over: Partial<MeetingAudioDeps> = {}) {
+  handle = createMeetingAudioServer({
+    db,
+    stt: createFakeSttClient(),
+    now: () => new Date(clock),
+    secret: SECRET,
+    onRecordingFinished: (id) => void finished.push(id),
+    tickMs: 20,
+    ...over,
+  });
+  server = createServer((_req, res) => res.end());
+  server.on("upgrade", (req, socket, head) => handle!.handleUpgrade(req, socket, head));
+  await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+  url = `ws://127.0.0.1:${(server.address() as AddressInfo).port}/meeting-audio`;
+}
+
+const newMeeting = async (title = "회의") =>
+  (await createMeeting(db, owner, { projectId, title, source: "live", attendees: [{ name: "김철수" }] })).id;
+const row = async (id: string) => (await db.select().from(meeting).where(eq(meeting.id, id)))[0];
+const events = (id: string) => {
+  const list: MeetingEvent[] = [];
+  unsubs.push(subscribe(id, (e) => void list.push(e)));
+  return list;
+};
+
+/** Wraps an STT client and counts the bytes forwarded to live sessions. */
+function spyStt(inner: SttClient) {
+  const sent: number[] = [];
+  const stt: SttClient = {
+    ...inner,
+    async openLive(hw) {
+      const live = await inner.openLive(hw);
+      const wrapped: LiveStt = { ...live, send: (pcm) => (sent.push(pcm.length), live.send(pcm)) };
+      return wrapped;
+    },
+  };
+  return { stt, sent };
+}
+
+const limits = (o: Partial<NonNullable<MeetingAudioDeps["limitsOverride"]>> = {}) => ({
+  limitSec: 3600,
+  warnSec: 300,
+  extendSec: 600,
+  hardCapSec: 10800,
+  lostDeviceSec: 1800,
+  ...o,
+});
+
+beforeEach(async () => {
+  db = await createTestDb();
+  const u = await createUser(db, { username: `owner_${Math.random().toString(36).slice(2, 7)}` });
+  owner = { id: u.id, username: u.username!, nickname: u.name, role: "user", mustChangePassword: false, theme: "default" };
+  projectId = (await createProjectFor(db, owner.id, "P")).id;
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), "meet-"));
+  process.env.MEETING_DIR = dir;
+  clock = Date.UTC(2026, 10, 28, 3, 0, 0);
+  finished = [];
+  handle = null;
+  server = null;
+});
+
+afterEach(async () => {
+  for (const off of unsubs.splice(0)) off();
+  for (const ws of sockets.splice(0)) ws.terminate();
+  await handle?.destroy();
+  if (server) await new Promise<void>((r) => server!.close(() => r()));
+  delete process.env.MEETING_DIR;
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+describe("meeting audio socket", () => {
+  it("acks every seq and stores audio", async () => {
+    await start();
+    const id = await newMeeting();
+    const c = await connect(id);
+    for (const s of [0, 1, 2]) c.chunk(s);
+    for (const s of [0, 1, 2]) await c.waitMsg(ackOf(s), `ack ${s}`);
+    const files = (await fs.readdir(path.join(meetingDir(id), "chunks"))).sort();
+    expect(files).toEqual(["0.pcm", "1.pcm", "2.pcm"]);
+    expect((await fs.stat(path.join(meetingDir(id), "chunks", "1.pcm"))).size).toBe(SEC);
+    const m = await row(id);
+    expect(m.status).toBe("recording");
+    expect(m.startedAt?.getTime()).toBe(clock);
+  });
+
+  it("duplicate seq is acked but stored once", async () => {
+    const spy = spyStt(createFakeSttClient());
+    await start({ stt: spy.stt });
+    const id = await newMeeting();
+    const c = await connect(id);
+    c.chunk(0, 1);
+    await c.waitMsg(ackOf(0));
+    c.chunk(0, 2);
+    await waitFor(() => c.msgs.filter(ackOf(0)).length === 2, 8000, "second ack");
+    expect(await fs.readdir(path.join(meetingDir(id), "chunks"))).toEqual(["0.pcm"]);
+    const bytes = await fs.readFile(path.join(meetingDir(id), "chunks", "0.pcm"));
+    expect(bytes[0]).toBe(1); // first copy kept
+    expect(spy.sent).toEqual([SEC]); // forwarded to STT once
+  });
+
+  it("live finals are saved and published", async () => {
+    await start();
+    const id = await newMeeting();
+    const ev = events(id);
+    const c = await connect(id);
+    c.chunk(0);
+    c.chunk(1);
+    const segs = await waitFor(async () => {
+      const r = await db
+        .select()
+        .from(meetingSegment)
+        .where(and(eq(meetingSegment.meetingId, id), eq(meetingSegment.kind, "live")))
+        .orderBy(asc(meetingSegment.seq));
+      return r.length === 2 ? r : null;
+    }, 8000, "two live segments");
+    if (!segs) throw new Error("unreachable");
+    expect(segs.map((s) => s.text)).toEqual(["테스트 문장 1", "테스트 문장 2"]);
+    expect(segs.map((s) => [s.seq, s.startMs, s.endMs])).toEqual([[0, 0, 1000], [1, 1000, 2000]]);
+    await waitFor(() => ev.filter((e) => e.type === "final").length === 2, 8000, "final events");
+    const f = ev.find((e) => e.type === "final");
+    expect(f && f.type === "final" && f.segments[0].text).toBe("테스트 문장 1");
+  });
+
+  it("records with STT down and reports sttAvailable=false", async () => {
+    await start({ stt: createFakeSttClient({ healthy: false }) });
+    const id = await newMeeting();
+    const ev = events(id);
+    const c = await connect(id);
+    c.chunk(0);
+    await c.waitMsg(ackOf(0));
+    await waitFor(async () => (await row(id)).sttLiveAvailable === false, 8000, "stt unavailable");
+    expect((await row(id)).status).toBe("recording");
+    await waitFor(() => ev.some((e) => e.type === "status" && e.sttLive === false), 8000, "status event");
+    expect(await fs.readdir(path.join(meetingDir(id), "chunks"))).toEqual(["0.pcm"]);
+  });
+
+  it("stops at the limit and queues the final pass", async () => {
+    await start({ limitsOverride: limits({ limitSec: 3, warnSec: 1 }) });
+    const id = await newMeeting();
+    const ev = events(id);
+    const c = await connect(id);
+    c.chunk(0);
+    await c.waitMsg(ackOf(0));
+    clock += 1000;
+    c.chunk(1);
+    await c.waitMsg(ackOf(1));
+    expect(c.msgs.some((m) => m.type === "limit")).toBe(false);
+    clock += 1000;
+    c.chunk(2);
+    await c.waitMsg((m) => m.type === "limit", "limit warning");
+    await waitFor(() => ev.some((e) => e.type === "warn"), 8000, "warn event");
+    expect(c.msgs.some((m) => m.type === "stop")).toBe(false);
+    clock += 1000;
+    c.chunk(3);
+    await c.waitMsg((m) => m.type === "stop" && m.reason === "limit", "stop limit");
+    await c.waitMsg(ackOf(3));
+    c.ws.send("finish:3");
+    await c.waitMsg((m) => m.type === "stop" && m.reason === "ended", "stop ended");
+    const m = await row(id);
+    expect(m.status).toBe("queued");
+    expect(m.durationMs).toBe(4000);
+    expect(m.endedAt?.getTime()).toBe(clock);
+    expect(m.hasGaps).toBe(false);
+    expect(m.lastSeq).toBe(3);
+    expect(finished).toEqual([id]);
+    expect((await fs.stat(path.join(meetingDir(id), "audio.wav"))).size).toBe(44 + 4 * SEC);
+  });
+
+  it("socket drop does not finish; finish:<lastSeq> after reconnect does", async () => {
+    await start();
+    const id = await newMeeting();
+    const ev = events(id);
+    const a = await connect(id);
+    a.chunk(0);
+    a.chunk(1);
+    await a.waitMsg(ackOf(1));
+    a.ws.close();
+    await waitFor(() => ev.some((e) => e.type === "status" && e.deviceConnected === false), 8000, "disconnected");
+    clock += 60_000;
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await row(id)).status).toBe("recording");
+    expect(finished).toEqual([]);
+
+    const b = await connect(id);
+    b.chunk(2);
+    await b.waitMsg(ackOf(2));
+    b.ws.send("finish:2");
+    await b.waitMsg((m) => m.type === "stop" && m.reason === "ended", "stop ended");
+    const m = await row(id);
+    expect(m.status).toBe("queued");
+    expect(m.hasGaps).toBe(false);
+    expect(m.durationMs).toBe(3000);
+    expect(finished).toEqual([id]);
+  });
+
+  it("chunks arriving after finish are added, re-assembled and requeued", async () => {
+    await start();
+    const id = await newMeeting();
+    const a = await connect(id);
+    a.chunk(0);
+    a.chunk(2); // seq 1 still in the browser
+    await a.waitMsg(ackOf(2));
+    a.ws.send("finish:2");
+    await a.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    expect((await row(id)).hasGaps).toBe(true);
+    expect(finished).toEqual([id]);
+    a.ws.close();
+
+    const b = await connect(id);
+    await b.waitMsg((m) => m.type === "stop" && m.reason === "ended", "told the meeting ended");
+    b.chunk(1);
+    b.chunk(7); // beyond lastSeq: acked, dropped
+    await b.waitMsg(ackOf(1));
+    await b.waitMsg(ackOf(7));
+    b.ws.send("finish:2");
+    await waitFor(() => finished.length === 2, 8000, "requeued");
+    const m = await row(id);
+    expect(m.hasGaps).toBe(false);
+    expect(m.status).toBe("queued");
+    expect(m.durationMs).toBe(3000);
+    expect((await fs.readdir(path.join(meetingDir(id), "chunks"))).sort()).toEqual(["0.pcm", "1.pcm", "2.pcm"]);
+  });
+
+  it("lost device finishes after lostDeviceSec with hasGaps", async () => {
+    await start({ limitsOverride: limits({ lostDeviceSec: 5 }) });
+    const id = await newMeeting();
+    const a = await connect(id);
+    a.chunk(0);
+    a.chunk(1);
+    await a.waitMsg(ackOf(1));
+    a.ws.close();
+    await a.closed;
+    await new Promise((r) => setTimeout(r, 100));
+    clock += 4000;
+    await new Promise((r) => setTimeout(r, 100));
+    expect((await row(id)).status).toBe("recording");
+    clock += 2000;
+    await waitFor(async () => (await row(id)).status === "queued", 8000, "lost device finish");
+    const m = await row(id);
+    expect(m.hasGaps).toBe(true);
+    expect(m.lastSeq).toBe(1);
+    expect(m.durationMs).toBe(2000);
+    expect(finished).toEqual([id]);
+  });
+
+  it("extend raises limit but not past hard cap", async () => {
+    await start({ limitsOverride: limits({ limitSec: 3, warnSec: 1, extendSec: 10, hardCapSec: 15 }) });
+    const id = await newMeeting();
+    const c = await connect(id);
+    c.chunk(0);
+    await c.waitMsg(ackOf(0));
+    expect((await row(id)).limitSec).toBe(3);
+    await expect(handle!.extend(owner, id)).resolves.toEqual({ limitSec: 13 });
+    await expect(handle!.extend(owner, id)).resolves.toEqual({ limitSec: 15 });
+    await expect(handle!.extend(owner, id)).rejects.toMatchObject({ code: "MEETING_LIMIT" });
+    expect((await row(id)).limitSec).toBe(15);
+    clock += 3000;
+    c.chunk(1);
+    await c.waitMsg(ackOf(1));
+    expect(c.msgs.some((m) => m.type === "stop")).toBe(false);
+  });
+
+  it("fourth concurrent meeting is refused with 4429", async () => {
+    await start();
+    const ids = [await newMeeting("a"), await newMeeting("b"), await newMeeting("c"), await newMeeting("d")];
+    for (const id of ids.slice(0, 3)) {
+      const c = await connect(id);
+      c.chunk(0);
+      await c.waitMsg(ackOf(0));
+    }
+    const fourth = await connect(ids[3]);
+    expect((await fourth.closed).code).toBe(4429);
+    expect((await row(ids[3])).status).toBe("ready");
+  });
+
+  it("socket rejects token for another meeting", async () => {
+    await start();
+    const a = await newMeeting("a");
+    const b = await newMeeting("b");
+    const c = await connect(b, { tokenFor: a, param: b });
+    expect((await c.closed).code).toBe(4401);
+    const bad = new WebSocket(`${url}?token=garbage`);
+    bad.on("error", () => {});
+    sockets.push(bad);
+    const code = await new Promise<number>((r) => bad.on("close", (c2) => r(c2)));
+    expect(code).toBe(4401);
+    expect((await row(b)).status).toBe("ready");
+  });
+});
+
+describe("meeting files", () => {
+  it("assembleWav fills a missing seq with silence", async () => {
+    const id = "m_test_1";
+    expect(await storeChunk(id, 0, Buffer.alloc(SEC, 1))).toBe(true);
+    expect(await storeChunk(id, 0, Buffer.alloc(SEC, 9))).toBe(false);
+    expect(await storeChunk(id, 2, Buffer.alloc(SEC, 3))).toBe(true);
+    const r = await assembleWav(id, 2);
+    expect(r.missing).toEqual([1]);
+    expect(r.durationMs).toBe(3000);
+    expect(r.path).toBe(path.join(meetingDir(id), "audio.wav"));
+    const wav = await fs.readFile(r.path);
+    expect(wav.length).toBe(44 + 3 * SEC);
+    expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
+    expect(wav.readUInt32LE(24)).toBe(16000);
+    expect(wav.readUInt16LE(22)).toBe(1);
+    expect(wav[44]).toBe(1);
+    expect(wav.subarray(44 + SEC, 44 + 2 * SEC).every((x) => x === 0)).toBe(true);
+    expect(wav[44 + 2 * SEC]).toBe(3);
+  });
+});

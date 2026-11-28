@@ -4,6 +4,10 @@ import type { Duplex } from "node:stream";
 import type { Hocuspocus } from "@hocuspocus/server";
 import { createDb, type DB } from "@/server/db/client";
 import type { AiRuntime } from "@/server/ai/runtime";
+// type-only: the socket server and STT client (which use `ws`) are created by server.ts, never by routes
+import type { MeetingAudioHandle } from "@/server/meetings/audio-socket";
+import type { SttClient } from "@/server/meetings/stt-client";
+import { meetingEvents, type MeetingEvents } from "@/server/meetings/events";
 
 /** The running realtime server (src/server/collab/server.ts), set by server.ts. */
 export interface CollabHandle {
@@ -24,6 +28,14 @@ export interface Runtime {
   collab: CollabHandle | null;
   /** Lazily created from DATABASE_URL on first access, then cached. */
   readonly db: DB;
+  /** Live meeting audio socket (src/server/meetings/audio-socket.ts), set by server.ts. */
+  meetingAudio?: MeetingAudioHandle | null;
+  /** Local STT service client (fake with STT_FAKE=1), set by server.ts. */
+  stt?: SttClient | null;
+  /** Per-meeting SSE event bus. */
+  meetingEvents?: MeetingEvents;
+  /** Called when a recording is ready for the final pass (the job queue replaces this no-op). */
+  onRecordingFinished?: (meetingId: string) => void;
   /** AI clients and the credit-recheck timer, created on first use (src/server/ai/runtime.ts). */
   ai?: AiRuntime;
   /** Ends the DB pool if one was created (graceful shutdown). */
@@ -44,6 +56,10 @@ export function getRuntime(): Runtime {
     globalThis.__mindmapRuntime = {
       events: new EventEmitter(),
       collab: null,
+      meetingAudio: null,
+      stt: null,
+      meetingEvents,
+      onRecordingFinished: () => {},
       get db() {
         return (db ??= createDb(process.env.DATABASE_URL));
       },

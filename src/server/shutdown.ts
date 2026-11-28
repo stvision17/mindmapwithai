@@ -7,6 +7,8 @@ export interface ShutdownDeps {
   server: Server;
   /** The realtime server, if started; `destroy` closes sockets and stores pending Yjs edits. */
   getCollab: () => { destroy(): Promise<void> } | null | undefined;
+  /** The meeting audio socket, if started; `destroy` closes sockets and waits for chunk writes. */
+  getMeetingAudio?: () => { destroy(): Promise<void> } | null | undefined;
   /** Ends the DB pool (after the collab flush, which still writes). */
   closeDb: () => Promise<void>;
   exit?: (code: number) => void;
@@ -48,6 +50,12 @@ export function createGracefulShutdown(deps: ShutdownDeps): (signal: string) => 
         } catch (e) {
           code = 1;
           console.error("[shutdown] realtime flush failed", e);
+        }
+        try {
+          await deps.getMeetingAudio?.()?.destroy();
+        } catch (e) {
+          code = 1;
+          console.error("[shutdown] meeting audio close failed", e);
         }
         deps.server.closeAllConnections?.();
         // Upgraded sockets the realtime server does not own (e.g. dev HMR, a stray upgrade)

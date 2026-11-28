@@ -7,6 +7,9 @@ import next from "next";
 import { getRuntime } from "./src/server/runtime";
 import { getAuth } from "./src/server/auth/auth";
 import { createCollabServer } from "./src/server/collab/server";
+import { collabSecret } from "./src/server/collab/auth";
+import { createMeetingAudioServer } from "./src/server/meetings/audio-socket";
+import { sttClientFromEnv } from "./src/server/meetings/stt-client";
 import { getAi } from "./src/server/ai/runtime";
 import { applyClientIp, describeTrustedProxies } from "./src/server/clientIp";
 import { createGracefulShutdown } from "./src/server/shutdown";
@@ -33,10 +36,20 @@ const handle = app.getRequestHandler();
 
 const isCollab = (req: IncomingMessage) =>
   new URL(req.url ?? "/", "http://localhost").pathname === "/collab";
+const isMeetingAudio = (req: IncomingMessage) =>
+  new URL(req.url ?? "/", "http://localhost").pathname === "/meeting-audio";
 
 app.prepare().then(() => {
   const runtime = getRuntime();
   runtime.collab = createCollabServer({ db: runtime.db, auth: getAuth() });
+  runtime.stt = sttClientFromEnv();
+  runtime.meetingAudio = createMeetingAudioServer({
+    db: runtime.db,
+    stt: runtime.stt,
+    secret: collabSecret(getAuth()),
+    // read at call time: the job queue swaps in its own handler later
+    onRecordingFinished: (id) => getRuntime().onRecordingFinished?.(id),
+  });
   getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)
 
   const server = createServer((req, res) => {
@@ -45,12 +58,12 @@ app.prepare().then(() => {
   });
 
   // Next registers its own 'upgrade' listener (HMR etc.) on the first request.
-  // Wrap every later 'upgrade' listener so it never sees /collab.
+  // Wrap every later 'upgrade' listener so it never sees /collab or /meeting-audio.
   const originalOn = server.on.bind(server);
   server.on = ((event: string, listener: (...args: never[]) => void) => {
     if (event === "upgrade") {
       return originalOn(event, (req: IncomingMessage, socket: Duplex, head: Buffer) => {
-        if (isCollab(req)) return;
+        if (isCollab(req) || isMeetingAudio(req)) return;
         (listener as (r: IncomingMessage, s: Duplex, h: Buffer) => void)(req, socket, head);
       });
     }
@@ -59,6 +72,12 @@ app.prepare().then(() => {
 
   originalOn("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     applyClientIp(req, trustedProxies);
+    if (isMeetingAudio(req)) {
+      const audio = getRuntime().meetingAudio;
+      if (audio) audio.handleUpgrade(req, socket, head);
+      else socket.destroy();
+      return;
+    }
     if (!isCollab(req)) return;
     const collab = getRuntime().collab;
     if (collab) collab.handleUpgrade(req, socket, head);
@@ -78,6 +97,7 @@ app.prepare().then(() => {
   const shutdown = createGracefulShutdown({
     server,
     getCollab: () => getRuntime().collab,
+    getMeetingAudio: () => getRuntime().meetingAudio,
     closeDb: async () => getRuntime().closeDb?.(),
     // Windows kills the process ~10s after the console window is closed (SIGHUP).
     timeoutMs: 8_000,
