@@ -610,7 +610,8 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       const n = idx.get(id)?.node;
       return n ? [n] : [];
     });
-    const usable = all.filter((n) => n.children.length > 0 || isLongText(n.text));
+    // Long nodes first, so the MAX_BATCH cap never drops a long node for a short one.
+    const usable = [...all.filter((n) => isLongText(n.text)), ...all.filter((n) => !isLongText(n.text) && n.children.length > 0)];
     if (!usable.length) return showToast(NEEDS_CHILDREN);
     const skipped = all.length - usable.length;
     const over = Math.max(0, usable.length - MAX_BATCH);
