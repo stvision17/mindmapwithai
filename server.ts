@@ -14,6 +14,7 @@ import { meetingsEnabled } from "./src/server/meetings/flag";
 import { getAi } from "./src/server/ai/runtime";
 import { applyClientIp, describeTrustedProxies } from "./src/server/clientIp";
 import { createGracefulShutdown } from "./src/server/shutdown";
+import { createMcpHandler, isMcpRequest } from "./src/server/mcp/handler";
 
 loadEnv({ path: path.resolve(process.cwd(), process.env.ENV_FILE ?? ".env") });
 
@@ -54,8 +55,12 @@ app.prepare().then(() => {
   });
   getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)
 
+  // Served before Next: proxy.ts (middleware) never sees /mcp, so Bearer-only requests are not sent to /login.
+  const mcp = createMcpHandler({ db: runtime.db, getCollab: () => getRuntime().collab });
+
   const server = createServer((req, res) => {
     applyClientIp(req, trustedProxies);
+    if (isMcpRequest(req)) return void mcp(req, res);
     handle(req, res);
   });
 
