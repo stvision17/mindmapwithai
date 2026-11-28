@@ -17,6 +17,7 @@ import {
 import { assembleWav, meetingDir, storeChunk } from "@/server/meetings/files";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { getRuntime } from "@/server/runtime";
+import { POST } from "@/app/api/meetings/[id]/transcribe/route";
 import { createTestDb } from "../helpers/testDb";
 import { createProjectFor, createUser } from "../helpers/fixtures";
 import { waitFor } from "../helpers/collab";
@@ -487,7 +488,6 @@ describe("restart recovery (audio socket)", () => {
 
 describe("transcribe route", () => {
   it("transcribe route is 404 when meetings are disabled", async () => {
-    const { POST } = await import("@/app/api/meetings/[id]/transcribe/route");
     const saved = { fake: process.env.STT_FAKE, on: process.env.MEETINGS_ENABLED };
     delete process.env.STT_FAKE;
     delete process.env.MEETINGS_ENABLED;

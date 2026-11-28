@@ -573,7 +573,8 @@ export async function sweepUploadLeftovers(): Promise<void> {
     const dir = path.join(meetingRoot(), id);
     for (const [d, re] of [
       [path.join(dir, "upload"), /^source\.|\.tmp$/],
-      [dir, /^(audio\..*|upload-.*)\.tmp$|^job-[0-9a-f]+\.wav$/],
+      // audio.<ms>.tmp is completeUpload's; audio.wav.<hex>.tmp (assembleWav) is left to assembleWav's own sweep
+      [dir, /^(audio\.\d+|upload-.*)\.tmp$|^job-[0-9a-f]+\.wav$/],
     ] as const) {
       let names: string[] = [];
       try {

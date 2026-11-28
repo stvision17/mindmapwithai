@@ -47,12 +47,10 @@ export function createGracefulShutdown(deps: ShutdownDeps): (signal: string) => 
       try {
         const closed = new Promise<void>((resolve) => deps.server.close(() => resolve()));
         deps.server.closeIdleConnections?.();
-        try {
-          await deps.getMeetingQueue?.()?.stop(); // first: no new jobs or status writes while the rest closes
-        } catch (e) {
-          code = 1;
-          console.error("[shutdown] meeting queue stop failed", e);
-        }
+        // started first (no new jobs or status writes), awaited after the flushes so it never delays them
+        const queueStopped = Promise.resolve()
+          .then(() => deps.getMeetingQueue?.()?.stop())
+          .then(() => true, (e: unknown) => (console.error("[shutdown] meeting queue stop failed", e), false));
         try {
           await deps.getCollab()?.destroy();
         } catch (e) {
@@ -65,6 +63,7 @@ export function createGracefulShutdown(deps: ShutdownDeps): (signal: string) => 
           code = 1;
           console.error("[shutdown] meeting audio close failed", e);
         }
+        if (!(await queueStopped)) code = 1;
         deps.server.closeAllConnections?.();
         // Upgraded sockets the realtime server does not own (e.g. dev HMR, a stray upgrade)
         // keep `close` pending; exiting destroys them, so wait only briefly.
