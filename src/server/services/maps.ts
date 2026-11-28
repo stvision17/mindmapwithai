@@ -439,3 +439,38 @@ export async function purgeMap(db: DB, userId: string, mapId: string): Promise<v
   if (!can(access, "manageProject")) throw forbidden();
   await db.delete(map).where(eq(map.id, mapId));
 }
+
+// ---------------------------------------------------------------- people
+
+/**
+ * Who can appear as an editor of this map: project members, map members and every user id
+ * found in the node edit stamps (live document when open, else the stored one). Requires view.
+ */
+export async function listMapPeople(
+  db: DB,
+  collab: { getLiveState(mapId: string): Uint8Array | null } | null,
+  userId: string,
+  mapId: string,
+): Promise<{ id: string; nickname: string }[]> {
+  const access = await getMapAccess(db, userId, mapId);
+  if (!access || !can(access, "view")) throw forbidden();
+  const [m] = await db.select({ projectId: map.projectId, ydoc: map.ydoc }).from(map).where(eq(map.id, mapId)).limit(1);
+  if (!m) throw notFound();
+  const ids = new Set(await accessUserIds(db, mapId, m.projectId));
+  const state = collab?.getLiveState(mapId) ?? m.ydoc;
+  if (state) {
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, state);
+      for (const n of (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).values()) {
+        const by = n.get("editedBy");
+        if (typeof by === "string") ids.add(by);
+      }
+    } finally {
+      doc.destroy();
+    }
+  }
+  if (!ids.size) return [];
+  const rows = await db.select({ id: user.id, nickname: user.name }).from(user).where(inArray(user.id, [...ids]));
+  return rows;
+}
