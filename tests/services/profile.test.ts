@@ -49,3 +49,11 @@ describe("profile", () => {
     await expect(updateProfile(db, u.id, { phone: "x".repeat(41) })).rejects.toMatchObject({ code: "VALIDATION" });
   });
 });
+
+describe("profile theme normalisation", () => {
+  it("getProfile maps retired or unknown stored themes to white", async () => {
+    const u = await createUser(db, { username: "prof_norm" });
+    await db.update(user).set({ theme: "kids" as never }).where(eq(user.id, u.id));
+    expect((await getProfile(db, u.id)).theme).toBe("white");
+  });
+});
