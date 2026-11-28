@@ -424,10 +424,21 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     if (r) publishStatus(s, r.status, r.progress, ASSEMBLY_RETRY_ERROR);
   }
 
-  /** `stop: ended` with the meeting's lastSeq and the seqs <= lastSeq that are not stored. */
+  /**
+   * `stop: ended` with the meeting's lastSeq and the seqs <= lastSeq that are not stored. Never throws: a busy
+   * chunk folder (EBUSY / EPERM) only skips this `ended` (the recorder resends `finish`); it must not keep
+   * `finish` from assembling.
+   */
   async function sendEnded(s: State, ws: WebSocket | null) {
     if (!ws || ws.readyState !== ws.OPEN) return;
-    const have = new Set(await storedSeqs(s.id));
+    let stored: number[];
+    try {
+      stored = await storedSeqs(s.id);
+    } catch (e) {
+      console.warn(`[meeting-audio] ${s.id} ended not sent (chunk folder unreadable)`, (e as Error).message);
+      return;
+    }
+    const have = new Set(stored);
     const missing: number[] = [];
     for (let q = 0; q <= s.lastSeq; q++) if (!have.has(q)) missing.push(q);
     send(ws, { type: "stop", reason: "ended", lastSeq: s.lastSeq, missing });

@@ -575,6 +575,36 @@ describe("meeting audio socket", () => {
     }
   });
 
+  it("a busy chunk folder (EBUSY) while sending ended does not skip the assembly", async () => {
+    const real = fs.readdir;
+    let busy = 0;
+    const spy = vi.spyOn(fs, "readdir").mockImplementation((async (p: string, o?: never) => {
+      if (String(p).endsWith(`${path.sep}chunks`) && busy > 0) {
+        busy -= 1;
+        throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
+      }
+      return real(p, o);
+    }) as unknown as typeof fs.readdir);
+    try {
+      await start();
+      const id = await newMeeting();
+      const c = await connect(id);
+      for (const q of [0, 1]) c.chunk(q);
+      await c.waitMsg(ackOf(1));
+      busy = 1; // the first chunk-folder read after finish is sendEnded's
+      c.ws.send("finish:1");
+      await waitFor(() => finished.length === 1, 8000, "queued despite the busy folder");
+      const m = await row(id);
+      expect(m.status).toBe("queued");
+      expect(m.durationMs).toBe(2000);
+      // the client was not told ended; its next finish gets it
+      c.ws.send("finish:1");
+      expect(await c.waitMsg((x) => x.type === "stop" && x.reason === "ended")).toMatchObject({ lastSeq: 1, missing: [] });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("too many queued frames close the socket with 1013", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
