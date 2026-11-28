@@ -10,7 +10,7 @@ function orgBlock(n: TreeNode, ctx: Ctx, depth: number): RegionBox {
   const b = new BlockBuilder();
   const w = ctx.w(n);
   const h = ctx.h(n);
-  if (kids.length === 0) return b.build(b.node(n.id, 0, 0, w, h));
+  if (kids.length === 0) return b.build(b.node(n.id, 0, 0, w, h, "bottom"));
   const gap = ctx.opts.hGap / 2;
   const blocks = kids.map((c) => ctx.nested(c) ?? orgBlock(c, ctx, depth + 1));
   // Row of boxes with their owner nodes' tops aligned, all clear of the parent.
@@ -21,12 +21,22 @@ function orgBlock(n: TreeNode, ctx: Ctx, depth: number): RegionBox {
     const cb = blocks[i];
     anchors.push(b.place(cb, x, row - lift(cb)));
     x += bw(cb) + gap;
-    b.edge(n.id, c.id, "elbow", "bottom", "top");
   });
   const first = anchors[0];
   const last = anchors[anchors.length - 1];
   const mid = (first.x + first.w / 2 + last.x + last.w / 2) / 2;
-  return b.build(b.node(n.id, mid - w / 2, 0, w, h));
+  const self = b.node(n.id, mid - w / 2, 0, w, h, "bottom");
+  // Down from the parent, across just below it (above every child box), down into each child.
+  const bus = h + gap / 2;
+  kids.forEach((c, i) => {
+    const cx = anchors[i].x + anchors[i].w / 2;
+    b.edge(n.id, c.id, "elbow", "bottom", "top", [
+      { x: mid, y: h },
+      { x: mid, y: bus },
+      { x: cx, y: bus },
+    ]);
+  });
+  return b.build(self);
 }
 
 /** 위→아래 조직도: children in a row below, the parent centred above them. */
