@@ -21,7 +21,7 @@ export type LayoutOpts = {
  * (not normalised to 0, so `both` keeps the old arithmetic exactly). Child blocks are
  * referenced with a transform rather than copied, so placing a block costs O(1).
  */
-export type Block = {
+export type RegionBox = {
   x0: number;
   y0: number;
   x1: number;
@@ -31,17 +31,19 @@ export type Block = {
   nodes: (Rect & { id: string })[];
   edges: EdgeSpec[];
   /** Local point p → parent frame: x = sx * p.x + tx, y = p.y + ty. sx = -1 mirrors the block. */
-  subs: { b: Block; sx: 1 | -1; tx: number; ty: number }[];
+  subs: { b: RegionBox; sx: 1 | -1; tx: number; ty: number }[];
+  /** Never mirrored (flow, org): a mirrored placement keeps the slot but draws it unmirrored. */
+  fixed?: boolean;
 };
 
-export const bw = (b: Block) => b.x1 - b.x0;
-export const bh = (b: Block) => b.y1 - b.y0;
+export const bw = (b: RegionBox) => b.x1 - b.x0;
+export const bh = (b: RegionBox) => b.y1 - b.y0;
 /** How far the block reaches above its owner node's top. */
-export const lift = (b: Block) => b.anchor.y - b.y0;
+export const lift = (b: RegionBox) => b.anchor.y - b.y0;
 
 export class BlockBuilder {
-  private nodes: Block["nodes"] = [];
-  private subs: Block["subs"] = [];
+  private nodes: RegionBox["nodes"] = [];
+  private subs: RegionBox["subs"] = [];
   private edges: EdgeSpec[] = [];
   private x0 = Infinity;
   private y0 = Infinity;
@@ -62,7 +64,7 @@ export class BlockBuilder {
   }
 
   /** Places `b` with its bounds' top-left at (x, y), mirrored if `flip`. Returns its anchor in this frame. */
-  place(b: Block, x: number, y: number, flip = false): Rect {
+  place(b: RegionBox, x: number, y: number, flip = false): Rect {
     const ty = y - b.y0;
     const a = b.anchor;
     this.grow(x, y, bw(b), bh(b));
@@ -80,7 +82,7 @@ export class BlockBuilder {
     this.edges.push({ from, to, style, fromSide, toSide });
   }
 
-  build(anchor: Rect): Block {
+  build(anchor: Rect): RegionBox {
     return {
       x0: this.x0,
       y0: this.y0,
@@ -103,8 +105,8 @@ export type Ctx = {
   /** Whether `n` owns a nested region (a non-root node with its own valid layout). */
   isOwner: (n: TreeNode) => boolean;
   /** The nested region's box if `n` owns one, else null. Lays the region out: call once per node. */
-  nested: (n: TreeNode) => Block | null;
+  nested: (n: TreeNode) => RegionBox | null;
 };
 
 /** Each shape: lays out the whole region owned by `owner`. */
-export type RegionLayout = (owner: TreeNode, ctx: Ctx) => Block;
+export type RegionLayout = (owner: TreeNode, ctx: Ctx) => RegionBox;

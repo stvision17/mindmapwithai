@@ -1,13 +1,13 @@
 import type { TreeNode } from "../doc";
 import { listBlock } from "./list";
-import { BlockBuilder, bh, bw, type Block, type Ctx } from "./types";
+import { BlockBuilder, bh, bw, type RegionBox, type Ctx } from "./types";
 
 /**
  * 생선 가시: a horizontal spine runs right from the owner at its mid-height. Children
  * alternate above / below it, left→right in sibling order. Each child's descendants are a
  * list hanging away from the spine (above an upper bone, below a lower one).
  */
-export function layoutFishbone(owner: TreeNode, ctx: Ctx): Block {
+export function layoutRegion(owner: TreeNode, ctx: Ctx): RegionBox {
   const b = new BlockBuilder();
   const w = ctx.w(owner);
   const self = b.node(owner.id, 0, 0, w, ctx.h(owner));

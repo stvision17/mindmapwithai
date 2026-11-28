@@ -1,8 +1,8 @@
 import type { TreeNode } from "../doc";
 import { listBlock } from "./list";
-import { BlockBuilder, bw, lift, type Block, type Ctx, type Rect } from "./types";
+import { BlockBuilder, bw, lift, type RegionBox, type Ctx, type Rect } from "./types";
 
-function orgBlock(n: TreeNode, ctx: Ctx, depth: number): Block {
+function orgBlock(n: TreeNode, ctx: Ctx, depth: number): RegionBox {
   const kids = ctx.kids(n);
   // Below the owner, a node whose children are all plain leaves lists them downwards.
   if (depth >= 1 && kids.length > 0 && kids.every((c) => !ctx.isOwner(c) && ctx.kids(c).length === 0))
@@ -30,6 +30,6 @@ function orgBlock(n: TreeNode, ctx: Ctx, depth: number): Block {
 }
 
 /** 위→아래 조직도: children in a row below, the parent centred above them. */
-export function layoutOrg(owner: TreeNode, ctx: Ctx): Block {
+export function layoutRegion(owner: TreeNode, ctx: Ctx): RegionBox {
   return orgBlock(owner, ctx, 0);
 }

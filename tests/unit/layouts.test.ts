@@ -307,6 +307,42 @@ describe("layoutMap", () => {
     expect(p.t2.y).toBeGreaterThan(p.i2.y + p.i2.h);
   });
 
+  it("flow and org read left→right even where the map grows left (left side of both, left half of radial)", () => {
+    const flowKids = () => [node("t", [node("s1", [node("i1")]), node("s2"), node("s3")])];
+    const check = (p: Record<string, Rect>, edges: { from: string; to: string; style: string; fromSide: string; toSide: string }[], owner: string) => {
+      expect(p.s1.x).toBeGreaterThan(p[owner].x);
+      expect(p.s2.x).toBeGreaterThan(p.s1.x + p.s1.w);
+      expect(p.s3.x).toBeGreaterThan(p.s2.x + p.s2.w);
+      expect(p.i1.x).toBeGreaterThan(p.s1.x);
+      const arrows = edges.filter((e) => e.style === "arrow");
+      expect(arrows.map((e) => `${e.from}>${e.to}`)).toEqual(["s1>s2", "s2>s3"]);
+      for (const e of arrows) expect([e.fromSide, e.toSide]).toEqual(["right", "left"]);
+    };
+    const w = { ...base, nodeWidth: () => 90 };
+    // Flow branch on the left side of both.
+    const a = layoutMap(node("r", [node("x"), node("f", flowKids(), { layout: "flow" })]), w);
+    expect(a.positions.f.x).toBeLessThan(0);
+    check(a.positions, a.edges, "f");
+    // Flow inside a right branch that is itself on the left side (mirrored).
+    const b = layoutMap(
+      node("r", [node("x"), node("g", [node("f", flowKids(), { layout: "flow" })], { layout: "right" })]),
+      w,
+    );
+    expect(b.positions.f.x + 90).toBeLessThan(b.positions.g.x);
+    check(b.positions, b.edges, "f");
+    // Flow on the left half of radial.
+    const c = layoutMap(node("r", [node("x"), node("y"), node("z"), node("f", flowKids(), { layout: "flow" })], { layout: "radial" }), w);
+    expect(c.positions.f.x + 90).toBeLessThan(0);
+    check(c.positions, c.edges, "f");
+    // Org on the left side keeps sibling order left→right; right on the left side grows left.
+    const d = layoutMap(
+      node("r", [node("x"), node("o", [node("o1", [node("o11")]), node("o2", [node("o21")])], { layout: "org" }), node("y"), node("q", [node("q1")], { layout: "right" })]),
+      w,
+    );
+    expect(d.positions.o2.x).toBeGreaterThan(d.positions.o1.x);
+    expect(d.positions.q1.x + 90).toBeLessThan(d.positions.q.x);
+  });
+
   it("shapes: org row below, fishbone alternates above/below a spine, radial surrounds the root", () => {
     const kids = () => [node("a", [node("a1")]), node("b"), node("c"), node("d")];
     const w = { ...base, nodeWidth: () => 80 };

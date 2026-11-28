@@ -1,6 +1,6 @@
 import { hierarchy, tree } from "d3-hierarchy";
 import type { TreeNode } from "../doc";
-import { BlockBuilder, bh, bw, type Block, type Ctx, type EdgeStyle } from "./types";
+import { BlockBuilder, bh, bw, type RegionBox, type Ctx, type EdgeStyle } from "./types";
 
 /**
  * One side of a d3 tidy tree from `owner`, whose box is at x ∈ [0, ownerW], centred on y = 0.
@@ -18,7 +18,7 @@ export function oneSide(
 ): void {
   if (list.length === 0) return;
   const { nodeHeight, hGap, vGap } = ctx.opts;
-  const nested = new Map<TreeNode, Block>();
+  const nested = new Map<TreeNode, RegionBox>();
   const virtualRoot: TreeNode = { ...owner, children: list };
   const h = hierarchy<TreeNode>(virtualRoot, (n) => {
     if (n === virtualRoot) return n.children;
@@ -73,7 +73,7 @@ export function oneSide(
 }
 
 /** 양쪽 펼침 (root only): level-1 children alternate right, left, right... */
-export function layoutBoth(owner: TreeNode, ctx: Ctx): Block {
+export function layoutRegion(owner: TreeNode, ctx: Ctx): RegionBox {
   const b = new BlockBuilder();
   const h = ctx.h(owner);
   const self = b.node(owner.id, 0, -h / 2, ctx.w(owner), h);

@@ -1,12 +1,12 @@
 import type { TreeNode } from "../doc";
-import { BlockBuilder, bh, type Block, type Ctx } from "./types";
+import { BlockBuilder, bh, type RegionBox, type Ctx } from "./types";
 
 /**
  * Shared helper: an indented vertical list. The node, then its region descendants listed
  * below it (above it when `up`), each level indented by hGap/2. Used for flow items,
  * fishbone bones and org leaf lists.
  */
-export function listBlock(n: TreeNode, ctx: Ctx, up = false): Block {
+export function listBlock(n: TreeNode, ctx: Ctx, up = false): RegionBox {
   const b = new BlockBuilder();
   const self = b.node(n.id, 0, 0, ctx.w(n), ctx.h(n));
   const kids = ctx.kids(n);
