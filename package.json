@@ -66,6 +66,7 @@
     "embedded-postgres": "^19.0.0-beta.20",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "fake-indexeddb": "^6.2.8",
     "fast-xml-parser": "^5.12.1",
     "shadcn": "^4.23.1",
     "tailwindcss": "4.3.3",
