@@ -56,7 +56,7 @@ import {
 } from "@/lib/mindmap/doc";
 import { effectiveLayout, layoutMap, shownLayout, type MapLayout, type Side } from "@/lib/mindmap/layouts";
 import { resolveKey, type EditorCommand } from "@/lib/mindmap/keyboard";
-import { endEditAction, isLongText } from "@/lib/mindmap/editRules";
+import { endEditAction } from "@/lib/mindmap/editRules";
 import { findInTree } from "@/lib/mindmap/outline";
 import { NO_SELECTION, selectionReducer } from "@/lib/mindmap/selection";
 import { useCollabDoc, type CollabDoc, type CollabStatus } from "./useCollabDoc";
@@ -75,6 +75,7 @@ import { EDGE_TYPES as EDGE_COMPONENTS } from "./MindEdges";
 import { AiPreviewDialog, MAX_BATCH, type AiApply, type AiKind, type AiTarget, type OrganizeApply } from "./AiPreviewDialog";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { applyExpand, applyOrganize, applyReduce, applySplit, type CommentMove } from "@/lib/mindmap/aiApply";
+import { canOrganizeNode, organizeBatchOrder } from "@/lib/mindmap/organizeTarget";
 
 /** Transaction origin of this user's edits; the undo manager tracks only these. */
 const LOCAL = "mindmap-local-edit";
@@ -588,8 +589,10 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       if (!live.current.editable) return showToast("보기 전용 맵에서는 AI를 쓸 수 없어요");
       const info = live.current.index.get(id);
       if (!info) return;
-      // 정리하기 on long text splits it into sub-branches, so it needs no children (spec 2.6).
-      const canRun = kind === "expand" || info.node.children.length > 0 || (kind === "organize" && isLongText(info.node.text));
+      // 정리하기 on long text splits it into sub-branches, so it needs no children (spec 2.6); on a meeting
+      // map a short leaf organizes its parent with the transcript (Task 7c).
+      const lookup = (x: string) => live.current.index.get(x);
+      const canRun = kind === "expand" || info.node.children.length > 0 || (kind === "organize" && canOrganizeNode(lookup, id));
       if (!canRun) return showToast(NEEDS_CHILDREN);
       setSelectedId(id);
       setMenu(null);
@@ -606,14 +609,9 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   const openOrganizeMany = useCallback(() => {
     const { index: idx, selIds: ids, editable: canEdit } = live.current;
     if (!canEdit) return showToast("보기 전용 맵에서는 AI를 쓸 수 없어요");
-    const all = [...ids].flatMap((id) => {
-      const n = idx.get(id)?.node;
-      return n ? [n] : [];
-    });
-    // Long nodes first, so the MAX_BATCH cap never drops a long node for a short one.
-    const usable = [...all.filter((n) => isLongText(n.text)), ...all.filter((n) => !isLongText(n.text) && n.children.length > 0)];
+    // Long nodes first, so the MAX_BATCH cap never drops a long node for a short one; meeting leaves last.
+    const { picked: usable, skipped } = organizeBatchOrder((x) => idx.get(x), ids);
     if (!usable.length) return showToast(NEEDS_CHILDREN);
-    const skipped = all.length - usable.length;
     const over = Math.max(0, usable.length - MAX_BATCH);
     const picked = usable.slice(0, MAX_BATCH);
     setMenu(null);
@@ -1152,13 +1150,16 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   };
 
   /** Applies a confirmed AI result as one undoable edit of this user. */
-  const applyAi = (nodeId: string, a: AiApply) => {
+  const applyAi = (picked: string, a: AiApply) => {
     let moves: CommentMove[] = [];
+    // a meeting-map W on a short leaf answers for the leaf's parent (Task 7c): apply there
+    const nodeId = (a.kind === "organize" || a.kind === "split") && a.targetId ? a.targetId : picked;
     const ok = run(() => {
       if (a.kind === "expand") {
         if (live.current.index.get(nodeId)?.node.collapsed) updateNode(doc, nodeId, { collapsed: false });
         applyExpand(doc, nodeId, a.ideas);
       } else if (a.kind === "organize" || a.kind === "split") {
+        if (!findInTree(getTree(doc), nodeId)) return; // the target was deleted meanwhile
         applyOrganizePart(nodeId, a);
       } else if (a.kind === "batch") {
         // Several nodes, one transaction (one undo step). A node a peer deleted meanwhile is
@@ -1377,7 +1378,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
                   onDelete={() => removeNode(sel)}
                   onAi={(kind) => setAi({ kind, nodeId: sel, ready: paidSearch(kind, sel) })}
                   hasChildren={selInfo.node.children.length > 0}
-                  canOrganize={selInfo.node.children.length > 0 || isLongText(selInfo.node.text)}
+                  canOrganize={canOrganizeNode((x) => index.get(x), sel)}
                   layout={selShape}
                 />
               </Panel>
@@ -1414,7 +1415,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           y={menuFor.y}
           isRoot={menuFor.id === rootId}
           hasChildren={(index.get(menuFor.id)?.node.children.length ?? 0) > 0}
-          canOrganize={(index.get(menuFor.id)?.node.children.length ?? 0) > 0 || isLongText(index.get(menuFor.id)?.node.text ?? "")}
+          canOrganize={canOrganizeNode((x) => index.get(x), menuFor.id)}
           editable={editable}
           onAction={onMenuAction}
           onClose={() => setMenu(null)}
@@ -1447,6 +1448,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           nodeId={ai.nodeId}
           nodeLabel={ai.nodeId ? (index.get(ai.nodeId)?.node.text ?? "") : undefined}
           mapTitle={title}
+          labelOf={(id) => index.get(id)?.node.text}
           ready={ai.ready}
           targets={ai.targets}
           skipped={ai.skipped}
