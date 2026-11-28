@@ -16,7 +16,8 @@ import { branchRefs } from "@/server/ai/refs";
 import { getSetting, setSetting } from "@/server/services/settings";
 import type { AiClient, AiRequest } from "@/server/ai/client";
 import { createAnthropicAiClient, isCreditExhaustedError } from "@/server/ai/client";
-import { expandBranch, organizeBranch, reduceBranch, summarizeMap, mapToDocument } from "@/server/ai/branch";
+import { expandBranch, organizeBranch, reduceBranch, splitBranch, summarizeMap, mapToDocument, SPLIT_SYSTEM_PROMPT } from "@/server/ai/branch";
+import { createFakeAiClient } from "@/server/ai/fake";
 import { checkAndRecordUsage, estimateCostUsd, monthlyAiReport } from "@/server/ai/usage";
 import { runAi, recheckCredit, AI_KEYS } from "@/server/ai/service";
 import { createClaudeCliClient, buildCliArgs, cliEnv, type CliExec } from "@/server/ai/cli";
@@ -634,5 +635,68 @@ describe("Claude CLI client", () => {
     const results = await Promise.allSettled([cli.generate(req), cli.generate(req), cli.generate(req), cli.generate(req)]);
     expect(results.map((r) => r.status)).toEqual(["rejected", "rejected", "rejected", "fulfilled"]);
     expect(max).toBe(1);
+  });
+});
+
+describe("가지 정리 on long text (split)", () => {
+  const LONG = "회의에서 내년 예산을 확정했다. 일정은 다음 주로 미뤘다.\n담당자는 김 대리로 정했다.";
+  const items = (n: number) => Array.from({ length: n }, (_, i) => ({ depth: 0, text: `항목 ${i + 1}` }));
+
+  it("splitBranch sends the raw text and returns title, items and the exact original", async () => {
+    const ai = fakeAi(() => ({ title: "회의 결정", items: [{ depth: 0, text: "예산 확정" }, { depth: 3, text: "세부" }, { depth: 0, text: "일정 연기" }] }));
+    const out = await splitBranch(ai.client, { text: LONG, nodePath: ["맵", LONG] });
+    expect(out).toEqual({
+      feature: "organize",
+      mode: "split",
+      title: "회의 결정",
+      from: LONG,
+      items: [{ depth: 0, text: "예산 확정" }, { depth: 1, text: "세부" }, { depth: 0, text: "일정 연기" }],
+    });
+    expect(ai.calls[0]).toMatchObject({ feature: "organize", model: "claude-sonnet-5-5", effort: "low", system: SPLIT_SYSTEM_PROMPT });
+    expect(ai.calls[0].prompt).toContain(LONG);
+  });
+
+  it("splitBranch rejects 31 items or none, and cuts the title to 30 characters", async () => {
+    await expect(splitBranch(fakeAi(() => ({ title: "t", items: items(31) })).client, { text: LONG, nodePath: [] })).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(splitBranch(fakeAi(() => ({ title: "t", items: [{ depth: 0, text: " " }] })).client, { text: LONG, nodePath: [] })).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(splitBranch(fakeAi(() => ({ title: " ", items: items(2) })).client, { text: LONG, nodePath: [] })).rejects.toMatchObject({ code: "VALIDATION" });
+    const ok = await splitBranch(fakeAi(() => ({ title: "가".repeat(40), items: items(30) })).client, { text: LONG, nodePath: [] });
+    expect(ok.title).toBe("가".repeat(30));
+    expect(ok.items).toHaveLength(30);
+  });
+
+  it("the split schema stays CLI-compatible (no unsupported constraints)", async () => {
+    const ai = fakeAi(() => ({ title: "t", items: items(2) }));
+    await splitBranch(ai.client, { text: LONG, nodePath: [] });
+    const args = buildCliArgs(ai.calls[0] as AiRequest<unknown>);
+    const schema = args[args.indexOf("--json-schema") + 1];
+    expect(schema).not.toMatch(/maxLength|minLength|minimum|maximum|maxItems|minItems|oneOf/);
+  });
+
+  it("runAi organize on a long node uses the split prompt, even without children, and logs as organize", async () => {
+    const { owner, map: m, doc } = await mapWith(["- 맵", "  - 긴 글 자리"].join("\n"), "split_owner");
+    const node = getTree(doc).children[0];
+    const { updateNode } = await import("@/lib/mindmap/doc");
+    updateNode(doc, node.id, { text: LONG });
+    await db.update(map).set({ ydoc: Buffer.from(Y.encodeStateAsUpdate(doc)) }).where(eq(map.id, m.id));
+    const fake = createFakeAiClient();
+    const seen: AiRequest<unknown>[] = [];
+    const spy: AiClient = { generate: (req) => (seen.push(req as AiRequest<unknown>), fake.generate(req)) };
+    const out = await runAi({ db, api: spy, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: node.id });
+    expect(seen[0].system).toBe(SPLIT_SYSTEM_PROMPT);
+    expect(out).toMatchObject({ feature: "organize", mode: "split", from: LONG });
+    if (!("mode" in out)) throw new Error("expected a split result");
+    expect(out.title.length).toBeLessThanOrEqual(30);
+    expect(out.items.length).toBeGreaterThan(1);
+    const logs = await db.select().from(aiCallLog).where(eq(aiCallLog.userId, owner.id));
+    expect(logs.map((l) => l.feature)).toEqual(["organize"]);
+  });
+
+  it("runAi organize on a short node keeps the old organize result", async () => {
+    const { owner, map: m, doc } = await mapWith(OUTLINE, "split_short_owner");
+    const prep = getTree(doc).children[0];
+    const ai = fakeAi(() => ({ items: [{ depth: 0, ref: "n1", text: "여권" }] }));
+    const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: prep.id });
+    expect(out).toEqual({ feature: "organize", items: [{ depth: 0, text: "여권", id: prep.children[0].id }] });
   });
 });

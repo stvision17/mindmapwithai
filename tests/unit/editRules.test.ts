@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { endEditAction } from "@/lib/mindmap/editRules";
+import { endEditAction, isLongText } from "@/lib/mindmap/editRules";
 import { addChild, getTree, initDoc, outdentNode, reorderSibling, updateNode, type TreeNode } from "@/lib/mindmap/doc";
 
 const base = { previous: "", fresh: false, isRoot: false, hasChildren: false };
@@ -100,5 +100,16 @@ describe("outdentNode", () => {
     expect(outdentNode(doc, root)).toBe(false);
     expect(outdentNode(doc, a)).toBe(false);
     expect(childTexts(doc)).toEqual(["a", "b", "c", "d"]);
+  });
+});
+
+describe("isLongText (spec 2.6: long text = over 80 characters or a line break)", () => {
+  it("80 characters is not long, 81 is", () => {
+    expect(isLongText("가".repeat(80))).toBe(false);
+    expect(isLongText("가".repeat(81))).toBe(true);
+  });
+  it("a line break makes even short text long", () => {
+    expect(isLongText("첫 줄\n둘째 줄")).toBe(true);
+    expect(isLongText("한 줄")).toBe(false);
   });
 });

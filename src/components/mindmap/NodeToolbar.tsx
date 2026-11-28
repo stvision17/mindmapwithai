@@ -66,6 +66,7 @@ export function NodeToolbar({
   onDelete,
   onAi,
   hasChildren = false,
+  canOrganize = hasChildren,
   layout,
 }: {
   node: NodeData;
@@ -77,6 +78,8 @@ export function NodeToolbar({
   /** AI 가지 늘리기 / 정리하기 / 줄이기 (editors only; the toolbar is never shown to viewers). */
   onAi?: (kind: "expand" | "organize" | "reduce") => void;
   hasChildren?: boolean;
+  /** 정리하기 also works on a childless node with long text (it splits the text). */
+  canOrganize?: boolean;
   /** The shape the node is drawn in (own or inherited); without it there is no 디자인 section. */
   layout?: LayoutKind;
 }) {
@@ -128,9 +131,9 @@ export function NodeToolbar({
             </button>
             <button
               type="button"
-              title={hasChildren ? "AI 가지 정리하기" : "AI 가지 정리하기 (하위 가지가 있어야 해요)"}
+              title={canOrganize ? "AI 가지 정리하기" : "AI 가지 정리하기 (하위 가지가 있어야 해요)"}
               aria-label="AI 가지 정리하기"
-              disabled={!hasChildren}
+              disabled={!canOrganize}
               onClick={() => onAi("organize")}
               className={cn(toolBtn, "text-primary")}
             >
