@@ -17,6 +17,7 @@ export type AppErrorCode =
   | "AI_FAILED"
   | "RATE_LIMITED"
   | "SIGNUP_CLOSED"
+  | "CONFLICT"
   | "MEETING_LIMIT"
   | "STT_UNAVAILABLE"
   | "TOO_LARGE"

@@ -1,5 +1,5 @@
 {
-  "id": "bd8b9b12-907a-4ffc-9ddf-5bdd1685615b",
+  "id": "8db9e072-97b9-4c53-b71d-f75647e38f7f",
   "prevId": "c17168d5-9cc7-4fe6-b0fc-c2368a9325c4",
   "version": "7",
   "dialect": "postgresql",
@@ -1101,7 +1101,23 @@
           "notNull": true
         }
       },
-      "indexes": {},
+      "indexes": {
+        "meeting_attendee_meeting_idx": {
+          "name": "meeting_attendee_meeting_idx",
+          "columns": [
+            {
+              "expression": "meeting_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "meeting_attendee_meeting_id_meeting_id_fk": {
           "name": "meeting_attendee_meeting_id_meeting_id_fk",
@@ -1249,8 +1265,8 @@
         }
       },
       "indexes": {
-        "meeting_segment_idx": {
-          "name": "meeting_segment_idx",
+        "meeting_segment_uq": {
+          "name": "meeting_segment_uq",
           "columns": [
             {
               "expression": "meeting_id",
@@ -1271,7 +1287,7 @@
               "nulls": "last"
             }
           ],
-          "isUnique": false,
+          "isUnique": true,
           "concurrently": false,
           "method": "btree",
           "with": {}

@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meeting, meetingAttendee, projectMember, user } from "@/server/db/schema";
+import { meeting, meetingAttendee, meetingSegment, projectMember, user } from "@/server/db/schema";
 import { canCreateMapInProject } from "@/server/authz/permissions";
 import { AppError } from "@/server/errors";
 import { getActiveProject, getProjectRole, type ProjectRole } from "@/server/services/projects";
@@ -41,6 +41,18 @@ const SETTING_DEFAULTS: MeetingSettings = {
   sttModel: "large-v3-turbo",
 };
 
+const RANGES: Record<string, [number, number]> = {
+  maxMinutes: [1, 720],
+  extendMinutes: [1, 120],
+  warnBeforeMinutes: [1, 60],
+  hardCapMinutes: [1, 720],
+  maxConcurrent: [1, 10],
+  monthlyMinutesPerUser: [1, 100000],
+  interimMinutes: [1, 60],
+  uploadMaxMinutes: [1, 720],
+  uploadMaxBytes: [1024 * 1024, 10 * 1024 * 1024 * 1024],
+};
+
 /** All `meeting.*` admin settings, each falling back to its default. */
 export async function meetingSettings(db: DB): Promise<MeetingSettings> {
   const keys = Object.keys(SETTING_DEFAULTS) as (keyof MeetingSettings)[];
@@ -49,7 +61,10 @@ export async function meetingSettings(db: DB): Promise<MeetingSettings> {
   keys.forEach((k, i) => {
     const v = vals[i];
     const d = SETTING_DEFAULTS[k];
-    out[k] = typeof d === "number" ? (typeof v === "number" && Number.isFinite(v) ? v : d) : typeof v === "string" ? v : d;
+    if (typeof d === "number") {
+      const [lo, hi] = RANGES[k];
+      out[k] = typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.min(hi, Math.max(lo, Math.round(v))) : d;
+    } else out[k] = typeof v === "string" ? v : d;
   });
   if (out.sttModel !== "large-v3-turbo" && out.sttModel !== "large-v3") out.sttModel = SETTING_DEFAULTS.sttModel;
   return out as MeetingSettings;
@@ -84,6 +99,9 @@ async function checkAttendees(
   list: AttendeeInput[],
 ): Promise<{ userId: string | null; name: string }[]> {
   if (!Array.isArray(list)) throw new AppError("VALIDATION", "참석자 형식이 올바르지 않습니다");
+  if (list.some((a) => a?.userId !== undefined && a.userId !== null && typeof a.userId !== "string")) {
+    throw new AppError("VALIDATION", "참석자 형식이 올바르지 않습니다");
+  }
   const ids = list.map((a) => a?.userId).filter((x): x is string => typeof x === "string" && !!x);
   const names = new Map<string, string>();
   if (ids.length) {
@@ -107,6 +125,7 @@ export async function createMeeting(
   u: SessionUser,
   i: { projectId: string; title: string; source: "live" | "upload"; attendees: AttendeeInput[] },
 ): Promise<Meeting> {
+  if (typeof i.projectId !== "string" || !i.projectId) throw new AppError("VALIDATION", "잘못된 요청입니다");
   const { role, ok } = await roleOf(db, u, i.projectId);
   if (!ok) throw new AppError("FORBIDDEN", "회의를 시작할 권한이 없습니다");
   if (!canCreateMapInProject(u.role === "admin", role)) throw new AppError("FORBIDDEN", "회의를 시작할 권한이 없습니다");
@@ -115,15 +134,18 @@ export async function createMeeting(
   if (!title) throw new AppError("VALIDATION", "회의 제목을 입력해 주세요");
   const attendees = await checkAttendees(db, i.projectId, i.attendees ?? []);
   const { maxMinutes } = await meetingSettings(db);
-  const [m] = await db
-    .insert(meeting)
-    .values({ projectId: i.projectId, createdBy: u.id, title, source: i.source, limitSec: maxMinutes * 60 })
-    .returning();
-  if (attendees.length) await db.insert(meetingAttendee).values(attendees.map((a) => ({ ...a, meetingId: m.id })));
-  return m;
+  return db.transaction(async (tx) => {
+    const [m] = await tx
+      .insert(meeting)
+      .values({ projectId: i.projectId, createdBy: u.id, title, source: i.source, limitSec: maxMinutes * 60 })
+      .returning();
+    if (attendees.length) await tx.insert(meetingAttendee).values(attendees.map((a) => ({ ...a, meetingId: m.id })));
+    return m;
+  });
 }
 
 export async function listMeetings(db: DB, u: SessionUser, projectId: string): Promise<MeetingListItem[]> {
+  if (typeof projectId !== "string" || !projectId) throw new AppError("VALIDATION", "잘못된 요청입니다");
   const { ok } = await roleOf(db, u, projectId);
   if (!ok) throw new AppError("NOT_FOUND", "프로젝트를 찾을 수 없습니다");
   const rows = await db
@@ -188,7 +210,8 @@ export async function updateMeeting(
 }
 
 export async function deleteMeeting(db: DB, u: SessionUser, meetingId: string): Promise<void> {
-  await requireManage(db, u, meetingId);
+  const m = await requireManage(db, u, meetingId);
+  if (m.status === "recording") throw new AppError("CONFLICT", "녹음 중인 회의는 지울 수 없어요");
   await db.update(meeting).set({ deletedAt: new Date() }).where(eq(meeting.id, meetingId));
 }
 
@@ -203,6 +226,26 @@ export async function setStatus(
   if (patch.progress !== undefined) set.progress = Math.max(0, Math.min(100, Math.round(patch.progress)));
   if (patch.error !== undefined) set.error = patch.error;
   await db.update(meeting).set(set).where(eq(meeting.id, id));
+}
+
+/** Replaces a meeting's final transcript atomically; a new diarization renumbers speakers, so the speaker map is cleared. */
+export async function replaceFinalSegments(
+  db: DB,
+  meetingId: string,
+  segments: { startMs: number; endMs: number; text: string; speaker?: number | null }[],
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx.delete(meetingSegment).where(and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, "final")));
+    if (segments.length) {
+      await tx.insert(meetingSegment).values(
+        segments.map((g, seq) => ({
+          meetingId, kind: "final" as const, seq,
+          startMs: Math.round(g.startMs), endMs: Math.round(g.endMs), text: g.text, speaker: g.speaker ?? null,
+        })),
+      );
+    }
+    await tx.update(meeting).set({ speakerMap: {} }).where(eq(meeting.id, meetingId));
+  });
 }
 
 /** Many speakers may map to one attendee (over-split speakers get merged); the attendee must belong to this meeting. */

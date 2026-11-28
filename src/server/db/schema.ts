@@ -1,6 +1,6 @@
 import {
   pgTable, text, timestamp, boolean, integer, date, jsonb, customType, doublePrecision,
-  primaryKey, unique, index,
+  primaryKey, unique, index, uniqueIndex,
 } from "drizzle-orm/pg-core";
 
 const bytea = customType<{ data: Buffer; driverData: Buffer | Uint8Array }>({
@@ -231,7 +231,7 @@ export const meetingAttendee = pgTable("meeting_attendee", {
   meetingId: text("meeting_id").notNull().references(() => meeting.id, { onDelete: "cascade" }),
   userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
   name: text("name").notNull(),
-});
+}, (t) => [index("meeting_attendee_meeting_idx").on(t.meetingId)]);
 
 export const meetingSegment = pgTable("meeting_segment", {
   id: id(),
@@ -242,7 +242,7 @@ export const meetingSegment = pgTable("meeting_segment", {
   endMs: integer("end_ms").notNull(),
   text: text("text").notNull(),
   speaker: integer("speaker"),
-}, (t) => [index("meeting_segment_idx").on(t.meetingId, t.kind, t.seq)]);
+}, (t) => [uniqueIndex("meeting_segment_uq").on(t.meetingId, t.kind, t.seq)]);
 
 export const meetingReport = pgTable("meeting_report", {
   meetingId: text("meeting_id").primaryKey().references(() => meeting.id, { onDelete: "cascade" }),
