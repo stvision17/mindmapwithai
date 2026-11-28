@@ -20,10 +20,13 @@ import {
   reduceBranch,
   searchExpandBranch,
   SEARCH_MODELS,
+  splitBranch,
   summarizeMap,
   wantsSearch,
   type BranchFeature,
+  type SplitOutput,
 } from "./branch";
+import { isLongText } from "@/lib/mindmap/editRules";
 import { branchRefs } from "./refs";
 import type { ExpandIdea, OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
 import type { SearchCategory } from "@/lib/mindmap/searchCategory";
@@ -59,6 +62,8 @@ export type AiOutput =
   | { feature: "expand"; ideas: ExpandIdea[]; search?: true; category?: SearchCategory; requested?: number }
   /** The branch's new children with real node ids (see `OrganizeItem`). */
   | { feature: "organize"; items: OrganizeItem[] }
+  /** Organize on a long node (spec 2.6): a short title and new sub-branches (see `applySplit`). */
+  | SplitOutput
   /** The branch's new children; an item with several ids is a merge (see `ReduceItem`). */
   | { feature: "reduce"; items: ReduceItem[] }
   | { feature: "summarize"; summary: string }
@@ -152,6 +157,11 @@ async function execute(ai: AiClient, deps: AiDeps, input: AiInput): Promise<AiOu
         model,
       });
       return { feature: "expand", ideas: ideas.map((text) => ({ text })) };
+    }
+    // 가지 정리 on long text splits it into sub-branches (decided from the stored text, never
+    // from a client flag); the node's children, if any, are not sent.
+    if (input.feature === "organize" && isLongText(found.node.text)) {
+      return await splitBranch(ai, { text: found.node.text, nodePath: found.path, model });
     }
     if (!found.node.children.length) throw new AppError("VALIDATION", "하위 가지가 있어야 해요");
     const refs = branchRefs(found.node);

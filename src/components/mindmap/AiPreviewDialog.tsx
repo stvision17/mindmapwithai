@@ -3,16 +3,28 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Download, ExternalLink, LoaderCircle, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { ExpandIdea, OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
+import type { ExpandIdea, OrganizeItem, ReduceItem, SplitResult } from "@/lib/mindmap/aiApply";
+import { isLongText } from "@/lib/mindmap/editRules";
 import { safeLink } from "@/lib/mindmap/links";
 import { categoryFromText, SEARCH_CATEGORIES, SEARCH_CATEGORY_LABELS, type SearchCategory } from "@/lib/mindmap/searchCategory";
 
 export type AiKind = "expand" | "organize" | "reduce" | "summarize" | "document";
 
+/** One node's part of a 정리하기 apply: tidied children, or long text split into branches. */
+export type OrganizeApply = { kind: "organize"; items: OrganizeItem[] } | ({ kind: "split" } & SplitResult);
+
 export type AiApply =
   | { kind: "expand"; ideas: ExpandIdea[] }
-  | { kind: "organize"; items: OrganizeItem[] }
-  | { kind: "reduce"; items: ReduceItem[] };
+  | OrganizeApply
+  | { kind: "reduce"; items: ReduceItem[] }
+  /** 정리하기 on several selected nodes: every part applied in one transaction. */
+  | { kind: "batch"; parts: { nodeId: string; apply: OrganizeApply }[] };
+
+/** A node of a multi-select 정리하기, in the order it is called. */
+export type AiTarget = { id: string; label: string };
+
+/** Most nodes one multi-select 정리하기 calls (one AI call each, one after another). */
+export const MAX_BATCH = 10;
 
 const TITLES: Record<AiKind, string> = {
   expand: "AI 가지 늘리기",
@@ -22,9 +34,15 @@ const TITLES: Record<AiKind, string> = {
   document: "AI 문서화",
 };
 
+type OrganizeResult = { feature: "organize"; mode?: undefined; items: OrganizeItem[] };
+type SplitResultBody = { feature: "organize"; mode: "split" } & SplitResult;
+type BatchPart = AiTarget & { result?: OrganizeResult | SplitResultBody; error?: string };
+
 type Result =
   | { feature: "expand"; ideas: ExpandIdea[]; search?: boolean; category?: SearchCategory; requested?: number }
-  | { feature: "organize"; items: OrganizeItem[] }
+  | OrganizeResult
+  | SplitResultBody
+  | { feature: "batch"; parts: BatchPart[] }
   | { feature: "reduce"; items: ReduceItem[] }
   | { feature: "summarize"; summary: string }
   | { feature: "document"; markdown: string };
@@ -53,6 +71,7 @@ const CATEGORY_KEYS: Record<string, SearchCategory> = Object.fromEntries(
 function applicable(r: Result): boolean {
   if (r.feature === "expand") return r.ideas.length > 0;
   if (r.feature === "organize") return true;
+  if (r.feature === "batch") return r.parts.some((p) => p.result);
   if (r.feature === "reduce") return r.items.some((i) => i.ids.length > 1);
   return false;
 }
@@ -63,6 +82,9 @@ function readyText(kind: AiKind, nodeLabel: string | undefined): string {
     return nodeLabel?.includes("검색")
       ? "웹을 검색해서 이 가지에 붙일 아이디어를 찾아요. 아이디어마다 출처 링크가 붙어요."
       : "이 가지에 붙일 하위 아이디어를 AI가 제안해요.";
+  }
+  if (kind === "organize" && isLongText(nodeLabel ?? "")) {
+    return "이 가지의 긴 글을 내용 단위로 나눠 하위 가지로 만들어요. 가지 이름은 짧은 제목으로 바뀌고, 원문은 메모에 남아요.";
   }
   if (kind === "organize") return "이 가지의 하위 항목을 뜻이 비슷한 것끼리 묶고, 너무 긴 이름은 짧게 줄여요.";
   if (kind === "reduce") return "이 가지의 하위 항목 중 뜻이 겹치는 것들을 하나로 합쳐서 가지를 줄여요.";
@@ -91,11 +113,22 @@ export function AiPreviewDialog({
   nodeLabel,
   mapTitle,
   ready = false,
+  targets,
+  skipped = 0,
+  over = 0,
   onApply,
   onClose,
 }: {
   kind: AiKind;
   ready?: boolean;
+  /**
+   * 정리하기 on several selected nodes (2..MAX_BATCH): one call per node, one after another,
+   * one combined preview. `skipped` = selected nodes left out (short and childless), `over` =
+   * nodes left out past MAX_BATCH.
+   */
+  targets?: AiTarget[];
+  skipped?: number;
+  over?: number;
   mapId: string;
   nodeId?: string;
   nodeLabel?: string;
@@ -138,9 +171,43 @@ export function AiPreviewDialog({
       mounted.current = false;
     };
   }, []);
+  // Multi-select 정리하기: the parts so far, so 다시 시도 only calls the nodes that failed.
+  const partsRef = useRef<BatchPart[]>(targets?.map((t) => ({ ...t })) ?? []);
+  const [progress, setProgress] = useState<{ at: number; of: number } | null>(null);
+  const batch = kind === "organize" && !!targets;
   useEffect(() => {
     if (attempt < 0 || started.current === attempt) return;
     started.current = attempt;
+    if (batch) {
+      void (async () => {
+        const parts = partsRef.current;
+        const todo = parts.filter((p) => !p.result);
+        for (const [k, part] of todo.entries()) {
+          // Closing the dialog stops the run: no further call is made (or billed).
+          if (!mounted.current) return;
+          setProgress({ at: k + 1, of: todo.length });
+          try {
+            const res = await fetch("/api/ai/organize", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ mapId, nodeId: part.id }),
+            });
+            const body = (await res.json().catch(() => ({}))) as (OrganizeResult | SplitResultBody) & { message?: string };
+            if (!res.ok || body.feature !== "organize") part.error = body.message ?? "AI 요청을 처리하지 못했어요";
+            else {
+              part.result = body;
+              part.error = undefined;
+            }
+          } catch {
+            part.error = "네트워크 오류로 AI를 부르지 못했어요";
+          }
+        }
+        if (!mounted.current) return;
+        setProgress(null);
+        setState({ status: "done", result: { feature: "batch", parts: parts.map((p) => ({ ...p })) } });
+      })();
+      return;
+    }
     fetch(`/api/ai/${kind}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -156,7 +223,7 @@ export function AiPreviewDialog({
       .catch(() => {
         if (mounted.current) setState({ status: "error", message: "네트워크 오류로 AI를 부르지 못했어요" });
       });
-  }, [kind, mapId, nodeId, attempt, search]);
+  }, [kind, mapId, nodeId, attempt, search, batch]);
 
   const start = () => {
     // 실행 / 다시 시도 unmount once clicked; keep focus in the dialog so Esc still closes it.
@@ -192,15 +259,25 @@ export function AiPreviewDialog({
     if (result?.feature === "expand") {
       const ideas = result.ideas.filter((_, i) => picked[i]);
       if (ideas.length) onApply({ kind: "expand", ideas });
+    } else if (result?.feature === "organize" && result.mode === "split") {
+      onApply({ kind: "split", title: result.title, items: result.items, from: result.from });
     } else if (result?.feature === "organize") {
       onApply({ kind: "organize", items: result.items });
+    } else if (result?.feature === "batch") {
+      const parts = result.parts.flatMap((p) => (p.result ? [{ nodeId: p.id, apply: toApply(p.result) }] : []));
+      if (parts.length) onApply({ kind: "batch", parts });
     } else if (result?.feature === "reduce" && hasMerge) {
       onApply({ kind: "reduce", items: result.items });
     }
   }
 
   const hasMerge = result?.feature === "reduce" && result.items.some((i) => i.ids.length > 1);
-  const canApply = result?.feature === "organize" || hasMerge || (result?.feature === "expand" && picked.some(Boolean));
+  const canApply =
+    result?.feature === "organize" ||
+    hasMerge ||
+    (result?.feature === "batch" && result.parts.some((p) => p.result)) ||
+    (result?.feature === "expand" && picked.some(Boolean));
+  const failedParts = result?.feature === "batch" ? result.parts.filter((p) => !p.result).length : 0;
 
   return (
     <div className="fixed inset-0 z-50 grid place-items-end bg-foreground/25 p-0 sm:place-items-center sm:p-4" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -267,14 +344,23 @@ export function AiPreviewDialog({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-          {nodeLabel !== undefined && (
+          {batch && targets && (
+            <p className="mb-3 text-sm text-muted-foreground">
+              대상 가지: <span className="font-semibold text-foreground">{targets.length}개</span>
+            </p>
+          )}
+          {!batch && nodeLabel !== undefined && (
             <p className="mb-3 text-sm text-muted-foreground">
               대상 가지: <span className="font-semibold text-foreground">{nodeLabel || "(빈 노드)"}</span>
             </p>
           )}
           {state.status === "ready" && (
             <div data-testid="ai-ready" className="rounded-xl border border-border bg-card p-4 text-[0.9375rem]">
-              <p>{readyText(kind, nodeLabel)}</p>
+              <p>
+                {batch && targets
+                  ? `고른 가지 ${targets.length}개를 하나씩 AI로 정리해요(AI 호출 ${targets.length}번). 긴 글은 하위 가지로 나누고 가지 이름은 짧은 제목으로 바꿔요(원문은 메모에). 짧은 가지는 하위 항목을 묶어요.`
+                  : readyText(kind, nodeLabel)}
+              </p>
               {search && (
                 <div className="mt-3">
                   <p id="ai-category-label" className="mb-1.5 text-sm font-semibold">
@@ -319,7 +405,17 @@ export function AiPreviewDialog({
           {state.status === "loading" && (
             <p role="status" className="flex items-center gap-2 py-6 text-muted-foreground">
               <LoaderCircle aria-hidden className="size-5 animate-spin" />
-              AI가 생각하는 중…
+              AI가 생각하는 중…{progress && progress.of > 1 ? ` (${progress.at}/${progress.of})` : ""}
+            </p>
+          )}
+          {batch && (skipped > 0 || over > 0) && (
+            <p data-testid="batch-skipped" className="mb-3 text-sm text-muted-foreground">
+              {[
+                skipped > 0 && `하위 가지가 없는 짧은 가지 ${skipped}개는 건너뛰었어요.`,
+                over > 0 && `한 번에 ${MAX_BATCH}개까지만 정리해서 ${over}개는 건너뛰었어요.`,
+              ]
+                .filter(Boolean)
+                .join(" ")}
             </p>
           )}
           {state.status === "error" && (
@@ -373,7 +469,25 @@ export function AiPreviewDialog({
               웹 검색 결과로 만든 아이디어예요. 적용하면 출처 링크가 각 노드의 링크로 붙어요. 검색 결과에 없던 주소는 빼고 보여줘요.
             </p>
           )}
-          {result?.feature === "organize" && <OrganizePreview branch={nodeLabel ?? ""} items={result.items} />}
+          {result?.feature === "organize" && result.mode === "split" && <SplitPreview result={result} />}
+          {result?.feature === "organize" && result.mode !== "split" && <OrganizePreview branch={nodeLabel ?? ""} items={result.items} />}
+          {result?.feature === "batch" && (
+            <div className="space-y-3">
+              {result.parts.map((p) => (
+                <section key={p.id} data-testid="batch-part" aria-label={oneLine(p.label) || "(빈 노드)"}>
+                  {p.result?.mode === "split" ? (
+                    <SplitPreview result={p.result} />
+                  ) : p.result ? (
+                    <OrganizePreview branch={p.label} items={p.result.items} />
+                  ) : (
+                    <div role="alert" className="rounded-xl bg-destructive-soft p-3 text-[0.9375rem] text-destructive">
+                      <span className="font-semibold">{oneLine(p.label) || "(빈 노드)"}</span>: {p.error}
+                    </div>
+                  )}
+                </section>
+              ))}
+            </div>
+          )}
           {result?.feature === "reduce" && <ReducePreview branch={nodeLabel ?? ""} items={result.items} />}
           {result?.feature === "reduce" && (
             <p className="mt-3 text-sm text-muted-foreground">
@@ -385,13 +499,22 @@ export function AiPreviewDialog({
           {(result?.feature === "summarize" || result?.feature === "document") && (
             <pre className="rounded-xl border border-border bg-card p-3 font-sans text-[0.9375rem] leading-relaxed whitespace-pre-wrap">{text}</pre>
           )}
-          {result?.feature === "organize" && (
+          {result?.feature === "organize" && result.mode !== "split" && (
             <p className="mt-3 text-sm text-muted-foreground">적용하면 이 가지의 하위 항목이 위 구조로 바뀌어요. 원래 항목의 꾸미기·메모·댓글은 그대로 남고, 줄인 이름의 원문은 메모에 남아요.</p>
+          )}
+          {result?.feature === "organize" && result.mode === "split" && (
+            <p className="mt-3 text-sm text-muted-foreground">적용하면 위 항목이 이 가지의 하위 가지로 붙고, 가지 이름은 짧은 제목으로 바뀌어요. 원래 글은 메모에 「원문:」으로 남아요.</p>
+          )}
+          {result?.feature === "batch" && (
+            <p className="mt-3 text-sm text-muted-foreground">
+              적용하면 위 가지들이 한꺼번에 바뀌어요(되돌리기 한 번에 모두 돌아와요). 긴 글의 원문은 메모에 「원문:」으로 남아요.
+              {failedParts > 0 && ` 실패한 ${failedParts}개는 빼고 적용해요.`}
+            </p>
           )}
         </div>
 
         <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-border px-4 py-3">
-          {state.status === "error" && (
+          {(state.status === "error" || failedParts > 0) && (
             <button type="button" onClick={start} className={cn(btn, "text-foreground hover:bg-accent")}>
               다시 시도
             </button>
@@ -447,6 +570,38 @@ export function AiPreviewDialog({
         </div>
       </div>
     </div>
+  );
+}
+
+/** The batch apply for one part's server result. */
+function toApply(r: OrganizeResult | SplitResultBody): OrganizeApply {
+  return r.mode === "split" ? { kind: "split", title: r.title, items: r.items, from: r.from } : { kind: "organize", items: r.items };
+}
+
+const oneLine = (t: string) => t.replace(/\s+/g, " ").trim();
+
+/** Long text split into branches: "원래 글 → 짧은 제목", then the new sub-branches. */
+function SplitPreview({ result }: { result: SplitResult }) {
+  return (
+    <ul aria-label="나눈 구조" className="space-y-0.5 rounded-xl border border-border bg-card p-3">
+      <li data-testid="split-title" className="text-[0.9375rem] leading-relaxed">
+        <span className="sr-only">제목 바꿈: </span>
+        <del className="line-clamp-3 text-muted-foreground">{oneLine(result.from)}</del>
+        <span aria-hidden className="mr-1 text-muted-foreground">
+          →
+        </span>
+        <span className="sr-only"> 에서 </span>
+        <ins className="font-semibold no-underline">{result.title}</ins>
+      </li>
+      {result.items.map((it, i) => (
+        <li key={i} data-testid="split-item" style={{ paddingLeft: `${(it.depth + 1) * 1.25}rem` }} className="text-[0.9375rem] leading-relaxed">
+          <span aria-hidden className="mr-1.5 text-muted-foreground">
+            •
+          </span>
+          {it.text}
+        </li>
+      ))}
+    </ul>
   );
 }
 
