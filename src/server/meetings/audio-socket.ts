@@ -69,6 +69,9 @@ const SEQ_SLACK = 60;
 const MAX_CHUNK_BYTES = 2 * BYTES_PER_SEC;
 const RETRY_FIRST_MS = 5_000;
 const RETRY_MAX_MS = 5 * 60_000;
+/** Consecutive assembly failures after which the meeting is set `failed` (freeing its concurrency slot); retries go on. */
+const FAIL_AFTER = 3;
+export const ASSEMBLY_RETRY_ERROR = "녹음 파일을 합치지 못했어요 — 다시 시도하는 중";
 
 interface State {
   id: string;
@@ -99,6 +102,8 @@ interface State {
   /** After a failed assembly: retry at this time (ms); the delay doubles up to 5 min. */
   retryAt: number | null;
   retryDelay: number;
+  /** Consecutive failed assembly attempts. */
+  failures: number;
   ending: boolean;
   /** Frames, finish and late re-assembly run one at a time per meeting. */
   queue: Promise<void>;
@@ -165,8 +170,9 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     return Math.max(0, Math.ceil(s.limitSec - (ms() - s.startedAt) / 1000));
   }
 
-  function publishStatus(s: State, status: MeetingStatus, progress = 0) {
+  function publishStatus(s: State, status: MeetingStatus, progress = 0, error?: string) {
     const e: MeetingEvent = { type: "status", status, progress, sttLive: s.sttLive, deviceConnected: !!s.socket };
+    if (error) e.error = error;
     if (s.mode === "recording") e.remainingSec = remainingSec(s);
     publish(s.id, e);
   }
@@ -201,6 +207,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       lostTail: false,
       retryAt: null,
       retryDelay: RETRY_FIRST_MS,
+      failures: 0,
       ending: false,
       queue: Promise.resolve(),
       segWrites: Promise.resolve(),
@@ -312,7 +319,12 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     if (live) await withTimeout(live.end().catch(() => {}), LIVE_END_TIMEOUT_MS);
     await s.segWrites;
     const last = Math.min(Math.max(clientLastSeq, s.highestStored), maxSeq(s));
-    await db.update(meeting).set({ endedAt: now(), lastSeq: last }).where(eq(meeting.id, s.id));
+    try {
+      await db.update(meeting).set({ endedAt: now(), lastSeq: last }).where(eq(meeting.id, s.id));
+    } catch (e) {
+      s.ending = false; // still recording: the next finish or lost-device tick tries again
+      throw e;
+    }
     s.mode = "finished";
     s.lastSeq = last;
     s.stopAt = null;
@@ -325,31 +337,53 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   }
 
   /**
-   * Builds audio.wav from 0..lastSeq, then `queued` + onRecordingFinished. A failure stays dirty and is
-   * retried by the ticker (with backoff) and on the next finish / socket close.
+   * Builds audio.wav from 0..lastSeq, then `queued` + onRecordingFinished. A failed attempt (assembly or
+   * the status update) stays dirty and is retried by the ticker (with backoff) and on the next finish /
+   * socket close. The first failure writes ASSEMBLY_RETRY_ERROR to the meeting; after FAIL_AFTER in a row
+   * the meeting becomes `failed` (no longer counts as a live recording). A later success requeues and
+   * clears the error.
    */
   async function assembleAndQueue(s: State) {
     if (s.mode !== "finished" || !s.lateDirty) return;
     s.lateDirty = false;
-    let wav: Awaited<ReturnType<typeof assembleWav>>;
     try {
-      wav = await assemble(s.id, s.lastSeq);
+      const wav = await assemble(s.id, s.lastSeq);
+      const hasGaps = s.lostTail || wav.missing.length > 0;
+      await db
+        .update(meeting)
+        .set({ status: "queued", progress: 0, error: null, durationMs: wav.durationMs, lastSeq: s.lastSeq, hasGaps })
+        .where(eq(meeting.id, s.id));
     } catch (e) {
       s.lateDirty = true;
+      s.failures += 1;
       s.retryAt = ms() + s.retryDelay;
-      console.error(`[meeting-audio] ${s.id} assemble failed; retry in ${s.retryDelay / 1000}s`, e);
+      console.error(
+        `[meeting-audio] ${s.id} assembly attempt ${s.failures} failed; retry in ${s.retryDelay / 1000}s`,
+        e,
+      );
       s.retryDelay = Math.min(s.retryDelay * 2, RETRY_MAX_MS);
+      await reportAssemblyFailure(s).catch((e2) => console.error(`[meeting-audio] ${s.id} failure report`, e2));
       return;
     }
+    s.failures = 0;
     s.retryAt = null;
     s.retryDelay = RETRY_FIRST_MS;
-    const hasGaps = s.lostTail || wav.missing.length > 0;
-    await db
-      .update(meeting)
-      .set({ status: "queued", progress: 0, error: null, durationMs: wav.durationMs, lastSeq: s.lastSeq, hasGaps })
-      .where(eq(meeting.id, s.id));
     publishStatus(s, "queued");
     onFinished(s.id);
+  }
+
+  async function reportAssemblyFailure(s: State) {
+    if (s.failures >= FAIL_AFTER) {
+      await db.update(meeting).set({ status: "failed", error: ASSEMBLY_RETRY_ERROR }).where(eq(meeting.id, s.id));
+      publishStatus(s, "failed", 0, ASSEMBLY_RETRY_ERROR);
+      return;
+    }
+    const [r] = await db
+      .update(meeting)
+      .set({ error: ASSEMBLY_RETRY_ERROR })
+      .where(eq(meeting.id, s.id))
+      .returning({ status: meeting.status, progress: meeting.progress });
+    if (r) publishStatus(s, r.status, r.progress, ASSEMBLY_RETRY_ERROR);
   }
 
   // ── frames ──────────────────────────────────────────────────────────────────────────────
@@ -454,7 +488,8 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       if (e instanceof AppError && e.code === "NOT_FOUND") return { code: CLOSE.NOT_FOUND, reason: "NOT_FOUND" };
       throw e;
     }
-    if (m.source !== "live" || m.status === "uploading" || m.status === "failed") {
+    // a meeting `failed` by repeated assembly errors still has state here and still takes late chunks
+    if (m.source !== "live" || m.status === "uploading" || (m.status === "failed" && !states.has(m.id))) {
       return { code: CLOSE.CONFLICT, reason: "NOT_RECORDING" };
     }
     return withLock(async () => {
@@ -605,6 +640,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   function statusEvent(m: Meeting): MeetingEvent {
     const s = states.get(m.id);
     const e: MeetingEvent = { type: "status", status: m.status, progress: m.progress, sttLive: m.sttLiveAvailable };
+    if (m.error) e.error = m.error;
     if (m.status === "recording") {
       e.deviceConnected = !!s?.socket;
       if (s) e.remainingSec = remainingSec(s);

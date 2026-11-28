@@ -10,7 +10,9 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { meeting, meetingSegment } from "@/server/db/schema";
 import { createMeeting } from "@/server/meetings/service";
-import { createMeetingAudioServer, type MeetingAudioHandle, type MeetingAudioDeps } from "@/server/meetings/audio-socket";
+import {
+  ASSEMBLY_RETRY_ERROR, createMeetingAudioServer, type MeetingAudioHandle, type MeetingAudioDeps,
+} from "@/server/meetings/audio-socket";
 import { signMeetingToken } from "@/server/meetings/audio-auth";
 import { createFakeSttClient, type LiveStt, type SttClient } from "@/server/meetings/stt-client";
 import { assembleWav, meetingDir, storeChunk } from "@/server/meetings/files";
@@ -361,6 +363,88 @@ describe("meeting audio socket", () => {
     const m = await row(id);
     expect(m.status).toBe("queued");
     expect(m.durationMs).toBe(1000);
+  });
+
+  it("repeated assembly failure marks failed, frees the slot, and a later success requeues", async () => {
+    let calls = 0;
+    await start({
+      assemble: async (id, last) => {
+        if (++calls <= 3) throw new Error("ENOSPC: no space left on device");
+        return assembleWav(id, last);
+      },
+    });
+    const id = await newMeeting("a");
+    const ev = events(id);
+    const c = await connect(id);
+    c.chunk(0);
+    await c.waitMsg(ackOf(0));
+    c.ws.send("finish:0");
+    await c.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    await waitFor(async () => (await row(id)).error === ASSEMBLY_RETRY_ERROR, 8000, "error written");
+    expect((await row(id)).status).toBe("recording");
+    await waitFor(() => ev.some((e) => e.type === "status" && e.error === ASSEMBLY_RETRY_ERROR), 8000, "error event");
+    clock += 5000;
+    await waitFor(() => calls === 2, 8000, "second attempt");
+    expect((await row(id)).status).toBe("recording");
+    clock += 10_000;
+    await waitFor(async () => (await row(id)).status === "failed", 8000, "failed after 3");
+    expect(calls).toBe(3);
+    expect((await row(id)).error).toBe(ASSEMBLY_RETRY_ERROR);
+    await waitFor(() => ev.some((e) => e.type === "status" && e.status === "failed"), 8000, "failed event");
+
+    // the slot is free: three more live meetings can start (maxConcurrent 3)
+    for (const t of ["b", "c", "d"]) {
+      const o = await connect(await newMeeting(t));
+      o.chunk(0);
+      await o.waitMsg(ackOf(0));
+    }
+
+    clock += 20_000;
+    await waitFor(() => finished.length === 1, 8000, "requeued after success");
+    expect(calls).toBe(4);
+    const m = await row(id);
+    expect(m.status).toBe("queued");
+    expect(m.error).toBeNull();
+    expect(m.durationMs).toBe(1000);
+  });
+
+  it("db update failure after assemble is retried", async () => {
+    let failQueued = 1;
+    const flaky = new Proxy(db, {
+      get(t, k) {
+        const v = Reflect.get(t, k);
+        if (k !== "update") return typeof v === "function" ? v.bind(t) : v;
+        return (tbl: Parameters<DB["update"]>[0]) => {
+          const b = t.update(tbl);
+          return new Proxy(b, {
+            get(bt, bk) {
+              const bv = Reflect.get(bt, bk);
+              if (bk === "set") {
+                return (vals: Record<string, unknown>) => {
+                  if (vals.status === "queued" && failQueued-- > 0) throw new Error("connection terminated");
+                  return (bv as (x: unknown) => unknown).call(bt, vals);
+                };
+              }
+              return typeof bv === "function" ? bv.bind(bt) : bv;
+            },
+          });
+        };
+      },
+    }) as DB;
+    await start({ db: flaky });
+    const id = await newMeeting();
+    const c = await connect(id);
+    c.chunk(0);
+    await c.waitMsg(ackOf(0));
+    c.ws.send("finish:0");
+    await c.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    await waitFor(async () => (await row(id)).error === ASSEMBLY_RETRY_ERROR, 8000, "first attempt failed");
+    expect(finished).toEqual([]);
+    clock += 5000;
+    await waitFor(() => finished.length === 1, 8000, "retried");
+    const m = await row(id);
+    expect(m.status).toBe("queued");
+    expect(m.error).toBeNull();
   });
 
   it("stops at the limit and queues the final pass", async () => {

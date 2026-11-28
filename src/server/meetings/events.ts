@@ -25,6 +25,8 @@ export type MeetingEvent =
       remainingSec?: number;
       /** false while a recording meeting has no audio socket ("녹음 기기 연결 끊김"). */
       deviceConnected?: boolean;
+      /** e.g. "녹음 파일을 합치지 못했어요 — 다시 시도하는 중" while audio assembly is being retried. */
+      error?: string;
     }
   | { type: "warn"; remainingSec: number }
   | { type: "interim"; report: MeetingReport };

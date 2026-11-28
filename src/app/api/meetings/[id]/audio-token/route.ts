@@ -22,7 +22,8 @@ export async function POST(req: Request, { params }: Ctx) {
     const db = getRuntime().db;
     const { meeting: m, access } = await getMeetingAccess(db, me, id);
     if (access !== "manage") throw new AppError("FORBIDDEN", "녹음할 권한이 없습니다");
-    if (m.source !== "live" || m.status === "uploading" || m.status === "failed") {
+    // `failed` stays allowed: late chunks may still complete a recording whose assembly failed
+    if (m.source !== "live" || m.status === "uploading") {
       throw new AppError("VALIDATION", "녹음할 수 없는 회의입니다");
     }
     const { warnSec } = await liveLimits(db);
