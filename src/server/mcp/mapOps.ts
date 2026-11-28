@@ -1,10 +1,12 @@
 import type * as Y from "yjs";
 import { AppError } from "@/server/errors";
-import { addChild, deleteSubtree, getTree, moveNode, type NodeData, type TreeNode } from "@/lib/mindmap/doc";
+import { addChildWithOrder, deleteSubtree, getTree, moveNode, type NodeData, type TreeNode } from "@/lib/mindmap/doc";
 import { parseOutline, type OutlineItem } from "@/lib/mindmap/outline";
 
 /** At most this many branches per add_branches / create_map call. */
 export const MAX_BRANCHES = 500;
+/** add_branches / create_map refuse to grow a map beyond this many nodes. */
+export const MAX_MAP_NODES = 5_000;
 export const MAX_TEXT = 2_000;
 export const MAX_NOTE = 20_000;
 const MAX_OUTLINE_CHARS = 1_000_000;
@@ -147,18 +149,33 @@ function requireReachable(nodes: Map<string, FlatNode>, id: unknown): FlatNode {
  * before writing. Returns the created nodes in outline order.
  */
 export function addOutline(doc: Y.Doc, parentId: string, items: OutlineItem[]): { id: string; text: string; parentId: string }[] {
-  requireReachable(reachable(doc), parentId);
+  const nodes = reachable(doc);
+  requireReachable(nodes, parentId);
   if (items.length > MAX_BRANCHES) {
     throw new AppError("LIMIT", `한 번에 추가할 수 있는 가지는 최대 ${MAX_BRANCHES}개예요`);
   }
+  const total = doc.getMap("nodes").size; // every stored node, reachable or not
+  if (total + items.length > MAX_MAP_NODES) {
+    throw new AppError(
+      "LIMIT",
+      `맵 하나의 가지는 최대 ${MAX_MAP_NODES}개예요 (지금 ${total}개, 추가하려는 것 ${items.length}개). 맵을 나누거나 가지를 줄여 주세요`,
+    );
+  }
   const created: { id: string; text: string; parentId: string }[] = [];
+  // Orders are tracked here (one sibling scan, not one per new node): appended after the
+  // parent's current last child, new nodes' children numbered 1, 2, …
+  let last = -Infinity;
+  for (const n of nodes.values()) if (n.parentId === parentId && n.order > last) last = n.order;
+  const nextOrder = new Map<string, number>([[parentId, last === -Infinity ? 1 : last + 1]]);
   doc.transact(() => {
     const stack: string[] = [parentId]; // stack[d] = latest node at outline depth d - 1
     for (const item of items) {
       const depth = Math.min(item.depth + 1, stack.length);
       stack.length = depth;
       const parent = stack[depth - 1];
-      const id = addChild(doc, parent, item.text);
+      const order = nextOrder.get(parent) ?? 1;
+      nextOrder.set(parent, order + 1);
+      const id = addChildWithOrder(doc, parent, item.text, order);
       stack[depth] = id;
       created.push({ id, text: item.text, parentId: parent });
     }
@@ -166,11 +183,26 @@ export function addOutline(doc: Y.Doc, parentId: string, items: OutlineItem[]): 
   return created;
 }
 
-export function applyUpdate(doc: Y.Doc, id: string, patch: { text?: unknown; note?: unknown }): void {
+/**
+ * Writes text and/or note. With `expectedText`, refuses (before writing) when the node's
+ * current text differs, so a person's edit made after Claude read the map is not overwritten.
+ */
+export function applyUpdate(
+  doc: Y.Doc,
+  id: string,
+  patch: { text?: unknown; note?: unknown; expectedText?: unknown },
+): void {
   const text = patch.text === undefined ? undefined : validText(patch.text);
   const note = patch.note === undefined ? undefined : validNote(patch.note);
   if (text === undefined && note === undefined) throw new AppError("VALIDATION", "바꿀 text나 note를 주세요");
-  requireReachable(reachable(doc), id);
+  const node = requireReachable(reachable(doc), id);
+  if (patch.expectedText !== undefined && node.text !== patch.expectedText) {
+    const now = node.text.length > 60 ? `${node.text.slice(0, 60)}…` : node.text;
+    throw new AppError(
+      "CONFLICT",
+      `그 사이에 가지 글이 바뀌었어요 (지금: "${now}"). 덮어쓰지 않았어요. read_map으로 다시 읽고 고쳐 주세요`,
+    );
+  }
   const m = (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(id)!;
   doc.transact(() => {
     if (text !== undefined && m.get("text") !== text) m.set("text", text);

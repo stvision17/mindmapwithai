@@ -3,15 +3,70 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { DB } from "@/server/db/client";
 import type { CollabHandle } from "@/server/runtime";
 import { resolveToken } from "@/server/services/apiTokens";
-import { buildMcpServer } from "./tools";
+import { pathOf } from "@/server/requestPath";
+import { buildMcpServer, type KeyedQueue } from "./tools";
 
 export const MCP_PATH = "/mcp";
 export const RATE_LIMIT_PER_MINUTE = 60;
 const WINDOW_MS = 60_000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
+/** Never throws, even on a malformed request target (see pathOf). */
 export function isMcpRequest(req: IncomingMessage): boolean {
-  return new URL(req.url ?? "/", "http://localhost").pathname === MCP_PATH;
+  return pathOf(req) === MCP_PATH;
+}
+
+/**
+ * Runs jobs one after another per key (map id), so concurrent MCP writes to one map do not
+ * pile up full-document encodes. A failed job does not block the next one.
+ */
+export function createKeyedQueue(): KeyedQueue & { size(): number } {
+  const tails = new Map<string, Promise<unknown>>();
+  return {
+    run<T>(key: string, job: () => Promise<T>): Promise<T> {
+      const prev = tails.get(key) ?? Promise.resolve();
+      const result = prev.then(job, job);
+      const tail = result.catch(() => {});
+      tails.set(key, tail);
+      void tail.then(() => {
+        if (tails.get(key) === tail) tails.delete(key);
+      });
+      return result;
+    },
+    size: () => tails.size,
+  };
+}
+
+class BodyError extends Error {
+  constructor(
+    readonly status: number,
+    readonly rpcCode: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** Reads and parses the JSON body; refuses oversized bodies, invalid JSON and batches. */
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY_BYTES) throw new BodyError(413, -32600, "요청 본문이 너무 커요 (최대 2MB)");
+    chunks.push(chunk as Buffer);
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new BodyError(400, -32700, "요청 본문이 올바른 JSON이 아니에요");
+  }
+  if (Array.isArray(body)) {
+    // One message per POST keeps the per-token rate limit a limit on tool calls.
+    throw new BodyError(400, -32600, "여러 요청을 한 번에(배치) 보낼 수 없어요. 요청은 하나씩 보내 주세요");
+  }
+  return body;
 }
 
 export interface McpHandlerDeps {
@@ -66,10 +121,12 @@ function bearer(req: IncomingMessage): string | null {
 /**
  * HTTP entry for `/mcp` (served by server.ts before Next, so proxy.ts never sees it).
  * Stateless Streamable HTTP: a fresh MCP server and transport per POST, no session id.
- * Order: Origin → 403, bearer → 401, rate limit → 429, non-POST → 405.
+ * Order: Origin → 403, bearer → 401, rate limit → 429, non-POST → 405, then the body:
+ * over 2 MB → 413, invalid JSON → 400, a JSON-RPC batch (array) → 400.
  */
 export function createMcpHandler(deps: McpHandlerDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const limiter = createRateLimiter(deps.limitPerMinute ?? RATE_LIMIT_PER_MINUTE, deps.now ?? Date.now);
+  const writeQueue = createKeyedQueue();
 
   return async (req, res) => {
     try {
@@ -101,8 +158,22 @@ export function createMcpHandler(deps: McpHandlerDeps): (req: IncomingMessage, r
         sendJson(res, 405, rpcError(-32000, "POST만 지원해요"), { allow: "POST" });
         return;
       }
+      let body: unknown;
+      try {
+        body = await readJsonBody(req);
+      } catch (err) {
+        if (!(err instanceof BodyError)) throw err;
+        sendJson(res, err.status, rpcError(err.rpcCode, err.message));
+        return;
+      }
 
-      const server = buildMcpServer({ db: deps.db, collab: deps.getCollab(), tokenId: who.tokenId, userId: who.userId });
+      const server = buildMcpServer({
+        db: deps.db,
+        collab: deps.getCollab(),
+        tokenId: who.tokenId,
+        userId: who.userId,
+        writeQueue,
+      });
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
@@ -113,7 +184,7 @@ export function createMcpHandler(deps: McpHandlerDeps): (req: IncomingMessage, r
         void server.close();
       });
       await server.connect(transport);
-      await transport.handleRequest(req, res);
+      await transport.handleRequest(req, res, body);
     } catch (err) {
       console.error("[mcp] request failed:", err instanceof Error ? err.message : err);
       sendJson(res, 500, rpcError(-32603, "서버 오류로 요청을 처리하지 못했어요"));

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
+import { connect as netConnect } from "node:net";
 import type { AddressInfo } from "node:net";
 import { and, eq } from "drizzle-orm";
 import * as Y from "yjs";
@@ -10,7 +11,8 @@ import { map, mapVersion, project, projectMember } from "@/server/db/schema";
 import { createAuth } from "@/server/auth/auth";
 import { createMap } from "@/server/services/maps";
 import { issueToken } from "@/server/services/apiTokens";
-import { addChild, getTree, updateNode, type TreeNode } from "@/lib/mindmap/doc";
+import { addChild, addChildWithOrder, getTree, updateNode, type TreeNode } from "@/lib/mindmap/doc";
+import { MAX_MAP_NODES } from "@/server/mcp/mapOps";
 import { createMcpHandler, isMcpRequest } from "@/server/mcp/handler";
 import { createTestDb } from "../helpers/testDb";
 import { createProjectFor, createUser } from "../helpers/fixtures";
@@ -117,6 +119,43 @@ describe("/mcp transport guards", () => {
   it("403 when the request carries an Origin header", async () => {
     const r = await rawPost({ authorization: `Bearer ${editorToken}`, origin: "http://evil.example" });
     expect(r.status).toBe(403);
+  });
+
+  it("survives malformed request targets on a raw socket (no ERR_INVALID_URL crash)", async () => {
+    const port = (http.address() as AddressInfo).port;
+    const send = (line: string) =>
+      new Promise<string>((resolve, reject) => {
+        const sock = netConnect(port, "127.0.0.1", () => sock.write(`${line}\r\nHost: x\r\nConnection: close\r\n\r\n`));
+        let out = "";
+        sock.on("data", (d) => (out += d.toString()));
+        sock.on("end", () => resolve(out));
+        sock.on("close", () => resolve(out));
+        sock.on("error", reject);
+      });
+    for (const line of ["GET // HTTP/1.1", "GET /\\ HTTP/1.1", "GET //x:99999/ HTTP/1.1", "POST //x:99999/mcp HTTP/1.1"]) {
+      expect(await send(line), line).toMatch(/^HTTP\/1\.1 \d{3}/);
+    }
+    // still serving
+    expect((await rawPost({})).status).toBe(401);
+  });
+
+  it("rejects JSON-RPC batches and invalid JSON", async () => {
+    const batch = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${editorToken}` },
+      body: JSON.stringify([
+        { jsonrpc: "2.0", id: 1, method: "ping" },
+        { jsonrpc: "2.0", id: 2, method: "ping" },
+      ]),
+    });
+    expect(batch.status).toBe(400);
+    expect(JSON.stringify(await batch.json())).toMatch(/하나씩/);
+    const junk = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${editorToken}` },
+      body: "{not json",
+    });
+    expect(junk.status).toBe(400);
   });
 
   it("rate-limits the 61st request in a minute per token", async () => {
@@ -335,6 +374,59 @@ describe("/mcp tools", () => {
     expect(titles).not.toContain("몰래");
     expect(titles).not.toContain("큰 맵");
   });
+
+  it(`refuses add_branches that would grow the map beyond ${MAX_MAP_NODES} nodes`, async () => {
+    await env.handle.editMap(mapId, { userId: owner.id, kind: "ai" }, (doc) => {
+      const root = rootOf(doc);
+      for (let i = 1; i < MAX_MAP_NODES - 1; i++) addChildWithOrder(doc, root, `n${i}`, i);
+    }); // MAX_MAP_NODES - 1 nodes
+    const c = await connect(editorToken);
+    const { rootId } = await callJson<{ rootId: string }>(c, "read_map", { mapId });
+    const r = await call(c, "add_branches", { mapId, parentId: rootId, outline: "- a\n- b" });
+    expect(r.isError).toBe(true);
+    expect(r.content[0].text).toMatch(/5000/);
+    await callJson(c, "add_branches", { mapId, parentId: rootId, outline: "- last" });
+  }, 60_000);
+
+  it("update_branch with expectedText refuses when the text changed meanwhile", async () => {
+    const c = await connect(editorToken);
+    const { rootId } = await callJson<{ rootId: string }>(c, "read_map", { mapId });
+    const { added } = await callJson<{ added: { id: string }[] }>(c, "add_branches", { mapId, parentId: rootId, outline: "- 원래" });
+    const id = added[0].id;
+    await env.handle.editMap(mapId, { userId: owner.id, kind: "ai" }, (doc) => updateNode(doc, id, { text: "사람이 고침" }));
+    const stale = await call(c, "update_branch", { mapId, id, text: "Claude 글", expectedText: "원래" });
+    expect(stale.isError).toBe(true);
+    expect(stale.content[0].text).toMatch(/바뀌었/);
+    expect(find(getTree(await storedDoc(mapId)), "사람이 고침")).toBeTruthy();
+    await callJson(c, "update_branch", { mapId, id, text: "Claude 글", expectedText: "사람이 고침" });
+    expect(find(getTree(await storedDoc(mapId)), "Claude 글")).toBeTruthy();
+  }, 20_000);
+
+  it("delete_branch reuses a recent 'Claude 삭제 전' version of the same map", async () => {
+    const c = await connect(editorToken);
+    const { rootId } = await callJson<{ rootId: string }>(c, "read_map", { mapId });
+    const { added } = await callJson<{ added: { id: string }[] }>(c, "add_branches", { mapId, parentId: rootId, outline: "- X\n- Y" });
+    const first = await callJson<{ versionId: string }>(c, "delete_branch", { mapId, id: added[0].id });
+    const second = await callJson<{ versionId: string }>(c, "delete_branch", { mapId, id: added[1].id });
+    expect(second.versionId).toBe(first.versionId);
+    const versions = await db.select().from(mapVersion).where(and(eq(mapVersion.mapId, mapId), eq(mapVersion.label, "Claude 삭제 전")));
+    expect(versions).toHaveLength(1);
+    // the kept version is the state before the first delete: both X and Y are in it
+    const d = new Y.Doc();
+    Y.applyUpdate(d, versions[0].snapshot);
+    expect(find(getTree(d), "X") && find(getTree(d), "Y")).toBeTruthy();
+    // a branch added after that version is not in it → a new version, so Z stays recoverable
+    const { added: z } = await callJson<{ added: { id: string }[] }>(c, "add_branches", { mapId, parentId: rootId, outline: "- Z" });
+    const third = await callJson<{ versionId: string }>(c, "delete_branch", { mapId, id: z[0].id });
+    expect(third.versionId).not.toBe(first.versionId);
+    // older than 60 s → a new version even when it would hold the subtree
+    await db.update(mapVersion).set({ createdAt: new Date(Date.now() - 61_000) }).where(eq(mapVersion.mapId, mapId));
+    const { added: w } = await callJson<{ added: { id: string }[] }>(c, "add_branches", { mapId, parentId: rootId, outline: "- W\n- V" });
+    const fourth = await callJson<{ versionId: string }>(c, "delete_branch", { mapId, id: w[0].id });
+    expect([first.versionId, third.versionId]).not.toContain(fourth.versionId);
+    const fifth = await callJson<{ versionId: string }>(c, "delete_branch", { mapId, id: w[1].id });
+    expect(fifth.versionId).toBe(fourth.versionId);
+  }, 30_000);
 
   it("a trashed map is refused, even for an admin", async () => {
     const admin = await createUser(db, { username: `adm_${Math.random().toString(36).slice(2, 7)}`, role: "admin" });

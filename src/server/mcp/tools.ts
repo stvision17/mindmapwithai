@@ -1,10 +1,10 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { DB } from "@/server/db/client";
-import { map, mcpSnapshot, project, user } from "@/server/db/schema";
+import { map, mapVersion, mcpSnapshot, project, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import type { CollabHandle } from "@/server/runtime";
 import { can, getMapAccess, type Action } from "@/server/authz/permissions";
@@ -29,12 +29,37 @@ import {
 } from "./mapOps";
 
 export const DELETE_VERSION_LABEL = "Claude 삭제 전";
+/** A delete_branch within this window reuses the map's last "Claude 삭제 전" version. */
+export const DELETE_VERSION_REUSE_MS = 60_000;
+
+/** Serialises jobs per key (see createKeyedQueue in handler.ts). */
+export interface KeyedQueue {
+  run<T>(key: string, job: () => Promise<T>): Promise<T>;
+}
 
 export interface McpContext {
   db: DB;
   collab: CollabHandle | null;
   tokenId: string;
   userId: string;
+  /** Shared across requests: MCP writes to one map run one at a time. */
+  writeQueue?: KeyedQueue;
+}
+
+const direct: KeyedQueue = { run: (_key, job) => job() };
+
+/** True when the stored version contains every node of `nodes` with the same text and note. */
+function versionHolds(snapshot: Uint8Array, nodes: Snapshot): boolean {
+  const d = new Y.Doc();
+  try {
+    Y.applyUpdate(d, snapshot);
+    const kept = snapshotFromFlat(flattenTree(d));
+    return Object.entries(nodes).every(([id, n]) => kept[id]?.text === n.text && kept[id]?.note === n.note);
+  } catch {
+    return false;
+  } finally {
+    d.destroy();
+  }
 }
 
 const HANGUL = /[가-힣]/;
@@ -82,6 +107,9 @@ export function buildMcpServer(ctx: McpContext): McpServer {
     if (!ctx.collab) throw new AppError("CONFLICT", "실시간 편집 서버가 아직 준비되지 않았어요. 잠시 뒤 다시 시도하세요");
     return ctx.collab;
   };
+  const queue = ctx.writeQueue ?? direct;
+  /** One MCP write to a map at a time (queued per map id). */
+  const edit = (mapId: string, fn: (doc: Y.Doc) => void) => queue.run(mapId, () => collab().editMap(mapId, actor, fn));
 
   /** The map must exist, not be in the trash (nor its project), and the owner must have `action`. */
   async function liveMap(mapId: string, action: Action): Promise<{ title: string }> {
@@ -151,8 +179,10 @@ export function buildMcpServer(ctx: McpContext): McpServer {
     { name: "stvision-mindmap", version: "1.0.0" },
     {
       instructions:
-        "STVISION 마인드맵을 읽고 고치는 도구입니다. 권한은 토큰 주인과 같습니다. 가지를 고치기 전에 read_map으로 id를 확인하고, " +
-        "사용자가 바꾼 것만 보려면 map_changes를 쓰세요. 개요(outline)는 '- 글' 한 줄에 가지 하나, 한 단계마다 공백 두 칸 들여쓰기입니다.",
+        "STVISION 마인드맵을 읽고 고치는 도구입니다. 권한은 토큰 주인과 같습니다. 가지를 고치기 전에 read_map으로 id를 확인하세요. " +
+        "map_changes는 이 토큰이 마지막으로 읽은 뒤 바뀐 모든 가지를 줍니다. 이 토큰으로 한 편집도 포함되며 editedKind \"ai\"로 보이고, " +
+        "사람이 고친 것은 editedKind \"human\"입니다. update_branch에는 읽었을 때의 글을 expectedText로 주는 것을 권장합니다(그 사이 사람이 고쳤으면 거절). " +
+        "개요(outline)는 '- 글' 한 줄에 가지 하나, 한 단계마다 공백 두 칸 들여쓰기입니다.",
     },
   );
 
@@ -207,6 +237,7 @@ export function buildMcpServer(ctx: McpContext): McpServer {
     {
       description:
         "이 토큰이 이 맵을 마지막으로 읽은(read_map / map_changes) 뒤 바뀐 가지: added, updated(글·메모), moved(옮긴 가지만, 하위는 제외), deleted. " +
+        "사람의 편집만이 아니라 이 토큰으로 한 편집(add_branches 등)도 포함된다. 그런 가지는 editedKind \"ai\", 사람이 고친 가지는 \"human\"이다. " +
         "처음이면 firstRead와 전체 가지를 준다. 호출하면 기준 시점이 지금으로 바뀐다.",
       inputSchema: { mapId: idArg("mapId") },
     },
@@ -266,7 +297,7 @@ export function buildMcpServer(ctx: McpContext): McpServer {
       await liveMap(mapId, "edit");
       const items = parseBranchOutline(outline);
       let added: { id: string; text: string; parentId: string }[] = [];
-      await collab().editMap(mapId, actor, (doc) => {
+      await edit(mapId, (doc) => {
         added = addOutline(doc, parentId, items);
       });
       return { added };
@@ -276,20 +307,28 @@ export function buildMcpServer(ctx: McpContext): McpServer {
   server.registerTool(
     "update_branch",
     {
-      description: "가지의 글(text)이나 메모(note)를 바꾼다. 주지 않은 항목은 그대로.",
+      description:
+        "가지의 글(text)이나 메모(note)를 바꾼다. 주지 않은 항목은 그대로. " +
+        "권장: expectedText에 read_map에서 읽은 그 가지의 글을 주면, 그 사이 사람이 글을 바꿨을 때 덮어쓰지 않고 거절한다(그러면 다시 읽고 고칠 것). " +
+        "제목(depth 0) 가지의 글을 바꿔도 맵 목록의 맵 이름은 바뀌지 않는다(웹 편집과 같음).",
       inputSchema: {
         mapId: idArg("mapId"),
         id: idArg("id"),
         text: z.string({ error: "text는 문자열이어야 해요" }).optional(),
         note: z.string({ error: "note는 문자열이어야 해요" }).optional(),
+        expectedText: z.string({ error: "expectedText는 문자열이어야 해요" }).optional(),
       },
     },
-    run("update_branch", async ({ mapId, id, text, note }: { mapId: string; id: string; text?: string; note?: string }) => {
-      await liveMap(mapId, "edit");
-      if (text === undefined && note === undefined) throw new AppError("VALIDATION", "바꿀 text나 note를 주세요");
-      await collab().editMap(mapId, actor, (doc) => applyUpdate(doc, id, { text, note }));
-      return { updated: id };
-    }),
+    run(
+      "update_branch",
+      async ({ mapId, id, text, note, expectedText }: { mapId: string; id: string; text?: string; note?: string; expectedText?: string }) => {
+        await liveMap(mapId, "edit");
+        if (text === undefined && note === undefined) throw new AppError("VALIDATION", "바꿀 text나 note를 주세요");
+        // the check runs inside the edit, against the live doc, before any write
+        await edit(mapId, (doc) => applyUpdate(doc, id, { text, note, expectedText }));
+        return { updated: id };
+      },
+    ),
   );
 
   server.registerTool(
@@ -307,7 +346,7 @@ export function buildMcpServer(ctx: McpContext): McpServer {
       "move_branch",
       async ({ mapId, id, newParentId, index }: { mapId: string; id: string; newParentId: string; index?: number }) => {
         await liveMap(mapId, "edit");
-        await collab().editMap(mapId, actor, (doc) => applyMove(doc, id, newParentId, index));
+        await edit(mapId, (doc) => applyMove(doc, id, newParentId, index));
         return { moved: id, newParentId };
       },
     ),
@@ -321,20 +360,41 @@ export function buildMcpServer(ctx: McpContext): McpServer {
     },
     run("delete_branch", async ({ mapId, id }: { mapId: string; id: string }) => {
       await liveMap(mapId, "edit");
-      const { doc, state } = await loadDoc(mapId);
-      let removedCount: number;
-      try {
-        checkDeletable(doc, id);
-        const flat = flattenTree(doc);
-        const under = new Set([id]);
-        for (const n of flat) if (n.parentId && under.has(n.parentId)) under.add(n.id); // pre-order: parents first
-        removedCount = under.size;
-      } finally {
-        doc.destroy();
-      }
-      const version = await insertVersion(db, { mapId, createdBy: userId, label: DELETE_VERSION_LABEL, snapshot: state });
-      await collab().editMap(mapId, actor, (live) => applyDelete(live, id));
-      return { deleted: id, removedCount, versionId: version.id, versionLabel: DELETE_VERSION_LABEL };
+      const live = collab();
+      // the whole read → version → delete sequence runs in the map's write queue
+      return queue.run(mapId, async () => {
+        const { doc, state } = await loadDoc(mapId);
+        let doomed: Snapshot;
+        try {
+          checkDeletable(doc, id);
+          const flat = flattenTree(doc);
+          const under = new Set([id]);
+          for (const n of flat) if (n.parentId && under.has(n.parentId)) under.add(n.id); // pre-order: parents first
+          doomed = snapshotFromFlat(flat.filter((n) => under.has(n.id)));
+        } finally {
+          doc.destroy();
+        }
+        const removedCount = Object.keys(doomed).length;
+        // A burst of deletes keeps one version (the state before the first of them), but only
+        // when that version still holds the whole subtree being deleted, as it is now.
+        const [candidate] = await db
+          .select({ id: mapVersion.id, snapshot: mapVersion.snapshot })
+          .from(mapVersion)
+          .where(
+            and(
+              eq(mapVersion.mapId, mapId),
+              eq(mapVersion.label, DELETE_VERSION_LABEL),
+              gt(mapVersion.createdAt, new Date(Date.now() - DELETE_VERSION_REUSE_MS)),
+            ),
+          )
+          .orderBy(desc(mapVersion.createdAt))
+          .limit(1);
+        const recent = candidate && versionHolds(candidate.snapshot, doomed) ? candidate : undefined;
+        const versionId =
+          recent?.id ?? (await insertVersion(db, { mapId, createdBy: userId, label: DELETE_VERSION_LABEL, snapshot: state })).id;
+        await live.editMap(mapId, actor, (d) => applyDelete(d, id));
+        return { deleted: id, removedCount, versionId, versionLabel: DELETE_VERSION_LABEL, versionReused: !!recent };
+      });
     }),
   );
 
@@ -359,12 +419,12 @@ export function buildMcpServer(ctx: McpContext): McpServer {
       });
       let rootId = "";
       let added: { id: string; text: string; parentId: string }[] = [];
-      await live.editMap(row.id, actor, (doc) => {
+      await queue.run(row.id, () => live.editMap(row.id, actor, (doc) => {
         rootId = doc.getMap("meta").get("rootId") as string;
         // layout is not a stamped key: the root keeps no AI stamp
         (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(rootId)?.set("layout", "right");
         if (items.length) added = addOutline(doc, rootId, items);
-      });
+      }));
       return { mapId: row.id, title: row.title, projectId: row.projectId, rootId, added };
     }),
   );
