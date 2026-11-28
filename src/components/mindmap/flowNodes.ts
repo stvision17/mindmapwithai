@@ -56,6 +56,10 @@ const NODE_KEYS: (keyof NodeData)[] = [
   "link",
   "imageUrl",
   "checked",
+  "editedBy",
+  "editedKind",
+  "editedAt",
+  "layout",
 ];
 
 function sameNodeData(a: NodeData, b: NodeData): boolean {

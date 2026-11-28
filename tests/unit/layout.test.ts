@@ -17,6 +17,10 @@ function node(id: string, children: TreeNode[] = [], collapsed = false): TreeNod
     link: null,
     imageUrl: null,
     checked: null,
+    editedBy: null,
+    editedKind: null,
+    editedAt: null,
+    layout: null,
     children,
   };
 }

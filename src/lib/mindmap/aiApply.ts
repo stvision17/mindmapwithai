@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { AppError } from "@/server/errors";
-import { addChild, deleteSubtree, getTree, moveNode, updateNode, type TreeNode } from "./doc";
+import { addChild, deleteSubtree, getTree, markAi, moveNode, updateNode, type TreeNode } from "./doc";
 import { findInTree } from "./outline";
 import { safeLink } from "./links";
 
@@ -10,7 +10,8 @@ export type ExpandIdea = { text: string; link?: string };
 /**
  * 가지 늘리기: adds each idea as a child of `parentId`, in order. A link is set only when it
  * is http(s) (checked again here: the result came through the browser). Call inside one
- * transaction.
+ * transaction. Every node it writes gets the AI mark (src/lib/mindmap/doc.ts AI_MARK); the
+ * same holds for applyOrganize and applyReduce.
  */
 export function applyExpand(doc: Y.Doc, parentId: string, ideas: (string | ExpandIdea)[]): string[] {
   const ids: string[] = [];
@@ -20,6 +21,7 @@ export function applyExpand(doc: Y.Doc, parentId: string, ideas: (string | Expan
       const id = addChild(doc, parentId, text);
       const safe = safeLink(link);
       if (safe) updateNode(doc, id, { link: safe });
+      markAi(doc, id);
       ids.push(id);
     }
   });
@@ -93,6 +95,7 @@ export function applyOrganize(doc: Y.Doc, branchId: string, items: OrganizeItem[
         }
         id = addChild(doc, parentId, text);
       }
+      markAi(doc, id); // moved, relabelled or new
       placed.add(id);
       stack.push(id);
     }
@@ -171,6 +174,7 @@ export function applyReduce(doc: Y.Doc, branchId: string, items: ReduceItem[]): 
       for (const id of live) used.add(id);
       const [sid, ...rest] = live;
       moveNode(doc, sid, parentId, Number.MAX_SAFE_INTEGER);
+      markAi(doc, sid);
       for (const id of rest) survivorOf.set(id, sid);
       if (rest.length) merges.push({ survivor: inside.get(sid)!, text: norm(item.text), merged: rest.map((id) => inside.get(id)!) });
       stack.push(sid);
@@ -193,7 +197,10 @@ export function applyReduce(doc: Y.Doc, branchId: string, items: ReduceItem[]): 
     index(tree);
     for (const [gone, sid] of survivorOf) {
       for (const c of byId.get(gone)?.children ?? []) {
-        if (!survivorOf.has(c.id)) moveNode(doc, c.id, sid, Number.MAX_SAFE_INTEGER);
+        if (!survivorOf.has(c.id)) {
+          moveNode(doc, c.id, sid, Number.MAX_SAFE_INTEGER);
+          markAi(doc, c.id);
+        }
       }
     }
     for (const gone of survivorOf.keys()) {
