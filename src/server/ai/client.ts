@@ -29,6 +29,12 @@ export interface AiRequest<T> {
   schema: z.ZodType<T>;
   effort: AiEffort;
   maxTokens?: number;
+  /**
+   * Per-request SDK options (absent = the client defaults: 120 s, 2 retries). Long requests such as the meeting
+   * final report set a longer timeout and fewer retries; the CLI uses `timeoutMs` as its own limit too.
+   */
+  timeoutMs?: number;
+  maxRetries?: number;
   /** Called once per model call with its token usage (also when the result is later rejected). */
   onUsage?: (u: AiUsage) => void;
 }
@@ -257,6 +263,13 @@ export function createAnthropicAiClient(
       };
       // No `thinking`/`temperature`: adaptive thinking is the default on these models and
       // sampling parameters are rejected. Depth is set with effort.
+      const options =
+        req.timeoutMs !== undefined || req.maxRetries !== undefined
+          ? {
+              ...(req.timeoutMs !== undefined ? { timeout: req.timeoutMs } : {}),
+              ...(req.maxRetries !== undefined ? { maxRetries: req.maxRetries } : {}),
+            }
+          : undefined;
       const res = (
         FALLBACK_MODELS.has(req.model)
           ? await sdk.beta.messages.parse({
@@ -264,11 +277,11 @@ export function createAnthropicAiClient(
               betas: [FALLBACK_BETA],
               fallbacks: "default",
               output_config: { effort: req.effort, format: betaZodOutputFormat(req.schema) },
-            } satisfies Anthropic.Beta.Messages.MessageCreateParamsNonStreaming)
+            } satisfies Anthropic.Beta.Messages.MessageCreateParamsNonStreaming, options)
           : await sdk.messages.parse({
               ...base,
               output_config: { effort: req.effort, format: zodOutputFormat(req.schema) },
-            } satisfies Anthropic.Messages.MessageCreateParamsNonStreaming)
+            } satisfies Anthropic.Messages.MessageCreateParamsNonStreaming, options)
       ) as ParsedMessage;
 
       req.onUsage?.(usageOf(res, req.model));

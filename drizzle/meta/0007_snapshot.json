@@ -1,5 +1,5 @@
 {
-  "id": "650210e9-4603-4f98-a3b8-7ddda8c67dfd",
+  "id": "bbcab2b1-efc2-432e-b13f-fa02966375ef",
   "prevId": "c666d89e-75e1-4630-b484-7ca193b974dc",
   "version": "7",
   "dialect": "postgresql",
@@ -1138,6 +1138,12 @@
         "map_id": {
           "name": "map_id",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "map_linked_at": {
+          "name": "map_linked_at",
+          "type": "timestamp",
           "primaryKey": false,
           "notNull": false
         },

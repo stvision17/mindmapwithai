@@ -19,13 +19,13 @@ import type { AiClient, AiRequest } from "@/server/ai/client";
 import { FLAG_KEY, SPAN_KEY, getTree, type TreeNode } from "@/lib/mindmap/doc";
 import { createKeyedQueue } from "@/server/mcp/handler";
 import type { CollabHandle } from "@/server/runtime";
-import { createMeeting, deleteMeeting, getMeetingDetail } from "@/server/meetings/service";
+import { REPORT_LIMIT_MESSAGE, createMeeting, deleteMeeting, getMeetingDetail } from "@/server/meetings/service";
 import { createAnthropicAiClient } from "@/server/ai/client";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { ensureMeetingMap, meetingMapRow } from "@/server/meetings/map";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import {
-  AI_SPENT_NOTE, FinalSchema, InterimSchema, MAX_FINAL_REPORTS, MergeSchema, generateFinalReport, generateInterimReport,
+  AI_SPENT_NOTE, FINAL_MAX_RETRIES, FINAL_TIMEOUT_MS, FinalSchema, InterimSchema, MAX_FINAL_REPORTS, MergeSchema, generateFinalReport, generateInterimReport,
   hasInterimTimer, type MeetingAiDeps,
 } from "@/server/meetings/ai";
 import { writeMeetingMap } from "@/server/meetings/map-writer";
@@ -360,6 +360,98 @@ describe("meeting AI: reports", () => {
       expect(json).not.toMatch(/prefixItems|maxLength|minLength|"minimum"|"maximum"|maxItems|"minItems":[2-9]|oneOf/);
     }
     expect(seen).toHaveLength(3);
+  });
+
+  it("a final that fails every time stops after MAX attempts (fix I-1)", async () => {
+    const id = await newMeeting({ status: "done", source: "upload" });
+    await setFinals(id, [[0, 5_000, "예산", 0]]);
+    let calls = 0;
+    const failing: AiClient = {
+      async generate() {
+        calls++;
+        throw new Error("model down");
+      },
+    };
+    for (let i = 0; i < MAX_FINAL_REPORTS; i++) {
+      await expect(generateFinalReport(deps(failing), id)).rejects.toMatchObject({ code: "AI_FAILED" });
+    }
+    expect(calls).toBe(MAX_FINAL_REPORTS);
+    expect((await reportOf(id)).finalRuns).toBe(MAX_FINAL_REPORTS);
+    // boot requeue / late chunks run it again: no more model calls, a note for the done meeting
+    for (let i = 0; i < 2; i++) expect(await generateFinalReport(deps(failing), id)).toEqual({ note: REPORT_LIMIT_MESSAGE });
+    expect(calls).toBe(MAX_FINAL_REPORTS);
+  });
+
+  it("the final calls use their own timeout and retries; the interim keeps the defaults (fix I-2)", async () => {
+    const seen: { params: Record<string, unknown>; options?: Record<string, unknown> }[] = [];
+    const reply = async (params: Record<string, unknown>, options?: Record<string, unknown>) => {
+      seen.push({ params, options });
+      const parsed = String((params.messages as { content: string }[])[0].content).includes("<part_reports>")
+        ? { report: REPORT }
+        : { report: REPORT, review: [], delta: EMPTY_DELTA };
+      return { model: params.model, stop_reason: "end_turn", parsed_output: parsed, usage: {} };
+    };
+    const api = createAnthropicAiClient("k", { sdk: { messages: { parse: reply, create: reply }, beta: { messages: { parse: reply } } } });
+    const id = await newMeeting({ status: "done" });
+    const segs: [number, number, string, number | null][] = [];
+    for (let i = 0; i < 100; i++) segs.push([i * 30_000, i * 30_000 + 29_000, "가".repeat(600), 0]);
+    await setFinals(id, segs);
+    await generateFinalReport(deps(api), id);
+    expect(seen).toHaveLength(4); // three parts + the merge
+    for (const s of seen) expect(s.options).toEqual({ timeout: FINAL_TIMEOUT_MS, maxRetries: FINAL_MAX_RETRIES });
+    const live = await newMeeting();
+    await withMap(live);
+    await addLive(live, [[0, 40_000, "안건"]]);
+    seen.length = 0;
+    await generateInterimReport(deps(api), live);
+    expect(seen).toHaveLength(1);
+    expect(seen[0].options).toBeUndefined();
+  });
+
+  it("the first final pass gets the re-run hint when the map already has meeting-ai branches", async () => {
+    const id = await newMeeting();
+    await withMap(id);
+    await addLive(id, [[0, 40_000, "안건"]]);
+    await generateInterimReport(deps(createFakeAiClient()), id);
+    await db.update(meeting).set({ status: "done" }).where(eq(meeting.id, id));
+    await setFinals(id, [[0, 5_000, "예산", 0]]);
+    const ai = counted();
+    await generateFinalReport(deps(ai.client), id);
+    expect(ai.calls[0].prompt).toContain("(ai) branches from an earlier pass");
+    // a map with no meeting-ai branch gets no hint
+    const fresh = await newMeeting({ status: "done", source: "upload" });
+    await setFinals(fresh, [[0, 5_000, "예산", 0]]);
+    const b = counted();
+    await generateFinalReport(deps(b.client), fresh);
+    expect(b.calls[0].prompt).not.toContain("earlier pass");
+  });
+
+  it("a failed re-run still moves the review to the new segment ids", async () => {
+    const id = await newMeeting({ status: "done" });
+    await setFinals(id, [[0, 5_000, "예산을 논의했다", 0]]);
+    await generateFinalReport(deps(createFakeAiClient()), id);
+    const [item] = (await reportOf(id)).review;
+    await applyReview(db, owner, id, item.id, "accept");
+    await setFinals(id, [[0, 5_000, "예산을 논의했다", 0], [5_000, 9_000, "새로 들린 말", 1]]);
+    const failing: AiClient = { generate: async () => Promise.reject(new Error("down")) };
+    await expect(generateFinalReport(deps(failing), id)).rejects.toBeTruthy();
+    const segs = await finals(id);
+    const rep = await reportOf(id);
+    expect(rep.review[0].segmentId).toBe(segs[0].id);
+    expect(segs[0].text).toContain(item.suggestion!);
+  });
+
+  it("a meeting map purged before the first final succeeded is not recreated", async () => {
+    const id = await newMeeting({ status: "done" });
+    const mapId = await withMap(id);
+    await db.delete(map).where(eq(map.id, mapId)); // purged: meeting.mapId goes null
+    expect((await meetingRow(id)).mapId).toBeNull();
+    await setFinals(id, [[0, 5_000, "예산", 0]]);
+    await generateFinalReport(deps(createFakeAiClient()), id);
+    expect((await meetingRow(id)).mapId).toBeNull();
+    expect(await db.select().from(map).where(eq(map.projectId, projectId))).toEqual([]);
+    expect((await reportOf(id)).final).not.toBeNull();
+    expect(await ensureMeetingMap(db, id, { fallbackUserId: owner.id })).toBeNull();
   });
 
   it("exhausted credit skips interim without stopping", async () => {
@@ -722,6 +814,9 @@ describe("meeting AI: the meeting map", () => {
     expect(x).toBe(y);
     const live = await db.select().from(map).where(and(eq(map.title, "회의: 경쟁"), isNull(map.deletedAt)));
     expect(live.map((r) => r.id)).toEqual([x]);
+    // the loser's map is purged, not left in the creator's trash
+    const all = await db.select().from(map).where(eq(map.title, "회의: 경쟁"));
+    expect(all.map((r) => r.id)).toEqual([x]);
   });
 
   it("ensureMeetingMap throwing does not stop the final report", async () => {

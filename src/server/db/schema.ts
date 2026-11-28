@@ -221,6 +221,8 @@ export const meeting = pgTable("meeting", {
   lastSeq: integer("last_seq"),
   /** Mind map grown from this meeting (a later task fills it in). */
   mapId: text("map_id").references(() => map.id, { onDelete: "set null" }),
+  /** When the meeting map was linked. Set with mapId and kept after a purge nulls mapId: a map once made is never recreated. */
+  mapLinkedAt: timestamp("map_linked_at"),
   /** Speaker index (as string) → meeting_attendee.id; several speakers may share one attendee. */
   speakerMap: jsonb("speaker_map").$type<Record<string, string>>().default({}).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),

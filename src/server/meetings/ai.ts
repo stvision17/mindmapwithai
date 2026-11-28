@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, eq, gt, lt, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import { z } from "zod";
 import type { DB } from "@/server/db/client";
@@ -16,7 +16,7 @@ import { publish } from "./events";
 import { ensureMeetingMap, meetingMapRow } from "./map";
 import { isAiOwned, MapDeltaSchema, type MapDelta } from "./map-delta";
 import { writeMeetingMap } from "./map-writer";
-import { meetingSettings, type Meeting } from "./service";
+import { meetingSettings, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
 import type { DeltaResult, MeetingReport, ReviewItem } from "./types";
 
 /**
@@ -39,11 +39,23 @@ export type MeetingAiDeps = {
 /** Status note when an interim report was skipped for quota or credit ("AI 사용량이 모두 소진되었습니다"). */
 export const AI_SPENT_NOTE = "AI 사용량이 모두 소진되었습니다";
 /**
- * Final reports per meeting (AI cost bound, carry 7b). Each re-run (「받아쓰기 요청」, late audio) with a changed
- * transcript makes one; past the bound the transcript is still replaced but the report and map stay as they are.
+ * Final report attempts per meeting (AI cost bound, carry 7b; `meeting_report.final_runs`). Every attempt that
+ * reaches the model counts, failed ones included (fix I-1), so a final that keeps failing (boot requeue, late chunks)
+ * stops too. Past the bound the transcript is still replaced, the report and map stay, and the meeting ends `done`
+ * with REPORT_LIMIT_MESSAGE.
  * 5 = the first pass plus four re-runs: a Sonnet final costs roughly $0.05–0.50, so a meeting stays under ~$2.5.
  */
 export const MAX_FINAL_REPORTS = 5;
+/**
+ * Per-call SDK options of the final and merge calls (I-2). Non-streaming: the client's injectable SDK slice has
+ * only `parse`/`create`, and the zod structured-output helpers are used through `parse`. A part can be long, so
+ * the timeout is longer than the client's 120 s default and a timed-out call is retried once, not twice.
+ * The pre-flag real-API smoke tunes these.
+ */
+export const FINAL_TIMEOUT_MS = 300_000;
+export const FINAL_MAX_RETRIES = 1;
+export const FINAL_MAX_TOKENS = 16_000;
+const AI_LINE = /\] \(ai\) /;
 /** A final transcript longer than this (prompt lines) is reported in 20-minute parts, then merged. */
 export const FINAL_PART_CHARS = 40_000;
 export const FINAL_PART_MS = 20 * 60_000;
@@ -367,15 +379,16 @@ async function carryReview(db: DB, meetingId: string, review: ReviewItem[], segs
  * The final report (queue onTranscribed; also every 「받아쓰기 요청」 re-run). Order:
  * 1. The first final pass (no final report yet) creates the meeting map when it has none: an upload meeting gets
  *    its map here. A re-run never recreates a map the user deleted.
- * 2. Same transcript as the last report (hash) → no AI call; past MAX_FINAL_REPORTS → no AI call (logged). Either
- *    way the review follows the new segment ids.
+ * 2. Same transcript as the last report (hash) → no AI call. The attempt is counted before the first model call;
+ *    past MAX_FINAL_REPORTS → no AI call, `{ note: REPORT_LIMIT_MESSAGE }`. A skipped or failed run still moves the
+ *    review to the new segment ids.
  * 3. One `meeting_final` call ({report, review, delta}) per part; each part's delta is applied (mode final, same
  *    protection rule) before the next part, which re-reads the outline. Several parts end with a merge call.
  * 4. The report and review are replaced, never appended.
  * An AI failure throws (the queue sets `done` + REPORT_FAILED_MESSAGE): with one part the map is untouched; with
  * several, the deltas of the parts already done stay (each was a complete, validated write).
  */
-export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string): Promise<void> {
+export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string): Promise<void | { note: string }> {
   const { db } = deps;
   const [m] = await db.select().from(meeting).where(eq(meeting.id, meetingId)).limit(1);
   if (!m || m.deletedAt) return;
@@ -387,20 +400,43 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
     .where(and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, "final")))
     .orderBy(asc(meetingSegment.seq));
   const hash = transcriptHash(segs);
-  const runs = rep?.finalRuns ?? 0;
   if (rep?.final && rep.finalHash === hash) return void (await carryReview(db, meetingId, rep.review, segs));
-  if (runs >= MAX_FINAL_REPORTS) {
-    console.warn(`[meetings] ${meetingId} final report not regenerated: ${MAX_FINAL_REPORTS} reports already made`);
-    if (rep) await carryReview(db, meetingId, rep.review, segs);
-    return;
-  }
   if (!segs.length) {
-    await saveFinal(db, meetingId, EMPTY_REPORT, [], hash, runs);
+    await saveFinal(db, meetingId, EMPTY_REPORT, [], hash);
     return;
   }
   if (!m.createdBy) throw new AppError("AI_UNAVAILABLE", "회의를 만든 사람이 없어 보고서를 만들 수 없어요");
-  const billTo = m.createdBy;
+  // I-1: the attempt is counted before the first model call, so a final that keeps failing (boot requeue of
+  // `reporting`, boot re-assembly, late chunks) still reaches the bound
+  if (!(await countAttempt(db, meetingId))) {
+    console.warn(`[meetings] ${meetingId} final report not regenerated: ${MAX_FINAL_REPORTS} attempts already made`);
+    if (rep) await carryReview(db, meetingId, rep.review, segs);
+    return { note: REPORT_LIMIT_MESSAGE };
+  }
+  try {
+    await runFinal(deps, m, rep, segs, hash);
+  } catch (e) {
+    // the old report stays; its review must still follow the new segment ids
+    if (rep) await carryReview(db, meetingId, rep.review, segs).catch((e2) => console.error(`[meetings] ${meetingId} review carry`, e2));
+    throw e;
+  }
+}
 
+/** One attempt against MAX_FINAL_REPORTS (conditional, so concurrent or repeated runs never pass the bound). */
+async function countAttempt(db: DB, meetingId: string): Promise<boolean> {
+  await db.insert(meetingReport).values({ meetingId }).onConflictDoNothing();
+  const r = await db
+    .update(meetingReport)
+    .set({ finalRuns: sql`${meetingReport.finalRuns} + 1` })
+    .where(and(eq(meetingReport.meetingId, meetingId), lt(meetingReport.finalRuns, MAX_FINAL_REPORTS)))
+    .returning({ runs: meetingReport.finalRuns });
+  return r.length > 0;
+}
+
+async function runFinal(deps: MeetingAiDeps, m: Meeting, rep: Awaited<ReturnType<typeof reportRow>>, segs: Seg[], hash: string) {
+  const { db } = deps;
+  const meetingId = m.id;
+  const billTo = m.createdBy!;
   const attendees = await db.select().from(meetingAttendee).where(eq(meetingAttendee.meetingId, meetingId));
   const nameOf = new Map(attendees.map((a) => [a.id, a.name]));
   const speaker = (sp: number | null) => {
@@ -414,9 +450,11 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
   };
   const parts = splitParts(segs, lineOf);
   const model = await modelFor(db, "meeting_final");
-  const rerun = rep?.final
-    ? ["This is a re-run: the map already holds an earlier final pass. Update those (ai) branches instead of adding the same topics again."]
-    : [];
+  // the map already has meeting-ai branches (live refresh or an earlier final pass): update, don't append
+  const rerunHint = (outline: string | null) =>
+    rep?.final || (outline && AI_LINE.test(outline))
+      ? ["The map already holds (ai) branches from an earlier pass (the live refresh or an earlier final pass). Update those (ai) branches instead of adding the same topics again."]
+      : [];
   const call = <S extends z.ZodType>(prompt: string, schema: S) =>
     runAiCall(deps, billTo, "meeting_final", (ai) =>
       ai.generate({
@@ -426,8 +464,9 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
         system: SYSTEM_PROMPTS.meeting_final,
         prompt,
         schema,
-        // like `document`: the client timeout is 120 s (a real-API smoke should confirm long parts finish)
-        maxTokens: 16_000,
+        maxTokens: FINAL_MAX_TOKENS,
+        timeoutMs: FINAL_TIMEOUT_MS,
+        maxRetries: FINAL_MAX_RETRIES,
       }),
     ) as Promise<z.infer<S>>;
 
@@ -442,7 +481,7 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
         lines: part.map(lineOf),
         report: current,
         outline,
-        extra: [...rerun, ...where, "The meeting is over: return the final report, the transcript review and the map delta."],
+        extra: [...rerunHint(outline), ...where, "The meeting is over: return the final report, the transcript review and the map delta."],
       }),
       FinalSchema,
     );
@@ -469,11 +508,12 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
     );
     report = cleanReport(out.report);
   }
-  await saveFinal(db, meetingId, report, review.slice(0, MAX_REVIEW_ITEMS), hash, runs + 1);
+  await saveFinal(db, meetingId, report, review.slice(0, MAX_REVIEW_ITEMS), hash);
 }
 
-async function saveFinal(db: DB, meetingId: string, report: MeetingReport, review: ReviewItem[], hash: string, runs: number) {
-  const set = { final: report, review, finalHash: hash, finalRuns: runs };
+/** Replaces the final report and review (the attempt was counted already). */
+async function saveFinal(db: DB, meetingId: string, report: MeetingReport, review: ReviewItem[], hash: string) {
+  const set = { final: report, review, finalHash: hash };
   await db.insert(meetingReport).values({ meetingId, ...set }).onConflictDoUpdate({ target: meetingReport.meetingId, set });
 }
 
