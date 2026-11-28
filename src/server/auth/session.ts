@@ -1,4 +1,5 @@
 import { AppError } from "@/server/errors";
+import { normalizeTheme } from "@/lib/theme";
 import { getAuth, type Auth } from "./auth";
 
 export interface SessionUser {
@@ -28,7 +29,7 @@ export async function getSessionUserWith(auth: Auth, headers: Headers): Promise<
     nickname: u.name,
     role: u.role === "admin" ? "admin" : "user",
     mustChangePassword: !!u.mustChangePassword,
-    theme: u.theme === "dark" || u.theme === "mix" ? u.theme : "white",
+    theme: normalizeTheme(u.theme),
   };
 }
 

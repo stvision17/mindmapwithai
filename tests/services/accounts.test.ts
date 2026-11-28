@@ -22,6 +22,12 @@ async function signIn(username: string, password: string) {
 }
 
 describe("accounts", () => {
+  it("a user created through the real signup path gets the white theme", async () => {
+    const r = await signUp(db, auth, { ...base, username: "theme_signup" });
+    const [row] = await db.select().from(user).where(eq(user.id, r.userId));
+    expect(row.theme).toBe("white");
+  });
+
   it("signup without invite is pending", async () => {
     const r = await signUp(db, auth, { ...base, username: "pend_user" });
     expect(r.status).toBe("pending");

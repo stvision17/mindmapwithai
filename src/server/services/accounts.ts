@@ -5,6 +5,7 @@ import { account, apiToken, session, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitUserBanned, emitUserRevoked } from "@/server/events";
 import { BOT_USERNAME } from "@/server/services/bot";
+import { normalizeTheme, type Theme } from "@/lib/theme";
 import { ensurePersonalProject } from "@/server/services/projects";
 import { consumeSignupInvite, isSignupInviteValid } from "@/server/services/invites";
 import { internalEmail, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, USERNAME_RE, type Auth } from "@/server/auth/auth";
@@ -298,7 +299,7 @@ export async function setBanned(
 
 // ---------------------------------------------------------------- own profile
 
-export type Theme = "white" | "dark" | "mix";
+export type { Theme } from "@/lib/theme";
 export interface ProfileInput {
   theme?: Theme;
   nickname?: string;
@@ -321,7 +322,7 @@ export async function getProfile(db: DB, userId: string): Promise<Profile> {
     .where(eq(user.id, userId))
     .limit(1);
   if (!u) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
-  return { ...u, username: u.username ?? "" };
+  return { ...u, username: u.username ?? "", theme: normalizeTheme(u.theme) };
 }
 
 /** The user's own editable fields. Omitted fields stay as they are; blank contacts are cleared. */
