@@ -275,6 +275,12 @@ export function applyMeetingDelta(
       continue;
     }
     flagged.add(id);
+    if ("m" in tgt) {
+      // unchanged (clearing an absent flag, or the same reason again): write nothing, no cap slot
+      const cur = tgt.m.get(FLAG_KEY) as { reason?: unknown } | undefined;
+      const curReason = cur && typeof cur === "object" && typeof cur.reason === "string" ? cur.reason : null;
+      if (reason === null ? !tgt.m.has(FLAG_KEY) : curReason === reason.trim()) continue;
+    }
     if (flags.length >= caps.flags) {
       drop("flag", id, "cap");
       continue;
