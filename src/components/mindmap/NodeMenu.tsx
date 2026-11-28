@@ -1,15 +1,16 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CornerDownRight, ListMinus, ListPlus, ListTree, MessageCircle, Palette, Sparkles, Trash2, type LucideIcon } from "lucide-react";
+import { CornerDownRight, ListMinus, ListPlus, ListTree, MessageCircle, Network, Palette, Sparkles, Trash2, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type NodeMenuAction = "addChild" | "addSibling" | "decorate" | "comment" | "aiExpand" | "aiOrganize" | "aiReduce" | "delete";
+export type NodeMenuAction = "addChild" | "addSibling" | "decorate" | "layout" | "comment" | "aiExpand" | "aiOrganize" | "aiReduce" | "delete";
 
 const ITEMS: { key: NodeMenuAction; label: string; Icon: LucideIcon; hint?: string }[] = [
   { key: "addChild", label: "자식 추가", Icon: CornerDownRight, hint: "Space" },
   { key: "addSibling", label: "형제 추가", Icon: ListPlus, hint: "Tab" },
   { key: "decorate", label: "꾸미기", Icon: Palette },
+  { key: "layout", label: "디자인 적용 방식", Icon: Network },
   { key: "comment", label: "댓글", Icon: MessageCircle, hint: "C" },
   { key: "aiExpand", label: "AI 가지 늘리기", Icon: Sparkles, hint: "Q" },
   { key: "aiOrganize", label: "AI 가지 정리하기", Icon: ListTree, hint: "W" },

@@ -67,6 +67,18 @@ describe("maps service", () => {
     expect(toOutline(doc)).toBe("- 내 주제");
   });
 
+  it("new maps start as 오른쪽 트리 (root layout right), blank and templates alike", async () => {
+    const u = await mk("u");
+    for (const templateKey of ["blank", "brainstorm", "kids"] as const) {
+      const m = await createMap(db, u.id, { title: "새 맵", templateKey });
+      const [row] = await db.select().from(map).where(eq(map.id, m.id));
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, row.ydoc!);
+      const rootId = doc.getMap("meta").get("rootId") as string;
+      expect((doc.getMap("nodes").get(rootId) as Y.Map<unknown>).get("layout"), templateKey).toBe("right");
+    }
+  });
+
   it("map-only editor cannot create map in that project", async () => {
     const owner = await mk("o");
     const p = await createProjectFor(db, owner.id, "P");
