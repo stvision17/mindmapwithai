@@ -164,7 +164,11 @@ export function uploadExtension(name: string): string | null {
 }
 
 /** What identifies one file being uploaded; a part from a different file must never be spliced into it. */
-export type UploadMeta = { ext: string; total: number; size: number; name: string; lastModified: number };
+export type UploadMeta = {
+  ext: string; total: number; size: number; name: string; lastModified: number;
+  /** User who sent the parts (per-user cap on unfinished uploads); not part of the file's identity. */
+  uploader?: string;
+};
 
 export const sameUpload = (a: UploadMeta, b: UploadMeta) =>
   a.ext === b.ext && a.total === b.total && a.size === b.size && a.name === b.name && a.lastModified === b.lastModified;
@@ -209,11 +213,34 @@ export async function clearUpload(id: string): Promise<void> {
   await fs.rm(uploadDir(id), { recursive: true, force: true });
 }
 
+declare global {
+  var __meetingUploadLocks: Map<string, Promise<unknown>> | undefined;
+}
+
+/**
+ * Runs `fn` alone for this meeting's upload folder (meta read / clear / write, part rename, sweep). Shared via
+ * globalThis: the upload routes (Next bundle) and the sweeper (server.ts graph) are separate module copies.
+ */
+export function withUploadLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+  const locks = (globalThis.__meetingUploadLocks ??= new Map());
+  const prev = locks.get(id) ?? Promise.resolve();
+  const p = prev.then(fn, fn);
+  const tail = p.catch(() => {});
+  locks.set(id, tail);
+  void tail.then(() => {
+    if (locks.get(id) === tail) locks.delete(id);
+  });
+  return p;
+}
+
 /**
  * Streams one part to upload/<index>.part (via a temp file, so a part is whole or absent). The body is never
  * held in memory. `meta` is (re)written first; a different file (size, name, lastModified, total or extension) discards the old parts.
  * Stops and removes the partial file when the body exceeds `maxPartBytes` (VALIDATION) or the stored parts
  * would exceed `maxTotalBytes` (TOO_LARGE), when it ends short of / past `expectedBytes`, or when it aborts.
+ * Meta handling and the final rename run under the meeting's upload lock; the temp file lives next to (not in)
+ * the upload folder, so another file's part can clear the folder while this one streams. If that happened, the
+ * streamed part belongs to a file that is no longer being uploaded: CONFLICT, nothing is stored.
  */
 export async function storeUploadPart(
   id: string,
@@ -223,15 +250,17 @@ export async function storeUploadPart(
   limits: { expectedBytes: number; maxPartBytes: number; maxTotalBytes: number },
 ): Promise<number> {
   const dir = uploadDir(id);
-  const old = await readUploadMeta(id);
-  if (old && !sameUpload(old, meta)) await clearUpload(id); // another file: start fresh
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(dir, "meta.json"), JSON.stringify(meta));
-  const others = (await uploadParts(id)).filter((p) => p.index !== index).reduce((a, p) => a + p.size, 0);
   const tooLarge = () => new AppError("TOO_LARGE", "파일이 너무 커요 (최대 1GB)");
+  const others = await withUploadLock(id, async () => {
+    const old = await readUploadMeta(id);
+    if (old && !sameUpload(old, meta)) await clearUpload(id); // another file: start fresh
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "meta.json"), JSON.stringify(meta));
+    return (await uploadParts(id)).filter((p) => p.index !== index).reduce((a, p) => a + p.size, 0);
+  });
   if (others + limits.expectedBytes > limits.maxTotalBytes) throw tooLarge();
 
-  const tmp = `${partPath(id, index)}.${randomBytes(4).toString("hex")}.tmp`;
+  const tmp = path.join(meetingDir(id), `upload-${index}.${randomBytes(4).toString("hex")}.tmp`);
   let bytes = 0;
   const counter = new Transform({
     transform(chunk: Buffer, _enc, cb) {
@@ -244,7 +273,11 @@ export async function storeUploadPart(
   try {
     await pipeline(Readable.fromWeb(body as unknown as NodeWebStream), counter, createWriteStream(tmp));
     if (bytes !== limits.expectedBytes) throw new AppError("VALIDATION", "조각이 온전하지 않아요 — 다시 보내 주세요");
-    await fs.rename(tmp, partPath(id, index));
+    await withUploadLock(id, async () => {
+      const cur = await readUploadMeta(id);
+      if (!cur || !sameUpload(cur, meta)) throw new AppError("CONFLICT", "다른 파일을 올리고 있어요");
+      await fs.rename(tmp, partPath(id, index));
+    });
   } catch (e) {
     await fs.rm(tmp, { force: true }).catch(() => {});
     throw e;
@@ -387,7 +420,9 @@ export async function convertToWav(src: string, dest: string, opts: { ext: strin
       ffmpegPath(),
       [
         "-y", "-v", "error", ...inputArgs(opts.ext), "-i", src,
-        "-t", String(opts.maxSec), "-vn", "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", "-f", "wav", dest,
+        "-t", String(opts.maxSec), "-vn", "-ac", "1", "-ar", "16000", "-sample_fmt", "s16",
+        // -bitexact: no LIST/INFO chunk, so the header is exactly 44 bytes and an empty output measures 0 ms
+        "-bitexact", "-f", "wav", dest,
       ],
       60 * 60_000,
     );
@@ -402,13 +437,129 @@ export async function convertToWav(src: string, dest: string, opts: { ext: strin
   }
 }
 
-/** Length of a 16 kHz mono PCM16 WAV written by convertToWav: (file size − 44-byte header) / 32 bytes per ms. */
+/**
+ * Length of a 16 kHz mono PCM16 WAV written by convertToWav: bytes after the `data` chunk header / 32 per ms.
+ * The chunks before `data` are walked (ffmpeg may add LIST/INFO), so any header size measures right.
+ */
 export async function wavDurationMs(file: string): Promise<number> {
   const { size } = await fs.stat(file);
-  return Math.max(0, Math.floor((size - 44) / (BYTES_PER_SEC / 1000)));
+  const fh = await fs.open(file, "r");
+  let dataAt = -1;
+  try {
+    const head = Buffer.alloc(Math.min(size, 4096));
+    await fh.read(head, 0, head.length, 0);
+    if (head.length >= 12 && head.toString("ascii", 0, 4) === "RIFF" && head.toString("ascii", 8, 12) === "WAVE") {
+      let at = 12;
+      while (at + 8 <= head.length) {
+        const len = head.readUInt32LE(at + 4);
+        if (head.toString("ascii", at, at + 4) === "data") {
+          dataAt = at + 8;
+          break;
+        }
+        at += 8 + len + (len % 2);
+      }
+    }
+  } finally {
+    await fh.close();
+  }
+  if (dataAt < 0) dataAt = Math.min(size, 44);
+  return Math.max(0, Math.floor((size - dataAt) / (BYTES_PER_SEC / 1000)));
 }
 
-/** Boot: removes assembled sources and conversion temp files a crash left behind (parts and meta are kept). */
+declare global {
+  var __meetingConvertSlots: { active: number; waiting: (() => void)[] } | undefined;
+}
+
+/** Assemble / probe / convert runs that may go at once in the whole process (ffmpeg is CPU and disk heavy). */
+export const MAX_CONVERTS = 2;
+
+/** Runs `fn` once one of the MAX_CONVERTS slots is free (FIFO). Shared via globalThis across module copies. */
+export async function withConvertSlot<T>(fn: () => Promise<T>): Promise<T> {
+  const slots = (globalThis.__meetingConvertSlots ??= { active: 0, waiting: [] });
+  if (slots.active >= MAX_CONVERTS) await new Promise<void>((r) => slots.waiting.push(r));
+  else slots.active += 1;
+  try {
+    return await fn();
+  } finally {
+    const next = slots.waiting.shift();
+    if (next) next(); // the slot passes straight to the next waiter
+    else slots.active -= 1;
+  }
+}
+
+/** True when the meeting has an assembled / converted audio.wav. */
+export async function hasAssembledAudio(id: string): Promise<boolean> {
+  try {
+    return (await fs.stat(path.join(meetingDir(id), "audio.wav"))).isFile();
+  } catch (e) {
+    if (isNotFound(e)) return false;
+    throw e;
+  }
+}
+
+/** Removes the meeting's whole folder (deleted meeting). Retries briefly; a file still held open throws. */
+export async function removeMeetingFiles(id: string): Promise<void> {
+  await fs.rm(meetingDir(id), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+}
+
+/** Bytes of the stored parts of the meeting's current upload. */
+export async function uploadBytes(id: string): Promise<number> {
+  return (await uploadParts(id)).reduce((a, p) => a + p.size, 0);
+}
+
+/** Newest modification time (ms) in the meeting's upload folder, or null when there is none. */
+export async function uploadTouchedAt(id: string): Promise<number | null> {
+  let names: string[];
+  try {
+    names = await fs.readdir(uploadDir(id));
+  } catch (e) {
+    if (isNotFound(e)) return null;
+    throw e;
+  }
+  let newest: number | null = null;
+  for (const n of names) {
+    try {
+      const t = (await fs.stat(path.join(uploadDir(id), n))).mtimeMs;
+      newest = newest === null ? t : Math.max(newest, t);
+    } catch (e) {
+      if (!isNotFound(e)) throw e;
+    }
+  }
+  return newest;
+}
+
+const isBusy = (e: unknown) => ["EBUSY", "EPERM", "EACCES"].includes((e as NodeJS.ErrnoException)?.code ?? "");
+
+/**
+ * Copies audio.wav to its own `job-<random>.wav` for one STT job: the job never holds audio.wav open, so a
+ * re-assembly can rename over audio.wav meanwhile (Windows EPERM). ENOENT when there is no audio.wav.
+ */
+export async function copyForJob(id: string): Promise<string> {
+  const dir = meetingDir(id);
+  const dest = path.join(dir, `job-${randomBytes(6).toString("hex")}.wav`);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.copyFile(path.join(dir, "audio.wav"), dest);
+      return dest;
+    } catch (e) {
+      await fs.rm(dest, { force: true }).catch(() => {});
+      if (!isBusy(e) || attempt >= 4) throw e;
+      await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
+    }
+  }
+}
+
+/** Best effort: the STT service may still hold the copy open; the boot sweep removes leftovers. */
+export async function removeJobCopy(file: string): Promise<void> {
+  await fs.rm(file, { force: true, maxRetries: 3, retryDelay: 200 }).catch((e) =>
+    console.warn("[meeting-queue] job copy not removed yet", (e as Error).message),
+  );
+}
+
+/**
+ * Boot: removes assembled sources, conversion / part temp files and STT job copies a crash left behind
+ * (parts and meta are kept).
+ */
 export async function sweepUploadLeftovers(): Promise<void> {
   let ids: string[];
   try {
@@ -422,7 +573,7 @@ export async function sweepUploadLeftovers(): Promise<void> {
     const dir = path.join(meetingRoot(), id);
     for (const [d, re] of [
       [path.join(dir, "upload"), /^source\.|\.tmp$/],
-      [dir, /^audio\..*\.tmp$/],
+      [dir, /^(audio\..*|upload-.*)\.tmp$|^job-[0-9a-f]+\.wav$/],
     ] as const) {
       let names: string[] = [];
       try {

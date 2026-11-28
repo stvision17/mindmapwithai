@@ -9,7 +9,7 @@ import { getAuth } from "./src/server/auth/auth";
 import { createCollabServer } from "./src/server/collab/server";
 import { collabSecret } from "./src/server/collab/auth";
 import { createMeetingAudioServer } from "./src/server/meetings/audio-socket";
-import { sweepUploadLeftovers } from "./src/server/meetings/files";
+import { startMeetingQueue } from "./src/server/meetings/queue";
 import { sttClientFromEnv } from "./src/server/meetings/stt-client";
 import { meetingsEnabled } from "./src/server/meetings/flag";
 import { getAi } from "./src/server/ai/runtime";
@@ -54,7 +54,14 @@ app.prepare().then(() => {
     // read at call time: the job queue swaps in its own handler later
     onRecordingFinished: (id) => getRuntime().onRecordingFinished?.(id),
   });
-  if (meetingsEnabled()) sweepUploadLeftovers().catch((e) => console.warn("[meeting-upload] startup cleanup failed", e));
+  // final pass (re-transcribe + speakers); it also sweeps upload / job leftovers before its first job.
+  // onTranscribed is wired here, not in runtime.ts: Task 7b's report writes maps (editMap, server.ts graph only).
+  runtime.meetingQueue = !meetingsEnabled() ? null : startMeetingQueue({
+    db: runtime.db,
+    stt: runtime.stt,
+    onTranscribed: async () => {},
+  });
+  if (runtime.meetingQueue) runtime.onRecordingFinished = runtime.meetingQueue.kick;
   getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)
 
   // Served before Next: proxy.ts (middleware) never sees /mcp, so Bearer-only requests are not sent to /login.
@@ -121,6 +128,7 @@ app.prepare().then(() => {
     server,
     getCollab: () => getRuntime().collab,
     getMeetingAudio: () => getRuntime().meetingAudio,
+    getMeetingQueue: () => getRuntime().meetingQueue,
     closeDb: async () => getRuntime().closeDb?.(),
     // Windows kills the process ~10s after the console window is closed (SIGHUP).
     timeoutMs: 8_000,

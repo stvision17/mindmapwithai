@@ -9,6 +9,8 @@ export interface ShutdownDeps {
   getCollab: () => { destroy(): Promise<void> } | null | undefined;
   /** The meeting audio socket, if started; `destroy` closes sockets and waits for chunk writes. */
   getMeetingAudio?: () => { destroy(): Promise<void> } | null | undefined;
+  /** The meeting final-pass queue, if started; `stop` ends polling and timers (a running job is requeued at next start). */
+  getMeetingQueue?: () => { stop(): Promise<void> } | null | undefined;
   /** Ends the DB pool (after the collab flush, which still writes). */
   closeDb: () => Promise<void>;
   exit?: (code: number) => void;
@@ -45,6 +47,12 @@ export function createGracefulShutdown(deps: ShutdownDeps): (signal: string) => 
       try {
         const closed = new Promise<void>((resolve) => deps.server.close(() => resolve()));
         deps.server.closeIdleConnections?.();
+        try {
+          await deps.getMeetingQueue?.()?.stop(); // first: no new jobs or status writes while the rest closes
+        } catch (e) {
+          code = 1;
+          console.error("[shutdown] meeting queue stop failed", e);
+        }
         try {
           await deps.getCollab()?.destroy();
         } catch (e) {

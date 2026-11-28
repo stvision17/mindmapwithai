@@ -82,6 +82,11 @@ test("recording upload: parts over HTTP, resume, complete", async ({ page }) => 
   const done = await page.request.post(`${base}/complete`);
   expect(done.status()).toBe(200);
   expect((await done.json()).durationMs).toBeGreaterThan(59_000);
-  const detail = await (await page.request.get(`/api/meetings/${id}`)).json();
-  expect((detail.meeting ?? detail).status).toBe("queued");
+  // queued, then the final-pass queue (STT_FAKE: the job finishes at once) takes it to done
+  await expect
+    .poll(async () => {
+      const detail = await (await page.request.get(`/api/meetings/${id}`)).json();
+      return (detail.meeting ?? detail).status;
+    }, { timeout: 20_000 })
+    .toBe("done");
 });
