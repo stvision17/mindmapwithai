@@ -104,6 +104,10 @@
   --branch-5: #9a5ba6;
   --branch-6: #6a994e;
 
+  /* recent-edit highlight: who last touched a node */
+  --edit-ai: #8b5cf6;
+  --edit-human: #f97316;
+
   --radius: 0.625rem;
   --control-radius: 0.625rem; /* buttons, inputs, nav items */
   --tile-radius: 0.625rem; /* icon tiles, avatars' square cousins */
@@ -151,6 +155,9 @@
   --branch-4: #e64980;
   --branch-5: #7950f2;
   --branch-6: #0ca678;
+
+  --edit-ai: #8b5cf6;
+  --edit-human: #f97316;
 
   --radius: 1.125rem;
   --control-radius: 999px; /* pill buttons and fields */

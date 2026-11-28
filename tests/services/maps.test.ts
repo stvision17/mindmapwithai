@@ -8,6 +8,7 @@ import {
   createFolder,
   createMap,
   listMapActivity,
+  listMapPeople,
   listMaps,
   listTrash,
   moveMapToFolder,
@@ -263,5 +264,40 @@ describe("maps service", () => {
       access: "admin",
       sharedWithMe: false,
     });
+  });
+});
+
+describe("listMapPeople", () => {
+  const stampedDoc = (userId: string) => {
+    const d = new Y.Doc();
+    const nodes = d.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+    const n = new Y.Map<unknown>();
+    n.set("editedBy", userId);
+    nodes.set("n1", n);
+    return Y.encodeStateAsUpdate(d);
+  };
+
+  it("lists project members, map members and stampers; 403 for a non-member", async () => {
+    const owner = await mk("o");
+    const p = await createProjectFor(db, owner.id, "P");
+    const m = await createMap(db, owner.id, { projectId: p.id, title: "m", templateKey: "blank" });
+    const guest = await mk("g");
+    await addMM(m.id, guest.id, "viewer");
+    const bot = await mk("claude");
+    await db.update(map).set({ ydoc: Buffer.from(stampedDoc(bot.id)) }).where(eq(map.id, m.id));
+    const out = await listMapPeople(db, null, guest.id, m.id);
+    const ids = out.map((x) => x.id);
+    expect(ids).toEqual(expect.arrayContaining([owner.id, guest.id, bot.id]));
+    expect(out.every((x) => typeof x.nickname === "string" && x.nickname.length > 0)).toBe(true);
+    const stranger = await mk("s");
+    await expect(listMapPeople(db, null, stranger.id, m.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("prefers the live document over the stored one", async () => {
+    const owner = await mk("o");
+    const m = await createMap(db, owner.id, { title: "m", templateKey: "blank" });
+    const bot = await mk("bot");
+    const out = await listMapPeople(db, { getLiveState: () => stampedDoc(bot.id) }, owner.id, m.id);
+    expect(out.map((x) => x.id)).toContain(bot.id);
   });
 });

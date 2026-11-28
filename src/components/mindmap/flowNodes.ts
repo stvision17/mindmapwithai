@@ -2,6 +2,7 @@ import type { NodeData } from "@/lib/mindmap/doc";
 import type { Position as LayoutPosition } from "@/lib/mindmap/layout";
 import type { MindNodeData, RemoteMark } from "./editorContext";
 import type { MindFlowNode } from "./MindNode";
+import { recentMark, recentTitle } from "@/lib/mindmap/recent";
 
 /**
  * Builds React Flow nodes while keeping every unchanged node object (and its `data`)
@@ -39,6 +40,8 @@ export interface BuildInput {
   pressingId: string | null;
   /** Unresolved comments per node. */
   commentCounts?: ReadonlyMap<string, number>;
+  /** Recent-edit highlight: null = off. `people` maps user id to nickname. */
+  recent?: { now: number; people: ReadonlyMap<string, string> } | null;
 }
 
 export type NodeCache = Map<string, MindFlowNode>;
@@ -87,6 +90,8 @@ function sameData(a: MindNodeData, b: MindNodeData): boolean {
     a.editable === b.editable &&
     a.childCount === b.childCount &&
     a.comments === b.comments &&
+    a.recent === b.recent &&
+    a.recentTip === b.recentTip &&
     a.dropTarget === b.dropTarget &&
     a.dragging === b.dragging &&
     a.pressing === b.pressing &&
@@ -111,6 +116,7 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
     const primary = id === input.selectedId;
     const selected = primary || !!input.selectedIds?.has(id);
     const zIndex = dragging ? 20 : primary ? 5 : 0;
+    const mark = input.recent ? recentMark(info.node, input.recent.now) : null;
     const data: MindNodeData = {
       n: info.node,
       depth: info.depth,
@@ -128,6 +134,14 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
       dragging,
       pressing: id === input.pressingId,
       comments: input.commentCounts?.get(id) ?? 0,
+      recent: mark,
+      recentTip:
+        mark && input.recent
+          ? recentTitle(
+              info.node.editedBy ? (input.recent.people.get(info.node.editedBy) ?? null) : null,
+              input.recent.now - (info.node.editedAt ?? input.recent.now),
+            )
+          : null,
     };
 
     const prev = cache.get(id);
