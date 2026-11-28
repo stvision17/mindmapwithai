@@ -163,19 +163,36 @@ describe("meeting audio socket", () => {
     expect(m.startedAt?.getTime()).toBe(clock);
   });
 
-  it("duplicate seq is acked but stored once", async () => {
+  it("duplicate seq with the same bytes is acked but stored once", async () => {
     const spy = spyStt(createFakeSttClient());
     await start({ stt: spy.stt });
     const id = await newMeeting();
     const c = await connect(id);
     c.chunk(0, 1);
     await c.waitMsg(ackOf(0));
-    c.chunk(0, 2);
+    c.chunk(0, 1); // the recorder's resend
     await waitFor(() => c.msgs.filter(ackOf(0)).length === 2, 8000, "second ack");
     expect(await fs.readdir(path.join(meetingDir(id), "chunks"))).toEqual(["0.pcm"]);
+    expect(spy.sent).toEqual([SEC]); // forwarded to STT once
+  });
+
+  it("reused seq with different bytes (another device) gets drop conflict, never an ack", async () => {
+    await start();
+    const id = await newMeeting();
+    const c = await connect(id);
+    c.chunk(0, 1);
+    await c.waitMsg(ackOf(0));
+    c.chunk(0, 2);
+    expect(await c.waitMsg((m) => m.type === "drop" && m.seq === 0)).toMatchObject({ reason: "conflict" });
+    expect(c.msgs.filter(ackOf(0))).toHaveLength(1);
     const bytes = await fs.readFile(path.join(meetingDir(id), "chunks", "0.pcm"));
     expect(bytes[0]).toBe(1); // first copy kept
-    expect(spy.sent).toEqual([SEC]); // forwarded to STT once
+    // after finish too (late chunk path)
+    c.ws.send("finish:0");
+    await c.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    c.chunk(0, 3);
+    await waitFor(() => c.msgs.filter((m) => m.type === "drop" && m.seq === 0).length === 2, 8000, "second conflict");
+    expect(c.msgs.filter(ackOf(0))).toHaveLength(1);
   });
 
   it("live finals are saved and published", async () => {
@@ -549,7 +566,7 @@ describe("meeting audio socket", () => {
 
   it("a busy chunk file (EBUSY) fails the assembly and is retried instead of becoming a gap", async () => {
     const real = fs.readFile;
-    let busy = 1;
+    let busy = 0;
     const spy = vi.spyOn(fs, "readFile").mockImplementation((async (p: Parameters<typeof fs.readFile>[0], o?: never) => {
       if (String(p).endsWith(`${path.sep}1.pcm`) && busy-- > 0) {
         throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
@@ -562,6 +579,7 @@ describe("meeting audio socket", () => {
       const c = await connect(id);
       for (const q of [0, 1, 2]) c.chunk(q);
       await c.waitMsg(ackOf(2));
+      busy = 1; // armed after storing (storeChunk reads an existing chunk to compare)
       c.ws.send("finish:2");
       await waitFor(async () => (await row(id)).error === ASSEMBLY_RETRY_ERROR, 8000, "first attempt failed");
       expect(finished).toEqual([]);
@@ -789,9 +807,10 @@ describe("meeting files", () => {
 
   it("assembleWav fills a missing seq with silence", async () => {
     const id = "m_test_1";
-    expect(await storeChunk(id, 0, Buffer.alloc(SEC, 1))).toBe(true);
-    expect(await storeChunk(id, 0, Buffer.alloc(SEC, 9))).toBe(false);
-    expect(await storeChunk(id, 2, Buffer.alloc(SEC, 3))).toBe(true);
+    expect(await storeChunk(id, 0, Buffer.alloc(SEC, 1))).toBe("stored");
+    expect(await storeChunk(id, 0, Buffer.alloc(SEC, 1))).toBe("same");
+    expect(await storeChunk(id, 0, Buffer.alloc(SEC, 9))).toBe("conflict");
+    expect(await storeChunk(id, 2, Buffer.alloc(SEC, 3))).toBe("stored");
     const r = await assembleWav(id, 2);
     expect(r.missing).toEqual([1]);
     expect(r.durationMs).toBe(3000);

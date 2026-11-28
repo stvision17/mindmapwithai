@@ -35,14 +35,19 @@ async function sweepTmp(dir: string): Promise<void> {
   }
 }
 
-/** Writes chunks/<seq>.pcm; false (and nothing written) when that seq is already stored. */
-export async function storeChunk(id: string, seq: number, pcm: Buffer): Promise<boolean> {
+/**
+ * Writes chunks/<seq>.pcm. When that seq is already stored nothing is written: "same" if the stored bytes
+ * are identical (a resend), "conflict" if they differ (another device reused the seq — never ack it).
+ */
+export type StoreResult = "stored" | "same" | "conflict";
+
+export async function storeChunk(id: string, seq: number, pcm: Buffer): Promise<StoreResult> {
   if (!validSeq(seq)) throw new Error("invalid seq");
   const dir = chunkDir(id);
   const target = path.join(dir, `${seq}.pcm`);
   try {
-    await fs.access(target);
-    return false;
+    const have = await fs.readFile(target);
+    return have.equals(pcm) ? "same" : "conflict";
   } catch (e) {
     if (!isNotFound(e)) throw e; // e.g. EBUSY / EPERM: not acked, the client resends
   }
@@ -56,7 +61,7 @@ export async function storeChunk(id: string, seq: number, pcm: Buffer): Promise<
     await fs.rm(tmp, { force: true });
     throw e;
   }
-  return true;
+  return "stored";
 }
 
 /** Sequence numbers of the stored chunks, ascending. */

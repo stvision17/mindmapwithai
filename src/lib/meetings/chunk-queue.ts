@@ -16,6 +16,10 @@ interface Row {
 
 export interface ChunkQueue {
   put(meetingId: string, seq: number, pcm: ArrayBuffer): Promise<void>;
+  /** Stores a new chunk; false (nothing written) when that seq is already there (another tab's). */
+  add(meetingId: string, seq: number, pcm: ArrayBuffer): Promise<boolean>;
+  /** Highest stored seq of a meeting, -1 when none. */
+  maxSeq(meetingId: string): Promise<number>;
   ack(meetingId: string, seq: number): Promise<void>;
   /** Un-acked chunks of a meeting, ascending by seq. */
   pending(meetingId: string): Promise<{ seq: number; pcm: ArrayBuffer }[]>;
@@ -45,66 +49,117 @@ const range = (meetingId: string) => IDBKeyRange.bound([meetingId], [meetingId, 
 
 export async function openChunkQueue(factory: IDBFactory = globalThis.indexedDB): Promise<ChunkQueue> {
   if (!factory) throw new Error("IndexedDB is not available");
-  const open = factory.open(DB_NAME, 1);
-  open.onupgradeneeded = () => {
-    const store = open.result.createObjectStore(STORE, { keyPath: ["meetingId", "seq"] });
-    store.createIndex(BY_MEETING, "meetingId");
-  };
-  const db = await req(open);
-  // another tab upgrading the schema: let it, this instance reopens on the next page load
-  db.onversionchange = () => db.close();
+  let db: IDBDatabase | null = null;
 
-  const tx = (mode: IDBTransactionMode) => {
-    const t = db.transaction(STORE, mode);
-    return { t, store: t.objectStore(STORE) };
-  };
+  async function openDb(first: boolean): Promise<IDBDatabase> {
+    // the first open creates v1; a reopen takes whatever version another tab upgraded to
+    const open = first ? factory.open(DB_NAME, 1) : factory.open(DB_NAME);
+    open.onupgradeneeded = () => {
+      if (!open.result.objectStoreNames.contains(STORE)) {
+        const store = open.result.createObjectStore(STORE, { keyPath: ["meetingId", "seq"] });
+        store.createIndex(BY_MEETING, "meetingId");
+      }
+    };
+    const d = await req(open);
+    // another connection upgrading the schema: step aside; the next operation reopens
+    d.onversionchange = () => {
+      d.close();
+      if (db === d) db = null;
+    };
+    d.onclose = () => {
+      if (db === d) db = null; // closed by the browser (storage cleared, crash)
+    };
+    return d;
+  }
+
+  db = await openDb(true);
+
+  /** Runs fn on a fresh transaction; a closed connection (InvalidStateError) is reopened once. */
+  async function withStore<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore, t: IDBTransaction) => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+      db ??= await openDb(false);
+      let t: IDBTransaction;
+      try {
+        t = db.transaction(STORE, mode);
+      } catch (e) {
+        if (attempt === 0 && (e as DOMException)?.name === "InvalidStateError") {
+          db = null;
+          continue;
+        }
+        throw e;
+      }
+      return fn(t.objectStore(STORE), t);
+    }
+  }
 
   return {
-    async put(meetingId, seq, pcm) {
-      const { t, store } = tx("readwrite");
-      store.put({ meetingId, seq, pcm } satisfies Row);
-      await done(t);
-    },
-    async ack(meetingId, seq) {
-      const { t, store } = tx("readwrite");
-      store.delete([meetingId, seq]);
-      await done(t);
-    },
-    async pending(meetingId) {
-      const { store } = tx("readonly");
-      const rows = (await req(store.getAll(range(meetingId)))) as Row[];
-      return rows.map((r) => ({ seq: r.seq, pcm: r.pcm }));
-    },
-    async pendingSeqs(meetingId) {
-      const { store } = tx("readonly");
-      const keys = (await req(store.getAllKeys(range(meetingId)))) as unknown as [string, number][];
-      return keys.map((k) => k[1]);
-    },
-    async get(meetingId, seq) {
-      const { store } = tx("readonly");
-      const r = (await req(store.get([meetingId, seq]))) as Row | undefined;
-      return r?.pcm ?? null;
-    },
-    async meetingsWithPending() {
-      const { store } = tx("readonly");
-      const ids: string[] = [];
-      await new Promise<void>((resolve, reject) => {
-        const c = store.index(BY_MEETING).openKeyCursor(null, "nextunique");
-        c.onerror = () => reject(c.error);
-        c.onsuccess = () => {
-          const cur = c.result;
-          if (!cur) return resolve();
-          ids.push(cur.key as string);
-          cur.continue();
+    put: (meetingId, seq, pcm) =>
+      withStore("readwrite", async (store, t) => {
+        store.put({ meetingId, seq, pcm } satisfies Row);
+        await done(t);
+      }),
+    add: (meetingId, seq, pcm) =>
+      withStore("readwrite", async (store, t) => {
+        const r = store.add({ meetingId, seq, pcm } satisfies Row);
+        r.onerror = (ev) => {
+          if (r.error?.name === "ConstraintError") ev.preventDefault(); // handled: aborts the tx below
         };
-      });
-      return ids;
+        try {
+          await done(t);
+          return true;
+        } catch (e) {
+          if (r.error?.name === "ConstraintError") return false;
+          throw e;
+        }
+      }),
+    ack: (meetingId, seq) =>
+      withStore("readwrite", async (store, t) => {
+        store.delete([meetingId, seq]);
+        await done(t);
+      }),
+    pending: (meetingId) =>
+      withStore("readonly", async (store) => {
+        const rows = (await req(store.getAll(range(meetingId)))) as Row[];
+        return rows.map((r) => ({ seq: r.seq, pcm: r.pcm }));
+      }),
+    pendingSeqs: (meetingId) =>
+      withStore("readonly", async (store) => {
+        const keys = (await req(store.getAllKeys(range(meetingId)))) as unknown as [string, number][];
+        return keys.map((k) => k[1]);
+      }),
+    maxSeq: (meetingId) =>
+      withStore("readonly", async (store) => {
+        const c = await req(store.openKeyCursor(range(meetingId), "prev"));
+        return c ? (c.key as [string, number])[1] : -1;
+      }),
+    get: (meetingId, seq) =>
+      withStore("readonly", async (store) => {
+        const r = (await req(store.get([meetingId, seq]))) as Row | undefined;
+        return r?.pcm ?? null;
+      }),
+    meetingsWithPending: () =>
+      withStore("readonly", async (store) => {
+        const ids: string[] = [];
+        await new Promise<void>((resolve, reject) => {
+          const c = store.index(BY_MEETING).openKeyCursor(null, "nextunique");
+          c.onerror = () => reject(c.error);
+          c.onsuccess = () => {
+            const cur = c.result;
+            if (!cur) return resolve();
+            ids.push(cur.key as string);
+            cur.continue();
+          };
+        });
+        return ids;
+      }),
+    clear: (meetingId) =>
+      withStore("readwrite", async (store, t) => {
+        store.delete(range(meetingId));
+        await done(t);
+      }),
+    close: () => {
+      db?.close();
+      db = null;
     },
-    async clear(meetingId) {
-      const { t, store } = tx("readwrite");
-      store.delete(range(meetingId));
-      await done(t);
-    },
-    close: () => db.close(),
   };
 }
