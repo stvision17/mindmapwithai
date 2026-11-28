@@ -15,6 +15,7 @@ SR = 16000
 LIVE_MODEL = "large-v3-turbo"
 MODELS = ("large-v3-turbo", "large-v3")
 IDLE_UNLOAD_S = 600.0
+WAIT_RECHECK_S = 0.5  # belt and braces: waiters re-check the lock state at least this often
 BATCH_STARVE_S = 10.0  # a batch window that has waited this long goes before waiting live work
 # Free VRAM needed before large-v3 is loaded beside turbo. Measured 2026-11-28 on the RTX 3060: load
 # +3616 MiB, beam-5 decode of a 20 s window +370 MiB on top, i.e. ~4.0 GB; ~1 GB margin for the shared
@@ -58,23 +59,25 @@ class PriorityGpuLock:
         self._batch_due = False
 
     def acquire(self, kind):
+        # Every wait is bounded (WAIT_RECHECK_S) and every state change that can unblock someone
+        # notifies, so the lock can never sleep with no holder left to wake it.
         with self._cond:
             if kind == "live":
                 self._live_waiting += 1
                 try:
                     while self._held or self._batch_due:
-                        self._cond.wait()
+                        self._cond.wait(timeout=WAIT_RECHECK_S)
                 finally:
                     self._live_waiting -= 1
             else:
                 t0 = time.monotonic()
                 while self._held or (self._live_waiting and not self._batch_due):
                     left = t0 + self.batch_starve_s - time.monotonic()
-                    if left <= 0:
-                        self._batch_due = True
-                        self._cond.wait()
-                    else:
-                        self._cond.wait(timeout=left)
+                    if left <= 0 and not self._batch_due:
+                        self._batch_due = True  # live waiters now stand back
+                        self._cond.notify_all()
+                        continue  # re-check: if the lock is free we take it right away
+                    self._cond.wait(timeout=WAIT_RECHECK_S if left <= 0 else min(left, WAIT_RECHECK_S))
                 self._batch_due = False
             self._held = True
 
@@ -232,6 +235,7 @@ class Engine:
         Returns the model actually used: large-v3 falls back to turbo when free VRAM is short or its load
         fails (the reason is kept in last_load_error for /health). A turbo load error is raised.
         """
+        requested_in = model
         if model != LIVE_MODEL and model not in self.models.loaded():
             free = self._free_vram_mb()
             if free is not None and free < LARGE_V3_MIN_FREE_MB:
@@ -240,6 +244,8 @@ class Engine:
                 model = LIVE_MODEL
         try:
             self.models.get(model)
+            if model == requested_in:
+                self.last_load_error = None  # the requested model is up: an older error is stale
         except Exception as e:
             self.last_load_error = f"{model}: {type(e).__name__}: {e}"
             if model == LIVE_MODEL:
