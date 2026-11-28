@@ -112,3 +112,44 @@ test("가지 정리하기 previews groups and shortened labels; 적용 keeps nod
   await expect(nodes(page)).toHaveCount(3);
   await expect(nodes(page).filter({ hasText: long })).toBeVisible();
 });
+
+test("가지 늘리기 on a 검색 node: web search wording, source per idea, links applied", async ({ page }) => {
+  const nodeText = page.getByRole("textbox", { name: "노드 텍스트" });
+  await rootNode(page).click();
+  await page.keyboard.press(" ");
+  await expect(nodeText).toBeFocused();
+  await page.keyboard.type("AI 뉴스 검색");
+  await page.keyboard.press("Enter");
+  await expect(nodeText).toHaveCount(0);
+  const target = nodes(page).filter({ hasText: "AI 뉴스 검색" });
+  await target.click();
+
+  // Q opens the ready state, which says it searches the web; nothing is spent before 실행.
+  await page.keyboard.press("q");
+  const dialog = page.getByRole("dialog", { name: "AI 가지 늘리기" });
+  await expect(dialog.getByTestId("ai-ready")).toContainText("웹을 검색해서");
+  await dialog.getByRole("button", { name: "실행" }).click();
+
+  const ideas = dialog.getByTestId("expand-idea");
+  await expect(ideas).toHaveCount(5);
+  // The fake cites a real result, a URL missing from the results, and a javascript: URL in turn.
+  await expect(ideas.nth(0).getByTestId("idea-source")).toHaveText("example.com");
+  await expect(ideas.nth(0).getByTestId("idea-source")).toHaveAttribute("href", "https://example.com/news/1");
+  await expect(ideas.nth(1).getByTestId("idea-source")).toHaveCount(0);
+  await expect(ideas.nth(1)).toContainText("출처 없음");
+  await expect(ideas.nth(2).getByTestId("idea-source")).toHaveCount(0);
+  await expect(ideas.nth(3).getByTestId("idea-source")).toHaveAttribute("href", "https://example.com/news/4");
+  await expect(nodes(page)).toHaveCount(2);
+
+  await dialog.getByRole("button", { name: "적용" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(nodes(page)).toHaveCount(7);
+  const first = nodes(page).filter({ hasText: "AI 뉴스 검색 검색 결과 1" });
+  await expect(first.getByRole("link", { name: "링크 열기" })).toHaveAttribute("href", "https://example.com/news/1");
+  await expect(nodes(page).filter({ hasText: "AI 뉴스 검색 검색 결과 2" }).getByRole("link")).toHaveCount(0);
+  await expect(nodes(page).filter({ hasText: "AI 뉴스 검색 검색 결과 3" }).getByRole("link")).toHaveCount(0);
+
+  // One apply = one undo step.
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(nodes(page)).toHaveCount(2);
+});

@@ -1,14 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Check, Copy, Download, LoaderCircle, Sparkles, X } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, LoaderCircle, Sparkles, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
+import type { ExpandIdea, OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
+import { safeLink } from "@/lib/mindmap/links";
 
 export type AiKind = "expand" | "organize" | "reduce" | "summarize" | "document";
 
 export type AiApply =
-  | { kind: "expand"; ideas: string[] }
+  | { kind: "expand"; ideas: ExpandIdea[] }
   | { kind: "organize"; items: OrganizeItem[] }
   | { kind: "reduce"; items: ReduceItem[] };
 
@@ -21,7 +22,7 @@ const TITLES: Record<AiKind, string> = {
 };
 
 type Result =
-  | { feature: "expand"; ideas: string[] }
+  | { feature: "expand"; ideas: ExpandIdea[]; search?: boolean }
   | { feature: "organize"; items: OrganizeItem[] }
   | { feature: "reduce"; items: ReduceItem[] }
   | { feature: "summarize"; summary: string }
@@ -29,6 +30,15 @@ type Result =
 
 const btn =
   "inline-flex h-11 cursor-pointer items-center justify-center gap-2 rounded-control px-4 text-[0.9375rem] font-semibold transition-colors disabled:cursor-default disabled:opacity-50";
+
+/** The host of a source link, for the preview ("www." dropped). */
+function domainOf(link: string): string {
+  try {
+    return new URL(link).hostname.replace(/^www\./, "");
+  } catch {
+    return link;
+  }
+}
 
 /** What a key-opened dialog says it will do before anything is spent. */
 function readyText(kind: AiKind, nodeLabel: string | undefined): string {
@@ -236,20 +246,44 @@ export function AiPreviewDialog({
           )}
           {result?.feature === "expand" && (
             <ul aria-label="제안된 아이디어" className="space-y-1">
-              {result.ideas.map((idea, i) => (
-                <li key={i}>
-                  <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-lg px-2 hover:bg-accent">
-                    <input
-                      type="checkbox"
-                      checked={picked[i] ?? false}
-                      onChange={(e) => setPicked((p) => p.map((v, j) => (j === i ? e.target.checked : v)))}
-                      className="size-5 accent-[var(--primary)]"
-                    />
-                    <span className="text-[0.9375rem]">{idea}</span>
-                  </label>
-                </li>
-              ))}
+              {result.ideas.map((idea, i) => {
+                const link = safeLink(idea.link);
+                return (
+                  <li key={i} data-testid="expand-idea" className="flex items-center gap-1 rounded-lg hover:bg-accent">
+                    <label className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 px-2">
+                      <input
+                        type="checkbox"
+                        checked={picked[i] ?? false}
+                        onChange={(e) => setPicked((p) => p.map((v, j) => (j === i ? e.target.checked : v)))}
+                        className="size-5 shrink-0 accent-[var(--primary)]"
+                      />
+                      <span className="text-[0.9375rem]">{idea.text}</span>
+                    </label>
+                    {link ? (
+                      <a
+                        href={link}
+                        target="_blank"
+                        rel="noopener noreferrer nofollow"
+                        title={link}
+                        aria-label={`출처: ${domainOf(link)}`}
+                        data-testid="idea-source"
+                        className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-control px-2 text-sm text-primary underline-offset-2 hover:underline"
+                      >
+                        {domainOf(link)}
+                        <ExternalLink aria-hidden className="size-3.5" />
+                      </a>
+                    ) : (
+                      result.search && <span className="shrink-0 px-2 text-sm text-muted-foreground">출처 없음</span>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
+          )}
+          {result?.feature === "expand" && result.search && (
+            <p className="mt-3 text-sm text-muted-foreground">
+              웹 검색 결과로 만든 아이디어예요. 적용하면 출처 링크가 각 노드의 링크로 붙어요. 검색 결과에 없던 주소는 빼고 보여줘요.
+            </p>
           )}
           {result?.feature === "organize" && <OrganizePreview branch={nodeLabel ?? ""} items={result.items} />}
           {result?.feature === "reduce" && <ReducePreview branch={nodeLabel ?? ""} items={result.items} />}

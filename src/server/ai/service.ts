@@ -10,10 +10,21 @@ import { getSetting, setSetting } from "@/server/services/settings";
 import { currentState } from "@/server/services/versions";
 import { getTree } from "@/lib/mindmap/doc";
 import { findInTree, treeToOutline } from "@/lib/mindmap/outline";
-import { isCreditExhaustedError, type AiClient, type AiRequest, type AiUsage } from "./client";
-import { DEFAULT_MODELS, expandBranch, mapToDocument, organizeBranch, reduceBranch, summarizeMap, type BranchFeature } from "./branch";
+import { isCreditExhaustedError, type AiClient, type AiRequest, type AiSearchRequest, type AiUsage } from "./client";
+import {
+  DEFAULT_MODELS,
+  expandBranch,
+  mapToDocument,
+  organizeBranch,
+  reduceBranch,
+  searchExpandBranch,
+  SEARCH_MODELS,
+  summarizeMap,
+  wantsSearch,
+  type BranchFeature,
+} from "./branch";
 import { branchRefs } from "./refs";
-import type { OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
+import type { ExpandIdea, OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
 import { checkAndRecordUsage, isSelectableModel, logAiCall, refundUsage } from "./usage";
 
 export const AI_KEYS = {
@@ -38,7 +49,8 @@ export type AiInput =
   | { feature: "document"; mapId: string };
 
 export type AiOutput =
-  | { feature: "expand"; ideas: string[] }
+  /** `search`: the ideas came from a web search (a `link` is a source seen in its results). */
+  | { feature: "expand"; ideas: ExpandIdea[]; search?: true }
   /** The branch's new children with real node ids (see `OrganizeItem`). */
   | { feature: "organize"; items: OrganizeItem[] }
   /** The branch's new children; an item with several ids is a merge (see `ReduceItem`). */
@@ -62,25 +74,30 @@ export async function getExhausted(db: DB): Promise<{ since: string } | null> {
 
 export async function modelFor(db: DB, f: BranchFeature): Promise<string> {
   const m = await getSetting<unknown>(db, AI_KEYS.model(f), null);
+  if (f === "search") return typeof m === "string" && SEARCH_MODELS.includes(m) ? m : DEFAULT_MODELS.search;
   return isSelectableModel(m) ? m : DEFAULT_MODELS[f];
 }
 
 /** Wraps a client so every call it makes is written to `ai_call_log`. */
 function logged(db: DB, client: AiClient, userId: string | null, via: "api" | "cli", onBilled?: () => void): AiClient {
+  async function withLog<R, Q extends AiRequest<unknown>>(req: Q, call: (r: Q) => Promise<R>): Promise<R> {
+    const pending: Promise<void>[] = [];
+    const onUsage = (u: AiUsage) => {
+      onBilled?.();
+      pending.push(logAiCall(db, { userId, feature: req.feature, via, requestedModel: req.model, usage: u }).catch((e) => console.error("ai log", e)));
+      req.onUsage?.(u);
+    };
+    try {
+      return await call({ ...req, onUsage });
+    } finally {
+      await Promise.all(pending);
+    }
+  }
+  const search = client.search?.bind(client);
   return {
-    async generate<T>(req: AiRequest<T>): Promise<T> {
-      const pending: Promise<void>[] = [];
-      const onUsage = (u: AiUsage) => {
-        onBilled?.();
-        pending.push(logAiCall(db, { userId, feature: req.feature, via, requestedModel: req.model, usage: u }).catch((e) => console.error("ai log", e)));
-        req.onUsage?.(u);
-      };
-      try {
-        return await client.generate({ ...req, onUsage });
-      } finally {
-        await Promise.all(pending);
-      }
-    },
+    generate: <T>(req: AiRequest<T>) => withLog(req, (r) => client.generate(r)),
+    // Only a client that can search gets a search method (the CLI has none).
+    ...(search ? { search: <T>(req: AiSearchRequest<T>) => withLog(req, (r) => search(r)) } : {}),
   };
 }
 
@@ -106,6 +123,20 @@ async function execute(ai: AiClient, deps: AiDeps, input: AiInput): Promise<AiOu
     const found = findInTree(tree, input.nodeId);
     if (!found) throw new AppError("NOT_FOUND", "노드를 찾을 수 없습니다");
     if (input.feature === "expand") {
+      // Decided from the stored node text, never from a client flag.
+      if (wantsSearch(found.node.text)) {
+        // Privacy: only the node's path, its siblings and its children go out (no map outline).
+        const parent = found.node.parentId ? findInTree(tree, found.node.parentId)?.node : undefined;
+        const ideas = await searchExpandBranch(ai, {
+          nodePath: found.path,
+          siblings: (parent?.children ?? []).filter((c) => c.id !== found.node.id).map((c) => c.text),
+          children: found.node.children.map((c) => c.text),
+          count: input.count,
+          model: await modelFor(deps.db, "search"),
+          now: (deps.now ?? (() => new Date()))(),
+        });
+        return { feature: "expand", ideas, search: true };
+      }
       const ideas = await expandBranch(ai, {
         mapOutline: capped(treeToOutline(tree)),
         nodePath: found.path,
@@ -113,7 +144,7 @@ async function execute(ai: AiClient, deps: AiDeps, input: AiInput): Promise<AiOu
         existingChildren: found.node.children.map((c) => c.text),
         model,
       });
-      return { feature: "expand", ideas };
+      return { feature: "expand", ideas: ideas.map((text) => ({ text })) };
     }
     if (!found.node.children.length) throw new AppError("VALIDATION", "하위 가지가 있어야 해요");
     const refs = branchRefs(found.node);

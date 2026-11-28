@@ -1,5 +1,5 @@
 import { parseOutline } from "@/lib/mindmap/outline";
-import type { AiClient, AiRequest } from "./client";
+import type { AiClient, AiRequest, AiSearchRequest, AiSearchResult } from "./client";
 
 /**
  * Deterministic stand-in used when AI_FAKE=1 (e2e): no network, no CLI. Answers are
@@ -63,6 +63,26 @@ export function createFakeAiClient(): AiClient {
           answer = { ok: true };
       }
       return req.schema.parse(answer);
+    },
+    /**
+     * Web search stand-in. Idea k (1-based) cites https://example.com/news/k when k % 3 == 1,
+     * a URL missing from the "search results" when k % 3 == 2, and a javascript: URL when
+     * k % 3 == 0, so the server's URL checks are exercised end to end.
+     */
+    async search<T>(req: AiSearchRequest<T>): Promise<AiSearchResult<T>> {
+      req.onUsage?.({ model: req.model, inputTokens: req.prompt.length, outputTokens: 80, cacheReadTokens: 0, cacheWriteTokens: 0, webSearches: 2 });
+      const n = Number(/suggest (\d+)/.exec(req.prompt)?.[1] ?? 5);
+      const node = /<node_path>(?:.* > )?([^<]*)<\/node_path>/.exec(req.prompt)?.[1] ?? "";
+      const ideas = Array.from({ length: n }, (_, i) => {
+        const k = i + 1;
+        const url = k % 3 === 1 ? `https://example.com/news/${k}` : k % 3 === 2 ? `https://not-in-results.example/${k}` : `javascript:alert(${k})`;
+        return { text: `${node} 검색 결과 ${k}`, url };
+      });
+      return {
+        output: req.schema.parse({ ideas }),
+        resultUrls: Array.from({ length: n }, (_, i) => `https://example.com/news/${i + 1}`),
+        searches: 2,
+      };
     },
   };
 }

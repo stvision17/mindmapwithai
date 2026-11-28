@@ -189,6 +189,8 @@ export const aiCallLog = pgTable("ai_call_log", {
   outputTokens: integer("output_tokens").default(0).notNull(),
   cacheReadTokens: integer("cache_read_tokens").default(0).notNull(),
   cacheWriteTokens: integer("cache_write_tokens").default(0).notNull(),
+  /** Web searches billed on this call (`usage.server_tool_use.web_search_requests`). */
+  webSearches: integer("web_searches").default(0).notNull(),
   via: text("via", { enum: ["api", "cli"] }).notNull(),
   costUsdEstimate: doublePrecision("cost_usd_estimate").default(0).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),

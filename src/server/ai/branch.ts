@@ -1,14 +1,17 @@
 import { z } from "zod";
 import { AppError } from "@/server/errors";
-import type { OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
-import type { AiClient, AiEffort } from "./client";
+import type { ExpandIdea, OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
+import { safeLink } from "@/lib/mindmap/links";
+import { SEARCH_REFUSED_MESSAGE, type AiClient, type AiEffort } from "./client";
 import { assertRefsCoverExactly, refOf, stripRefEcho, type BranchRefs } from "./refs";
 
-export type BranchFeature = "expand" | "organize" | "reduce" | "summarize" | "document";
+/** `search` = 가지 늘리기 with web search (logged as `expand`; its own model setting). */
+export type BranchFeature = "expand" | "search" | "organize" | "reduce" | "summarize" | "document";
 
 /** Default model per feature (admin-overridable via `ai.model.<feature>`). */
 export const DEFAULT_MODELS: Record<BranchFeature, string> = {
   expand: "claude-haiku-5-5",
+  search: "claude-sonnet-5-5",
   summarize: "claude-haiku-5-5",
   organize: "claude-sonnet-5-5",
   reduce: "claude-sonnet-5-5",
@@ -17,11 +20,22 @@ export const DEFAULT_MODELS: Record<BranchFeature, string> = {
 
 export const EFFORT: Record<BranchFeature, AiEffort> = {
   expand: "low",
+  search: "medium",
   summarize: "low",
   organize: "low",
   reduce: "low",
   document: "medium",
 };
+
+/**
+ * Models allowed for `ai.model.search`: the ones the claude-api docs list for
+ * `web_search_20260209` with dynamic filtering (Haiku 5.5 is not on that list).
+ */
+export const SEARCH_MODELS = ["claude-sonnet-5-5", "claude-opus-5-5"];
+/** `max_uses` of the web_search tool per request. */
+export const MAX_SEARCHES = 5;
+/** 가지 늘리기 searches the web when the selected node's text asks for it. */
+export const wantsSearch = (nodeText: string) => nodeText.includes("검색");
 
 /** Length cap for new labels (ideas, group labels). Original node texts (up to 500) are never cut. */
 const MAX_TEXT = 200;
@@ -52,6 +66,13 @@ export const SYSTEM_PROMPTS: Record<BranchFeature, string> = {
     "Return the branch's new children as a flat pre-order list of {depth, text, refs}, where depth 0 is a direct child of the branch and refs lists the references of the original items that this item stands for.",
     "An item with one ref keeps that original item as it is. An item with several refs merges those originals into one node: give it a short label that covers all of them (no new facts). Merge only items that really overlap; keep distinct ideas apart. Keep the nesting of the remaining items.",
     "Every original ref must appear in exactly one item's refs. Never invent refs, never leave one out, never use one twice, and never return an item with no refs. The text never contains a reference.",
+    DATA_RULE,
+  ].join("\n"),
+  search: [
+    "You research one node of a mind map on the web and suggest new child ideas for it, each backed by a web source.",
+    "Accuracy comes first. Use the web_search tool and prefer the most recent reliable sources (official sites, primary sources, reputable news). Never state anything the search results do not support; if the node asks about recent events, prefer the newest sources and check their dates against today's date.",
+    "Each idea is one short node label (a few words up to one short sentence, no numbering, no trailing punctuation) with one fact from one source, plus that source's URL exactly as it appeared in the search results. One idea per source fact; do not repeat the node's existing children or each other.",
+    'When you are done, reply with only this JSON object and nothing else: {"ideas":[{"text":"...","url":"https://..."}]}',
     DATA_RULE,
   ].join("\n"),
   summarize: [
@@ -94,6 +115,59 @@ export async function expandBranch(
     if (!t || seen.has(key(t))) continue;
     seen.add(key(t));
     ideas.push(t);
+    if (ideas.length === count) break;
+  }
+  if (!ideas.length) throw new AppError("VALIDATION", "AI가 새 아이디어를 찾지 못했습니다");
+  return ideas;
+}
+
+const kstDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" });
+/** 'YYYY-MM-DD' of the instant in Asia/Seoul. */
+export const kstDate = (d: Date) => kstDay.format(d);
+
+/** The search system prompt: fixed text plus today's date (KST). */
+export const searchSystemPrompt = (now: Date) => `${SYSTEM_PROMPTS.search}\nToday's date is ${kstDate(now)} (Asia/Seoul).`;
+
+/**
+ * 가지 늘리기 with web search. Privacy: the model gets only the node's path, its siblings
+ * and its children, never the rest of the map. An idea's `link` is kept only when it is an
+ * http(s) URL that appeared in the response's actual web search results; otherwise the
+ * idea stays without a link.
+ */
+export async function searchExpandBranch(
+  ai: AiClient,
+  input: { nodePath: string[]; siblings: string[]; children: string[]; count?: number; model?: string; now?: Date },
+): Promise<ExpandIdea[]> {
+  if (!ai.search) throw new AppError("VALIDATION", SEARCH_REFUSED_MESSAGE);
+  const count = Math.max(1, Math.min(10, Math.floor(input.count ?? 5)));
+  const list = (xs: string[]) => (xs.length ? xs.map((x) => `- ${norm(x)}`).join("\n") : "(none)");
+  const res = await ai.search({
+    feature: "expand",
+    model: input.model ?? DEFAULT_MODELS.search,
+    effort: EFFORT.search,
+    system: searchSystemPrompt(input.now ?? new Date()),
+    schema: z.object({ ideas: z.array(z.object({ text: z.string(), url: z.string().nullish() })) }),
+    maxTokens: 16000,
+    maxSearches: MAX_SEARCHES,
+    prompt: [
+      "<map>",
+      `<node_path>${input.nodePath.map(norm).join(" > ")}</node_path>`,
+      `<siblings>\n${list(input.siblings)}\n</siblings>`,
+      `<existing_children>\n${list(input.children)}\n</existing_children>`,
+      "</map>",
+      "",
+      `Search the web and suggest ${count} new child ideas for the last node in node_path. Reply with the JSON object only.`,
+    ].join("\n"),
+  });
+  const found = new Set(res.resultUrls.map(safeLink).filter((u): u is string => u !== null));
+  const seen = new Set(input.children.map(key));
+  const ideas: ExpandIdea[] = [];
+  for (const raw of res.output.ideas) {
+    const t = norm(raw.text).slice(0, MAX_TEXT);
+    if (!t || seen.has(key(t))) continue;
+    seen.add(key(t));
+    const link = safeLink(raw.url);
+    ideas.push(link && found.has(link) ? { text: t, link } : { text: t });
     if (ideas.length === count) break;
   }
   if (!ideas.length) throw new AppError("VALIDATION", "AI가 새 아이디어를 찾지 못했습니다");

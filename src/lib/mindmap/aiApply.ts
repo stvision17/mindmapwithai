@@ -2,12 +2,26 @@ import * as Y from "yjs";
 import { AppError } from "@/server/errors";
 import { addChild, deleteSubtree, getTree, moveNode, updateNode, type TreeNode } from "./doc";
 import { findInTree } from "./outline";
+import { safeLink } from "./links";
 
-/** 가지 확장: adds each idea as a child of `parentId`, in order. Call inside one transaction. */
-export function applyExpand(doc: Y.Doc, parentId: string, ideas: string[]): string[] {
+/** One 가지 늘리기 idea; `link` (a web search source) becomes the new node's link. */
+export type ExpandIdea = { text: string; link?: string };
+
+/**
+ * 가지 늘리기: adds each idea as a child of `parentId`, in order. A link is set only when it
+ * is http(s) (checked again here: the result came through the browser). Call inside one
+ * transaction.
+ */
+export function applyExpand(doc: Y.Doc, parentId: string, ideas: (string | ExpandIdea)[]): string[] {
   const ids: string[] = [];
   doc.transact(() => {
-    for (const text of ideas) ids.push(addChild(doc, parentId, text));
+    for (const idea of ideas) {
+      const { text, link } = typeof idea === "string" ? { text: idea, link: undefined } : idea;
+      const id = addChild(doc, parentId, text);
+      const safe = safeLink(link);
+      if (safe) updateNode(doc, id, { link: safe });
+      ids.push(id);
+    }
   });
   return ids;
 }

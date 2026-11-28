@@ -2,7 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { z } from "zod";
-import type { AiClient, AiRequest } from "./client";
+import { AppError } from "@/server/errors";
+import { SEARCH_REFUSED_MESSAGE, type AiClient, type AiRequest } from "./client";
 import { isSelectableModel } from "./usage";
 
 /**
@@ -218,6 +219,11 @@ export function createClaudeCliClient(
       const job = queue.then(() => runOne(req));
       queue = job.catch(() => {});
       return job;
+    },
+    // Web search is an API server tool (and --tools "" leaves the CLI none): refused before
+    // anything is spawned, so the request is not counted as billed.
+    async search(): Promise<never> {
+      throw new AppError("VALIDATION", SEARCH_REFUSED_MESSAGE);
     },
   };
 }

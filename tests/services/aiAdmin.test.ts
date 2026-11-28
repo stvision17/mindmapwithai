@@ -68,8 +68,10 @@ describe("admin AI routes", () => {
     const b = await res.json();
     expect(b.budgetUsd).toBe(100);
     expect(b.exhausted).toBeNull();
-    expect(b.models).toEqual({ expand: "claude-haiku-5-5", summarize: "claude-haiku-5-5", organize: "claude-sonnet-5-5", reduce: "claude-sonnet-5-5", document: "claude-sonnet-5-5" });
+    expect(b.models).toEqual({ expand: "claude-haiku-5-5", search: "claude-sonnet-5-5", summarize: "claude-haiku-5-5", organize: "claude-sonnet-5-5", reduce: "claude-sonnet-5-5", document: "claude-sonnet-5-5" });
     expect(b.report.totalCostUsd).toBe(0);
+    expect(b.report.webSearches).toBe(0);
+    expect(b.searchModels).toEqual(["claude-sonnet-5-5", "claude-opus-5-5"]);
   });
 
   it("PUT only accepts an administrator as the CLI master and allowlisted models", async () => {
@@ -77,6 +79,8 @@ describe("admin AI routes", () => {
     expect(await getSetting(db, AI_KEYS.cliUser, null)).toBeNull();
     expect((await aiPUT(req(adminCookie, "PUT", { models: { expand: "claude-x" } }))).status).toBe(400);
     expect((await aiPUT(req(adminCookie, "PUT", { models: { nope: "claude-haiku-5-5" } }))).status).toBe(400);
+    // Web search runs only on the models documented for web_search_20260209.
+    expect((await aiPUT(req(adminCookie, "PUT", { models: { search: "claude-haiku-5-5" } }))).status).toBe(400);
 
     const ok = await aiPUT(req(adminCookie, "PUT", { cliFallbackUserId: adminId, budgetUsd: 50, models: { summarize: "claude-sonnet-5-5" } }));
     expect(ok.status).toBe(200);

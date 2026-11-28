@@ -14,6 +14,8 @@ export interface AiUsage {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /** Web searches billed on this call (`usage.server_tool_use.web_search_requests`); absent = 0. */
+  webSearches?: number;
 }
 
 export interface AiRequest<T> {
@@ -30,9 +32,30 @@ export interface AiRequest<T> {
   onUsage?: (u: AiUsage) => void;
 }
 
+/** A request that may use Anthropic's server-side web search (API only, never the CLI). */
+export interface AiSearchRequest<T> extends AiRequest<T> {
+  /** `max_uses` of the web_search tool for one request. */
+  maxSearches: number;
+}
+
+export interface AiSearchResult<T> {
+  output: T;
+  /** Every URL that appeared in the response's actual web search results (any round). */
+  resultUrls: string[];
+  /** Web searches billed over all rounds. */
+  searches: number;
+}
+
 export interface AiClient {
   generate<T>(req: AiRequest<T>): Promise<T>;
+  /** Web search request; absent on clients that cannot search. */
+  search?<T>(req: AiSearchRequest<T>): Promise<AiSearchResult<T>>;
 }
+
+export const SEARCH_REFUSED_MESSAGE = "검색은 API 크레딧이 있을 때만 쓸 수 있어요";
+/** Requests per search call, pause_turn continuations included. */
+export const MAX_SEARCH_ROUNDS = 3;
+export const WEB_SEARCH_TOOL = "web_search_20260209";
 
 export const REFUSAL_MESSAGE = "AI가 이 요청을 처리하지 못했습니다";
 
@@ -60,7 +83,7 @@ export function isCreditExhaustedError(e: unknown): boolean {
 type ParseFn = (params: Record<string, unknown>, options?: Record<string, unknown>) => Promise<unknown>;
 /** The slice of the SDK this client uses (injectable for tests). */
 export interface AnthropicLike {
-  messages: { parse: ParseFn };
+  messages: { parse: ParseFn; create: ParseFn };
   beta: { messages: { parse: ParseFn } };
 }
 
@@ -73,10 +96,80 @@ type ParsedMessage = {
     output_tokens?: number | null;
     cache_read_input_tokens?: number | null;
     cache_creation_input_tokens?: number | null;
+    server_tool_use?: { web_search_requests?: number | null } | null;
   };
 };
 
-export function createAnthropicAiClient(apiKey: string, o: { sdk?: AnthropicLike } = {}): AiClient {
+type Block = { type?: string; text?: unknown; content?: unknown };
+type SearchMessage = ParsedMessage & { content?: Block[] };
+
+/**
+ * The JSON object in a text answer: a ```json fence or the outermost {...}. Undefined when
+ * there is none or it does not parse.
+ */
+export function extractJson(text: string): unknown {
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text)?.[1];
+  for (const candidate of [fenced, text]) {
+    if (!candidate) continue;
+    const a = candidate.indexOf("{");
+    const b = candidate.lastIndexOf("}");
+    if (a < 0 || b <= a) continue;
+    try {
+      return JSON.parse(candidate.slice(a, b + 1));
+    } catch {}
+  }
+  return undefined;
+}
+
+/** URLs of the `web_search_result` entries in `web_search_tool_result` blocks (an error result has none). */
+export function searchResultUrls(content: Block[] | undefined): string[] {
+  const urls: string[] = [];
+  for (const b of content ?? []) {
+    if (b?.type !== "web_search_tool_result" || !Array.isArray(b.content)) continue;
+    for (const r of b.content as { type?: string; url?: unknown }[]) {
+      if (r?.type === "web_search_result" && typeof r.url === "string") urls.push(r.url);
+    }
+  }
+  return urls;
+}
+
+/**
+ * The answer text of the final response: every text block after its last server-tool
+ * block, joined (a cited answer arrives split over several text blocks).
+ */
+function finalText(content: Block[] | undefined): string {
+  const blocks = content ?? [];
+  let start = 0;
+  blocks.forEach((b, i) => {
+    if (b?.type && b.type !== "text" && b.type !== "thinking" && b.type !== "redacted_thinking") start = i + 1;
+  });
+  const pick = (from: number) =>
+    blocks
+      .slice(from)
+      .filter((b) => b?.type === "text" && typeof b.text === "string")
+      .map((b) => b.text as string)
+      .join("");
+  return pick(start) || pick(0);
+}
+
+function usageOf(res: ParsedMessage, requested: string): AiUsage {
+  const u = res.usage ?? {};
+  return {
+    model: res.model ?? requested,
+    inputTokens: u.input_tokens ?? 0,
+    outputTokens: u.output_tokens ?? 0,
+    cacheReadTokens: u.cache_read_input_tokens ?? 0,
+    cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
+  };
+}
+
+/** One search request's outcome, for diagnostics (scripts/smoke-search.mts). */
+export type SearchRoundInfo = { round: number; stopReason: string | null; blockTypes: string[] };
+
+export function createAnthropicAiClient(
+  apiKey: string,
+  o: { sdk?: AnthropicLike; onSearchRound?: (info: SearchRoundInfo) => void } = {},
+): AiClient {
   const sdk =
     o.sdk ?? (new Anthropic({ apiKey, timeout: 120_000, maxRetries: 2 }) as unknown as AnthropicLike);
   return {
@@ -104,19 +197,56 @@ export function createAnthropicAiClient(apiKey: string, o: { sdk?: AnthropicLike
             } satisfies Anthropic.Messages.MessageCreateParamsNonStreaming)
       ) as ParsedMessage;
 
-      const u = res.usage ?? {};
-      req.onUsage?.({
-        model: res.model ?? req.model,
-        inputTokens: u.input_tokens ?? 0,
-        outputTokens: u.output_tokens ?? 0,
-        cacheReadTokens: u.cache_read_input_tokens ?? 0,
-        cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
-      });
+      req.onUsage?.(usageOf(res, req.model));
       if (res.stop_reason === "refusal") throw new AppError("VALIDATION", REFUSAL_MESSAGE);
       if (res.stop_reason === "max_tokens" || res.parsed_output == null) {
         throw new AppError("VALIDATION", REFUSAL_MESSAGE);
       }
       return res.parsed_output as T;
+    },
+
+    /**
+     * Web search with `web_search_20260209`. The answer is JSON in text, validated with the
+     * request's zod schema: structured outputs are documented as incompatible with
+     * citations, which web search answers carry. Plain `messages.create` with no server-side
+     * fallback and `maxRetries: 0`: a retry or a re-run on another model could bill the
+     * searches twice. A `pause_turn` is continued by sending the paused assistant turn back
+     * unchanged (no extra user message), at most MAX_SEARCH_ROUNDS requests in total. Usage
+     * is reported after every request, so a later failure still logs what was billed.
+     */
+    async search<T>(req: AiSearchRequest<T>): Promise<AiSearchResult<T>> {
+      const tools: Anthropic.Messages.WebSearchTool20260209[] = [
+        { type: WEB_SEARCH_TOOL, name: "web_search", max_uses: req.maxSearches },
+      ];
+      const messages: Anthropic.Messages.MessageParam[] = [{ role: "user", content: req.prompt }];
+      const urls = new Set<string>();
+      let searches = 0;
+      for (let round = 1; ; round++) {
+        const params = {
+          model: req.model,
+          max_tokens: req.maxTokens ?? 16000,
+          system: req.system,
+          messages: [...messages],
+          tools,
+          output_config: { effort: req.effort },
+        } satisfies Anthropic.Messages.MessageCreateParamsNonStreaming;
+        const res = (await sdk.messages.create(params, { maxRetries: 0, timeout: 180_000 })) as SearchMessage;
+        o.onSearchRound?.({ round, stopReason: res.stop_reason ?? null, blockTypes: (res.content ?? []).map((b) => String(b?.type)) });
+        const n = res.usage?.server_tool_use?.web_search_requests ?? 0;
+        searches += n;
+        req.onUsage?.({ ...usageOf(res, req.model), webSearches: n });
+        for (const u of searchResultUrls(res.content)) urls.add(u);
+
+        if (res.stop_reason === "pause_turn") {
+          if (round >= MAX_SEARCH_ROUNDS) throw new AppError("VALIDATION", "검색이 너무 오래 걸려서 멈췄어요. 다시 시도해 주세요");
+          messages.push({ role: "assistant", content: (res.content ?? []) as Anthropic.Messages.ContentBlockParam[] });
+          continue;
+        }
+        if (res.stop_reason === "refusal" || res.stop_reason === "max_tokens") throw new AppError("VALIDATION", REFUSAL_MESSAGE);
+        const parsed = req.schema.safeParse(extractJson(finalText(res.content)));
+        if (!parsed.success) throw new AppError("VALIDATION", REFUSAL_MESSAGE);
+        return { output: parsed.data, resultUrls: [...urls], searches };
+      }
     },
   };
 }

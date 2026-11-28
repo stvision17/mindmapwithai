@@ -349,7 +349,7 @@ describe("runAi (routing, permissions, logging)", () => {
     const { owner, map: m, rootId } = await mapWith(OUTLINE, "log_owner");
     const ai = fakeAi(() => ({ ideas: ["a", "b", "c", "d", "e"] }), { inputTokens: 2000, outputTokens: 400 });
     const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "expand", mapId: m.id, nodeId: rootId });
-    expect(out).toEqual({ feature: "expand", ideas: ["a", "b", "c", "d", "e"] });
+    expect(out).toEqual({ feature: "expand", ideas: ["a", "b", "c", "d", "e"].map((text) => ({ text })) });
     // The prompt is built on the server from the stored map.
     expect(ai.calls[0].prompt).toContain("준비물");
     const [log] = await db.select().from(aiCallLog).where(eq(aiCallLog.userId, owner.id));
@@ -448,7 +448,7 @@ describe("runAi (routing, permissions, logging)", () => {
     const cli = fakeAi(() => ({ ideas: ["c1", "c2", "c3", "c4", "c5"] }));
     // The credit error arrives during the master's own call: retried on the CLI.
     const out = await runAi({ db, api: throwing(creditError()), cli: cli.client }, owner.id, { feature: "expand", mapId: m.id, nodeId: rootId });
-    expect(out).toEqual({ feature: "expand", ideas: ["c1", "c2", "c3", "c4", "c5"] });
+    expect(out).toEqual({ feature: "expand", ideas: ["c1", "c2", "c3", "c4", "c5"].map((text) => ({ text })) });
     // Already exhausted: straight to the CLI.
     const api = forbiddenClient();
     await runAi({ db, api, cli: cli.client }, owner.id, { feature: "expand", mapId: m.id, nodeId: rootId });
