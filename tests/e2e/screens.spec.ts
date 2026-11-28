@@ -25,7 +25,7 @@ async function settle(page: Page) {
   await page.waitForTimeout(600);
 }
 
-async function setTheme(page: Page, theme: "default" | "kids") {
+async function setTheme(page: Page, theme: "white" | "dark" | "mix") {
   expect((await page.request.patch("/api/account/profile", { data: { theme } })).ok()).toBeTruthy();
 }
 
@@ -81,10 +81,10 @@ test("capture design screenshots", async ({ page, browser }) => {
   const projects = (await (await req.get("/api/projects")).json()).projects as { id: string; name: string }[];
   const team = projects.find((p) => p.name === "마케팅 2분기 기획")!.id;
 
-  await setTheme(page, "default");
+  await setTheme(page, "white");
   await page.goto("/");
   await settle(page);
-  await shot(page, "dashboard-default-desktop");
+  await shot(page, "dashboard-white-desktop");
 
   await page.goto(`/projects/${team}/settings`);
   await settle(page);
@@ -94,20 +94,20 @@ test("capture design screenshots", async ({ page, browser }) => {
   await settle(page);
   await shot(page, "my-settings-desktop");
 
-  await setTheme(page, "kids");
+  await setTheme(page, "dark");
   await page.goto("/");
   await settle(page);
-  await shot(page, "dashboard-kids-desktop");
+  await shot(page, "dashboard-dark-desktop");
 
   // Tablet landscape (10" tablet held sideways).
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
   await settle(page);
-  await shot(page, "dashboard-kids-tablet-landscape");
-  await setTheme(page, "default");
+  await shot(page, "dashboard-dark-tablet-landscape");
+  await setTheme(page, "white");
   await page.goto("/");
   await settle(page);
-  await shot(page, "dashboard-default-tablet-landscape");
+  await shot(page, "dashboard-white-tablet-landscape");
 
   // Touch-target audit at tablet-portrait width: report visible controls under 44px tall.
   await page.setViewportSize({ width: 800, height: 1280 });
@@ -127,15 +127,15 @@ test("capture design screenshots", async ({ page, browser }) => {
   await page.setViewportSize({ width: 800, height: 1280 });
   await page.goto("/");
   await settle(page);
-  await shot(page, "dashboard-default-tablet-portrait");
+  await shot(page, "dashboard-white-tablet-portrait");
   await page.getByRole("button", { name: "메뉴 열기" }).click();
   await page.waitForTimeout(500);
-  await shot(page, "dashboard-default-tablet-portrait-menu");
+  await shot(page, "dashboard-white-tablet-portrait-menu");
 
   await page.setViewportSize({ width: 800, height: 1280 });
-  await setTheme(page, "kids");
+  await setTheme(page, "dark");
   await page.goto("/");
   await settle(page);
-  await shot(page, "dashboard-kids-tablet-portrait");
-  await setTheme(page, "default");
+  await shot(page, "dashboard-dark-tablet-portrait");
+  await setTheme(page, "white");
 });

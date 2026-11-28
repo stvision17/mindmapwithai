@@ -9,6 +9,7 @@ import { AppError } from "@/server/errors";
 import { getMeetingAccess, meetingSettings, monthlyMinutesUsed, type Meeting, type MeetingStatus } from "./service";
 import { ASSEMBLY_RETRY_ERROR, acceptsAudio, liveLimits, verifyMeetingToken, type LiveLimits } from "./audio-auth";
 import { BYTES_PER_SEC, assembleWav, storeChunk, storedSeqs } from "./files";
+import { normalizeTheme } from "@/lib/theme";
 import { publish, type MeetingEvent, type SegmentDto } from "./events";
 import type { LiveStt, SttClient, SttSegment } from "./stt-client";
 
@@ -491,7 +492,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   async function sessionUser(userId: string): Promise<SessionUser | null> {
     const [u] = await db.select().from(user).where(eq(user.id, userId)).limit(1);
     if (!u || u.status !== "active" || u.banned || u.mustChangePassword) return null;
-    return { id: u.id, username: u.username ?? "", nickname: u.name, role: u.role, mustChangePassword: false, theme: u.theme };
+    return { id: u.id, username: u.username ?? "", nickname: u.name, role: u.role, mustChangePassword: false, theme: normalizeTheme(u.theme) };
   }
 
   /** Starts a `ready` meeting: concurrency and monthly limits, then status `recording`. */

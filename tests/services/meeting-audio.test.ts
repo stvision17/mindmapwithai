@@ -129,7 +129,7 @@ const limits = (o: Partial<NonNullable<MeetingAudioDeps["limitsOverride"]>> = {}
 beforeEach(async () => {
   db = await createTestDb();
   const u = await createUser(db, { username: `owner_${Math.random().toString(36).slice(2, 7)}` });
-  owner = { id: u.id, username: u.username!, nickname: u.name, role: "user", mustChangePassword: false, theme: "default" };
+  owner = { id: u.id, username: u.username!, nickname: u.name, role: "user", mustChangePassword: false, theme: "white" };
   projectId = (await createProjectFor(db, owner.id, "P")).id;
   dir = await fs.mkdtemp(path.join(os.tmpdir(), "meet-"));
   process.env.MEETING_DIR = dir;

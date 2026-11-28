@@ -16,7 +16,7 @@ let owner: SessionUser, editor: SessionUser, viewer: SessionUser, stranger: Sess
 
 const mk = async (name: string): Promise<SessionUser> => {
   const u = await createUser(db, { username: `${name}_${Math.random().toString(36).slice(2, 7)}` });
-  return { id: u.id, username: u.username!, nickname: u.name, role: "user", mustChangePassword: false, theme: "default" };
+  return { id: u.id, username: u.username!, nickname: u.name, role: "user", mustChangePassword: false, theme: "white" };
 };
 const input = (title = "회의") => ({ projectId, title, source: "live" as const, attendees: [{ name: "김" }, { name: "이" }] });
 

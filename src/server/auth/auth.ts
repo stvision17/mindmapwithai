@@ -67,7 +67,7 @@ export function createAuth(db: DB, opts: AuthOptions = {}) {
         mustChangePassword: { type: "boolean", required: false, defaultValue: false, input: false },
         contactEmail: { type: "string", required: false },
         phone: { type: "string", required: false },
-        theme: { type: "string", required: false, defaultValue: "default", input: false },
+        theme: { type: "string", required: false, defaultValue: "white", input: false },
       },
     },
     plugins: [
