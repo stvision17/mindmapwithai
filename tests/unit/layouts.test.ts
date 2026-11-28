@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import { hierarchy, tree } from "d3-hierarchy";
-import { layoutTree } from "@/lib/mindmap/layout";
 import { layoutMap, effectiveLayout, type LayoutOpts, type Rect } from "@/lib/mindmap/layouts";
 import { LAYOUT_KINDS, type LayoutKind, type TreeNode } from "@/lib/mindmap/doc";
 
@@ -179,23 +178,6 @@ describe("layoutMap", () => {
         expected[id] = { x: p.x, y: root ? 0 : p.y - NH / 2 + RH / 2, w: nodeWidth({ id } as TreeNode), h };
       }
       expect(positions).toEqual(expected);
-    }
-  });
-
-  it("the old-editor layoutTree wrapper still matches the old function (layouts ignored)", () => {
-    const { nodeWidth, fixtures } = bothFixtures();
-    const opts = { nodeWidth, nodeHeight: NH, hGap: base.hGap, vGap: base.vGap };
-    for (const t of fixtures) {
-      t.layout = "org";
-      t.children[0].layout = "flow";
-      const old = oldLayoutTree(t, opts).positions;
-      const now = layoutTree(t, opts).positions;
-      expect(Object.keys(now).sort()).toEqual(Object.keys(old).sort());
-      for (const id of Object.keys(old)) {
-        expect(now[id].side, id).toBe(old[id].side);
-        expect(now[id].x, id).toBeCloseTo(old[id].x, 9);
-        expect(now[id].y, id).toBeCloseTo(old[id].y, 9);
-      }
     }
   });
 

@@ -52,7 +52,7 @@ function flatten(b: RegionBox, sx: 1 | -1, tx: number, ty: number, out: Record<s
   }
 }
 
-/** layoutMap with a custom kind rule (the old-editor wrapper in ../layout.ts forces `both`). */
+/** layoutMap with a custom kind rule (the editor forces the root to `both` until shapes can be chosen). */
 export function layoutWith(tree: TreeNode, opts: LayoutOpts, kindOf: KindOf): MapLayout {
   const rootHeight = opts.rootHeight ?? opts.nodeHeight;
   const isOwner = (n: TreeNode) => n !== tree && kindOf(n, false) !== null;
