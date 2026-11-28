@@ -5,6 +5,7 @@ import { Check, Copy, Download, ExternalLink, LoaderCircle, Sparkles, X } from "
 import { cn } from "@/lib/utils";
 import type { ExpandIdea, OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
 import { safeLink } from "@/lib/mindmap/links";
+import { categoryFromText, SEARCH_CATEGORIES, SEARCH_CATEGORY_LABELS, type SearchCategory } from "@/lib/mindmap/searchCategory";
 
 export type AiKind = "expand" | "organize" | "reduce" | "summarize" | "document";
 
@@ -22,7 +23,7 @@ const TITLES: Record<AiKind, string> = {
 };
 
 type Result =
-  | { feature: "expand"; ideas: ExpandIdea[]; search?: boolean }
+  | { feature: "expand"; ideas: ExpandIdea[]; search?: boolean; category?: SearchCategory; requested?: number }
   | { feature: "organize"; items: OrganizeItem[] }
   | { feature: "reduce"; items: ReduceItem[] }
   | { feature: "summarize"; summary: string }
@@ -38,6 +39,22 @@ function domainOf(link: string): string {
   } catch {
     return link;
   }
+}
+
+/** Keys 1–5 (top row or numpad) pick a search category in the ready dialog. */
+const CATEGORY_KEYS: Record<string, SearchCategory> = Object.fromEntries(
+  SEARCH_CATEGORIES.flatMap((c, i) => [
+    [`Digit${i + 1}`, c],
+    [`Numpad${i + 1}`, c],
+  ]),
+);
+
+/** Whether a result has something 「적용」 would change. */
+function applicable(r: Result): boolean {
+  if (r.feature === "expand") return r.ideas.length > 0;
+  if (r.feature === "organize") return true;
+  if (r.feature === "reduce") return r.items.some((i) => i.ids.length > 1);
+  return false;
 }
 
 /** What a key-opened dialog says it will do before anything is spent. */
@@ -60,6 +77,12 @@ function readyText(kind: AiKind, nodeLabel: string | undefined): string {
  *
  * `ready` (opened by a keyboard shortcut): nothing is requested until the user presses Enter
  * or 「실행」, so a stray key press never spends credit. Toolbar/menu clicks start at once.
+ *
+ * Enter goes straight through: ready → Enter = 실행, result → Enter = 적용; while the call is in
+ * flight Enter does nothing. The primary button holds focus. Enter on another button (취소,
+ * 닫기, 다시 시도) or a link keeps doing that control's own thing. A held (repeat), modified or
+ * IME-composing Enter is ignored. For a web search, the ready state asks for a category
+ * (keys 1–5; preselected from the node text).
  */
 export function AiPreviewDialog({
   kind,
@@ -89,10 +112,21 @@ export function AiPreviewDialog({
   const [picked, setPicked] = useState<boolean[]>([]);
   const [copied, setCopied] = useState(false);
   const title = TITLES[kind];
+  const search = kind === "expand" && !!nodeLabel?.includes("검색");
+  // Computed once: the label is live, and a later edit must not overwrite the user's pick.
+  const [category, setCategory] = useState<SearchCategory>(() => categoryFromText(nodeLabel ?? ""));
+  // The category the current attempt sends (set by start(), read by the request effect).
+  const categoryRef = useRef(category);
+  const runRef = useRef<HTMLButtonElement>(null);
+  const applyRef = useRef<HTMLButtonElement>(null);
 
+  // The primary button holds focus (실행 when ready, 적용 when there is something to apply);
+  // otherwise the dialog itself, so Esc still closes it.
   useEffect(() => {
-    ref.current?.focus({ preventScroll: true });
-  }, []);
+    const target =
+      state.status === "ready" ? runRef.current : state.status === "done" && applicable(state.result) ? applyRef.current : null;
+    (target ?? ref.current)?.focus({ preventScroll: true });
+  }, [state]);
 
   // Each request costs money and quota: exactly one per attempt, even when React re-runs
   // effects (StrictMode), and a late answer after closing is simply dropped.
@@ -110,7 +144,7 @@ export function AiPreviewDialog({
     fetch(`/api/ai/${kind}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ mapId, nodeId }),
+      body: JSON.stringify({ mapId, nodeId, ...(search ? { category: categoryRef.current } : {}) }),
     })
       .then(async (res) => {
         const body = (await res.json().catch(() => ({}))) as Result & { message?: string };
@@ -122,11 +156,12 @@ export function AiPreviewDialog({
       .catch(() => {
         if (mounted.current) setState({ status: "error", message: "네트워크 오류로 AI를 부르지 못했어요" });
       });
-  }, [kind, mapId, nodeId, attempt]);
+  }, [kind, mapId, nodeId, attempt, search]);
 
   const start = () => {
     // 실행 / 다시 시도 unmount once clicked; keep focus in the dialog so Esc still closes it.
     ref.current?.focus({ preventScroll: true });
+    categoryRef.current = category;
     setState({ status: "loading" });
     setAttempt((a) => a + 1);
   };
@@ -175,6 +210,10 @@ export function AiPreviewDialog({
         aria-modal="true"
         aria-labelledby="ai-dialog-title"
         tabIndex={-1}
+        onKeyUp={(e) => {
+          // A button is activated by Space on keyup: blocked on 실행 / 적용 (see onKeyDown).
+          if (e.key === " " && (e.target as HTMLElement).dataset.aiPrimary !== undefined) e.preventDefault();
+        }}
         onKeyDown={(e) => {
           e.stopPropagation();
           if (e.key === "Escape") {
@@ -182,24 +221,33 @@ export function AiPreviewDialog({
             onClose();
             return;
           }
-          // Enter starts the call only from the dialog itself or 「실행」: on 취소/닫기 it must
-          // keep activating that button, never spend credit.
           const t = e.target as HTMLElement;
-          if (
-            state.status === "ready" &&
-            e.key === "Enter" &&
-            !e.repeat &&
-            !e.shiftKey &&
-            !e.ctrlKey &&
-            !e.metaKey &&
-            !e.altKey &&
-            !e.nativeEvent.isComposing &&
-            e.keyCode !== 229 &&
-            (t === ref.current || t.dataset.aiRun !== undefined)
-          ) {
+          const plain = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+          // Keys 1–5 pick the search category (physical key, so the Korean IME does not matter).
+          const picked = CATEGORY_KEYS[e.code];
+          if (picked && search && state.status === "ready" && plain && !e.repeat && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            start();
+            setCategory(picked);
+            return;
           }
+          // Space on the focused 실행 / 적용 does nothing: on the canvas Space means "new child",
+          // so a reflex Space must never spend credit or apply (Enter is the one key for that).
+          if (e.key === " " && t.dataset.aiPrimary !== undefined) {
+            e.preventDefault();
+            return;
+          }
+          if (e.key !== "Enter") return;
+          // Enter on 취소 / 닫기 / 다시 시도 or a source link keeps activating that control: it
+          // must never spend credit or apply.
+          const own = t === ref.current || t.dataset.aiPrimary !== undefined || t.dataset.aiChip !== undefined;
+          if (!own && t.closest("button, a")) return;
+          // From here Enter is the dialog's: also block the primary button's native click, so
+          // a held or composing Enter can never run or apply.
+          e.preventDefault();
+          if (e.repeat || !plain || e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (state.status === "ready") start();
+          else if (state.status === "done" && canApply) apply();
+          // loading / error: nothing (no second call; 다시 시도 is a click).
         }}
         className="flex max-h-[85dvh] w-full flex-col rounded-t-2xl border border-border bg-popover text-popover-foreground shadow-raised outline-none animate-in duration-200 slide-in-from-bottom sm:max-w-lg sm:rounded-2xl sm:zoom-in-95"
       >
@@ -227,6 +275,41 @@ export function AiPreviewDialog({
           {state.status === "ready" && (
             <div data-testid="ai-ready" className="rounded-xl border border-border bg-card p-4 text-[0.9375rem]">
               <p>{readyText(kind, nodeLabel)}</p>
+              {search && (
+                <div className="mt-3">
+                  <p id="ai-category-label" className="mb-1.5 text-sm font-semibold">
+                    검색 분류
+                  </p>
+                  <div role="radiogroup" aria-labelledby="ai-category-label" className="flex flex-wrap gap-1.5">
+                    {SEARCH_CATEGORIES.map((c, i) => (
+                      <button
+                        key={c}
+                        type="button"
+                        role="radio"
+                        aria-checked={category === c}
+                        aria-keyshortcuts={String(i + 1)}
+                        data-ai-chip
+                        data-testid="search-category"
+                        onClick={() => setCategory(c)}
+                        className={cn(
+                          "inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-control border px-3 text-sm font-semibold transition-colors",
+                          category === c
+                            ? "border-primary bg-primary-soft text-primary-soft-foreground"
+                            : "border-border text-foreground hover:bg-accent",
+                        )}
+                      >
+                        <kbd aria-hidden className="font-sans text-xs text-muted-foreground">
+                          {i + 1}
+                        </kbd>
+                        {SEARCH_CATEGORY_LABELS[c]}
+                      </button>
+                    ))}
+                  </div>
+                  {category === "paper" && (
+                    <p className="mt-1.5 text-sm text-muted-foreground">논문은 검색 결과의 제목과 초록만 써요.</p>
+                  )}
+                </div>
+              )}
               <p className="mt-2 text-sm text-muted-foreground">
                 <kbd className="rounded border border-border bg-muted px-1 py-px font-sans text-xs font-semibold text-foreground">Enter</kbd> 또는
                 「실행」을 누르면 시작해요. 누르기 전에는 크레딧이 쓰이지 않아요.
@@ -280,6 +363,11 @@ export function AiPreviewDialog({
               })}
             </ul>
           )}
+          {result?.feature === "expand" && result.search && result.category === "sns" && result.ideas.length < (result.requested ?? 5) && (
+            <p data-testid="sns-few" className="mt-3 text-sm font-semibold text-foreground">
+              SNS 결과가 적어요
+            </p>
+          )}
           {result?.feature === "expand" && result.search && (
             <p className="mt-3 text-sm text-muted-foreground">
               웹 검색 결과로 만든 아이디어예요. 적용하면 출처 링크가 각 노드의 링크로 붙어요. 검색 결과에 없던 주소는 빼고 보여줘요.
@@ -328,13 +416,28 @@ export function AiPreviewDialog({
                 취소
               </button>
               {state.status === "ready" ? (
-                <button type="button" data-ai-run onClick={start} className={cn(btn, "bg-primary text-primary-foreground")}>
+                <button
+                  ref={runRef}
+                  type="button"
+                  data-ai-primary
+                  aria-keyshortcuts="Enter"
+                  onClick={start}
+                  className={cn(btn, "bg-primary text-primary-foreground")}
+                >
                   <Sparkles aria-hidden className="size-4" />
                   실행
                 </button>
               ) : (
                 (kind === "expand" || kind === "organize" || kind === "reduce") && (
-                  <button type="button" disabled={!canApply} onClick={apply} className={cn(btn, "bg-primary text-primary-foreground")}>
+                  <button
+                    ref={applyRef}
+                    type="button"
+                    data-ai-primary
+                    aria-keyshortcuts="Enter"
+                    disabled={!canApply}
+                    onClick={apply}
+                    className={cn(btn, "bg-primary text-primary-foreground")}
+                  >
                     적용
                   </button>
                 )

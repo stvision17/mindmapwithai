@@ -14,6 +14,7 @@ import { isCreditExhaustedError, type AiClient, type AiRequest, type AiSearchReq
 import {
   DEFAULT_MODELS,
   expandBranch,
+  ideaCount,
   mapToDocument,
   organizeBranch,
   reduceBranch,
@@ -25,6 +26,7 @@ import {
 } from "./branch";
 import { branchRefs } from "./refs";
 import type { ExpandIdea, OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
+import type { SearchCategory } from "@/lib/mindmap/searchCategory";
 import { checkAndRecordUsage, isSelectableModel, logAiCall, refundUsage } from "./usage";
 
 export const AI_KEYS = {
@@ -42,15 +44,19 @@ const FAILED_MESSAGE = "AI 요청을 처리하지 못했어요. 잠시 후 다�
 export const MAX_OUTLINE_CHARS = 40_000;
 
 export type AiInput =
-  | { feature: "expand"; mapId: string; nodeId: string; count?: number }
+  /** `category` is used only when the node asks for a web search (absent = all). */
+  | { feature: "expand"; mapId: string; nodeId: string; count?: number; category?: SearchCategory }
   | { feature: "organize"; mapId: string; nodeId: string }
   | { feature: "reduce"; mapId: string; nodeId: string }
   | { feature: "summarize"; mapId: string }
   | { feature: "document"; mapId: string };
 
 export type AiOutput =
-  /** `search`: the ideas came from a web search (a `link` is a source seen in its results). */
-  | { feature: "expand"; ideas: ExpandIdea[]; search?: true }
+  /**
+   * `search`: the ideas came from a web search (a `link` is a source seen in its results);
+   * `category` and `requested` (ideas asked for) are set with it.
+   */
+  | { feature: "expand"; ideas: ExpandIdea[]; search?: true; category?: SearchCategory; requested?: number }
   /** The branch's new children with real node ids (see `OrganizeItem`). */
   | { feature: "organize"; items: OrganizeItem[] }
   /** The branch's new children; an item with several ids is a merge (see `ReduceItem`). */
@@ -134,8 +140,9 @@ async function execute(ai: AiClient, deps: AiDeps, input: AiInput): Promise<AiOu
           count: input.count,
           model: await modelFor(deps.db, "search"),
           now: (deps.now ?? (() => new Date()))(),
+          category: input.category ?? "all",
         });
-        return { feature: "expand", ideas, search: true };
+        return { feature: "expand", ideas, search: true, category: input.category ?? "all", requested: ideaCount(input.count) };
       }
       const ideas = await expandBranch(ai, {
         mapOutline: capped(treeToOutline(tree)),

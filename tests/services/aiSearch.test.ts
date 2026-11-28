@@ -348,7 +348,7 @@ describe("runAi with search", () => {
     const node = getTree(doc).children[1].children[0];
     const ai = searchAi([{ text: "새 소식", url: "https://news.example/a" }], ["https://news.example/a"], 3);
     const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "expand", mapId: m.id, nodeId: node.id });
-    expect(out).toEqual({ feature: "expand", ideas: [{ text: "새 소식", link: "https://news.example/a" }], search: true });
+    expect(out).toEqual({ feature: "expand", ideas: [{ text: "새 소식", link: "https://news.example/a" }], search: true, category: "all", requested: 5 });
     const prompt = ai.calls[0].prompt;
     expect(prompt).toContain("<node_path>회사 계획 > 동향 > 2026년 AI 뉴스 검색</node_path>");
     expect(prompt).toContain("- 형제 항목");
@@ -453,6 +453,8 @@ describe("runAi with search", () => {
     expect(out).toEqual({
       feature: "expand",
       search: true,
+      category: "all",
+      requested: 3,
       ideas: [
         { text: "2026년 AI 뉴스 검색 검색 결과 1", link: "https://example.com/news/1" },
         { text: "2026년 AI 뉴스 검색 검색 결과 2" },

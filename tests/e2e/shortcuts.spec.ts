@@ -333,7 +333,7 @@ test("? and the toolbar button open the shortcut help", async ({ page }) => {
   await page.keyboard.press("?");
   const help = page.getByRole("dialog", { name: "단축키" });
   await expect(help).toBeVisible();
-  for (const label of ["AI 가지 늘리기", "AI 가지 정리하기", "AI 가지 줄이기", "댓글 쓰기", "형제 사이에서 위아래로 옮기기"]) {
+  for (const label of ["AI 가지 늘리기", "AI 가지 정리하기", "AI 가지 줄이기", "댓글 쓰기", "형제 사이에서 위아래로 옮기기", "AI 창: 실행, 결과가 나오면 한 번 더 눌러 적용"]) {
     await expect(help.getByText(label, { exact: true })).toBeVisible();
   }
   // Keys inside the dialog never reach the editor.
@@ -380,4 +380,121 @@ test("Ctrl+C/V/X/A/F stay with the browser; held keys don't repeat commands", as
     return ev.defaultPrevented;
   });
   expect(prevented).toBe(true);
+});
+
+test("AI dialog: Enter goes straight through (ready → run, result → apply); Enter in flight, held or composing does nothing", async ({ page }) => {
+  await openNewMap(page);
+  const calls: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/ai/")) calls.push(r.url());
+  });
+  // Hold the answer so Enter can be pressed while the call is in flight.
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  await page.route("**/api/ai/**", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await select(page, rootNode(page));
+  await page.keyboard.press("q");
+  const dialog = page.getByRole("dialog", { name: "AI 가지 늘리기" });
+  const run = dialog.getByRole("button", { name: "실행" });
+  await expect(run).toBeFocused();
+
+  // A composing Enter (IME) and a held Enter (repeat) never start the call; nor does Space.
+  for (const init of [{ isComposing: true, keyCode: 229 }, { repeat: true }]) {
+    await page.evaluate((i) => {
+      const ev = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, ...i });
+      (document.activeElement ?? document.body).dispatchEvent(ev);
+    }, init);
+  }
+  await page.keyboard.press(" ");
+  await page.waitForTimeout(300);
+  expect(calls).toEqual([]);
+  await expect(dialog.getByTestId("ai-ready")).toBeVisible();
+
+  await page.keyboard.press("Enter");
+  await expect(dialog.getByRole("status")).toBeVisible();
+  // In flight: more Enters do nothing (no second call, nothing queued).
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  release();
+  await expect(dialog.getByText("AI 아이디어 1")).toBeVisible();
+  const apply = dialog.getByRole("button", { name: "적용" });
+  await expect(apply).toBeFocused();
+  await page.waitForTimeout(300);
+  expect(calls).toHaveLength(1);
+  await expect(nodes(page)).toHaveCount(1); // the in-flight Enters did not apply
+  // Space on the focused 적용 does not apply either.
+  await page.keyboard.press(" ");
+  await page.waitForTimeout(200);
+  await expect(dialog).toBeVisible();
+  await expect(nodes(page)).toHaveCount(1);
+
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(nodes(page)).toHaveCount(6);
+  expect(calls).toHaveLength(1);
+  // One apply = one undo step.
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(nodes(page)).toHaveCount(1);
+});
+
+test("검색 node: category preselected from the text, keys 1–5 pick, the pick reaches the request; SNS notes few results", async ({ page }) => {
+  await openNewMap(page);
+  await select(page, rootNode(page));
+  await add(page, " ", "최신 논문 검색");
+  await select(page, node(page, "최신 논문 검색"));
+  await page.keyboard.press("q");
+  const dialog = page.getByRole("dialog", { name: "AI 가지 늘리기" });
+  const chip = (label: string) => dialog.getByRole("radio", { name: label });
+  await expect(chip("논문")).toHaveAttribute("aria-checked", "true");
+  await expect(chip("ALL")).toHaveAttribute("aria-checked", "false");
+  await expect(dialog.getByRole("button", { name: "실행" })).toBeFocused();
+
+  // 1–5 pick (top row and numpad); the picker keys never start a call.
+  for (const [key, label] of [
+    ["1", "뉴스"],
+    ["3", "블로그"],
+    ["5", "ALL"],
+    ["Numpad2", "논문"],
+    ["4", "SNS"],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(chip(label)).toHaveAttribute("aria-checked", "true");
+  }
+  await expect(dialog.getByRole("radio", { checked: true })).toHaveCount(1);
+
+  const req = page.waitForRequest((r) => r.url().includes("/api/ai/expand"));
+  await page.keyboard.press("Enter");
+  expect((await req).postDataJSON()).toMatchObject({ category: "sns" });
+  await expect(dialog.getByTestId("expand-idea")).toHaveCount(2);
+  await expect(dialog.getByTestId("sns-few")).toHaveText("SNS 결과가 적어요");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await expect(nodes(page)).toHaveCount(4);
+
+  // A clicked chip keeps Enter going through.
+  await select(page, node(page, "최신 논문 검색"));
+  await page.keyboard.press("q");
+  await chip("뉴스").click();
+  const req2 = page.waitForRequest((r) => r.url().includes("/api/ai/expand"));
+  await page.keyboard.press("Enter");
+  expect((await req2).postDataJSON()).toMatchObject({ category: "news" });
+  // The fake's first two ideas are now existing children (dropped as repeats): 3 left.
+  await expect(dialog.getByTestId("expand-idea")).toHaveCount(3);
+  await expect(dialog.getByTestId("sns-few")).toHaveCount(0);
+});
+
+test("the AI route rejects an unknown search category", async ({ page }) => {
+  await openNewMap(page);
+  const mapId = page.url().split("/maps/")[1];
+  const nodeId = await rootNode(page).getAttribute("data-node-id");
+  for (const category of ["web", "논문", "ALL", 3]) {
+    const res = await page.request.post("/api/ai/expand", { data: { mapId, nodeId, category } });
+    expect(res.status()).toBe(400);
+    expect((await res.json()).message).toBe("검색 분류가 올바르지 않아요");
+  }
+  const ok = await page.request.post("/api/ai/expand", { data: { mapId, nodeId, category: "all" } });
+  expect(ok.status()).toBe(200);
 });

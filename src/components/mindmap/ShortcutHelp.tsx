@@ -45,6 +45,8 @@ const GROUPS: { title: string; rows: Row[] }[] = [
       { keys: [["Q"], ["Ctrl", "Q"]], label: "AI 가지 늘리기" },
       { keys: [["W"]], label: "AI 가지 정리하기" },
       { keys: [["E"], ["Ctrl", "E"]], label: "AI 가지 줄이기" },
+      { keys: [["Enter"]], label: "AI 창: 실행, 결과가 나오면 한 번 더 눌러 적용" },
+      { keys: [["1–5"]], label: "AI 검색 창: 분류 고르기 (1 뉴스 · 2 논문 · 3 블로그 · 4 SNS · 5 ALL)" },
       { keys: [["C"]], label: "댓글 쓰기" },
       { keys: [["?"]], label: "이 도움말" },
     ],

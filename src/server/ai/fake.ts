@@ -67,11 +67,14 @@ export function createFakeAiClient(): AiClient {
     /**
      * Web search stand-in. Idea k (1-based) cites https://example.com/news/k when k % 3 == 1,
      * a URL missing from the "search results" when k % 3 == 2, and a javascript: URL when
-     * k % 3 == 0, so the server's URL checks are exercised end to end.
+     * k % 3 == 0, so the server's URL checks are exercised end to end. Same ideas for every
+   * category except SNS (fewer).
      */
     async search<T>(req: AiSearchRequest<T>): Promise<AiSearchResult<T>> {
       req.onUsage?.({ model: req.model, inputTokens: req.prompt.length, outputTokens: 80, cacheReadTokens: 0, cacheWriteTokens: 0, webSearches: 2 });
-      const n = Number(/suggest (\d+)/.exec(req.prompt)?.[1] ?? 5);
+      // SNS answers with only 2 ideas, so the dialog's "SNS 결과가 적어요" note can be checked.
+      const asked = Number(/suggest (\d+)/.exec(req.prompt)?.[1] ?? 5);
+      const n = req.category === "sns" ? Math.min(2, asked) : asked;
       const node = /<node_path>(?:.* > )?([^<]*)<\/node_path>/.exec(req.prompt)?.[1] ?? "";
       const ideas = Array.from({ length: n }, (_, i) => {
         const k = i + 1;

@@ -32,10 +32,23 @@ export interface AiRequest<T> {
   onUsage?: (u: AiUsage) => void;
 }
 
+/** Options of the web search tool set per search category (SDK `WebSearchTool20250305` names). */
+export type SearchToolOptions = Pick<Anthropic.Messages.WebSearchTool20250305, "allowed_domains" | "blocked_domains" | "user_location">;
+
 /** A request that may use Anthropic's server-side web search (API only, never the CLI). */
 export interface AiSearchRequest<T> extends AiRequest<T> {
   /** Web searches allowed over the whole call (pause_turn continuations included). */
   maxSearches: number;
+  /** Search category, for the server warn line (and the AI_FAKE fake). */
+  category?: string;
+  /** Domain / location options merged into the web search tool on every round. */
+  toolOptions?: SearchToolOptions;
+}
+
+/** The web search tool of one request: `max_uses` plus the category's options (none for ALL). */
+export function webSearchTool(maxUses: number, o: SearchToolOptions = {}): Anthropic.Messages.WebSearchTool20250305 {
+  if (o.allowed_domains && o.blocked_domains) throw new Error("allowed_domains and blocked_domains cannot both be set");
+  return { type: WEB_SEARCH_TOOL, name: "web_search", max_uses: maxUses, ...o };
 }
 
 export interface AiSearchResult<T> {
@@ -50,6 +63,8 @@ export interface AiSearchResult<T> {
 
 /** What a failed search answer looked like (no prompt, no key). */
 export interface SearchDiag {
+  /** Search category (absent = all). */
+  category?: string;
   stopReason: string | null;
   blockTypes: string[];
   searches: number;
@@ -61,7 +76,7 @@ export function warnSearchAnswer(why: string, d: SearchDiag): void {
   const counts: Record<string, number> = {};
   for (const t of d.blockTypes) counts[t] = (counts[t] ?? 0) + 1;
   console.warn(
-    `[ai search] ${why}: stop_reason=${d.stopReason} blocks=${JSON.stringify(counts)} searches=${d.searches} text=${JSON.stringify(d.text.slice(0, 500))}`,
+    `[ai search] ${why}: category=${d.category ?? "all"} stop_reason=${d.stopReason} blocks=${JSON.stringify(counts)} searches=${d.searches} text=${JSON.stringify(d.text.slice(0, 500))}`,
   );
 }
 
@@ -279,9 +294,7 @@ export function createAnthropicAiClient(
       for (let round = 1; ; round++) {
         // `max_uses` may count per request, so a continuation gets only what is left of the
         // call's budget (the API needs max_uses >= 1; a spent budget stops before this).
-        const tools: Anthropic.Messages.WebSearchTool20250305[] = [
-          { type: WEB_SEARCH_TOOL, name: "web_search", max_uses: req.maxSearches - searches },
-        ];
+        const tools: Anthropic.Messages.WebSearchTool20250305[] = [webSearchTool(req.maxSearches - searches, req.toolOptions)];
         const params = {
           model: req.model,
           max_tokens: req.maxTokens ?? 16000,
@@ -306,6 +319,7 @@ export function createAnthropicAiClient(
         }
         const text = finalText(res.content);
         const diag: SearchDiag = {
+          ...(req.category ? { category: req.category } : {}),
           stopReason: res.stop_reason ?? null,
           blockTypes: (res.content ?? []).map((b) => String(b?.type)),
           searches,

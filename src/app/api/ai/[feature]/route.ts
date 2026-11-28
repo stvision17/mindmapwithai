@@ -4,6 +4,7 @@ import { AppError } from "@/server/errors";
 import { getRuntime } from "@/server/runtime";
 import { getAi } from "@/server/ai/runtime";
 import { runAi, type AiInput } from "@/server/ai/service";
+import { isSearchCategory } from "@/lib/mindmap/searchCategory";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +29,10 @@ export async function POST(req: Request, ctx: { params: Promise<{ feature: strin
       if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > 10)) {
         throw new AppError("VALIDATION", "개수는 1~10 사이여야 합니다");
       }
-      input = { feature, mapId, nodeId: str(b.nodeId, "nodeId"), count };
+      // Web search category (used only when the node asks for a search); absent = all.
+      const category = b.category;
+      if (category !== undefined && !isSearchCategory(category)) throw new AppError("VALIDATION", "검색 분류가 올바르지 않아요");
+      input = { feature, mapId, nodeId: str(b.nodeId, "nodeId"), count, ...(category !== undefined ? { category } : {}) };
     } else if (feature === "organize" || feature === "reduce") {
       input = { feature, mapId, nodeId: str(b.nodeId, "nodeId") };
     } else if (feature === "summarize" || feature === "document") {

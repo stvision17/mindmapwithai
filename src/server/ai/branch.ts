@@ -2,7 +2,8 @@ import { z } from "zod";
 import { AppError } from "@/server/errors";
 import type { ExpandIdea, OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
 import { safeLink } from "@/lib/mindmap/links";
-import { SEARCH_REFUSED_MESSAGE, warnSearchAnswer, type AiClient, type AiEffort } from "./client";
+import type { SearchCategory } from "@/lib/mindmap/searchCategory";
+import { SEARCH_REFUSED_MESSAGE, warnSearchAnswer, type AiClient, type AiEffort, type SearchToolOptions } from "./client";
 import { assertRefsCoverExactly, refOf, stripRefEcho, type BranchRefs } from "./refs";
 
 /** `search` = 가지 늘리기 with web search (logged as `expand`; its own model setting). */
@@ -35,6 +36,55 @@ export const EFFORT: Record<BranchFeature, AiEffort> = {
 export const SEARCH_MODELS = ["claude-sonnet-5-5", "claude-opus-5-5"];
 /** Web searches per 가지 늘리기 call, pause_turn continuations included. */
 export const MAX_SEARCHES = 3;
+const BLOG_DOMAINS = ["blog.naver.com", "tistory.com", "brunch.co.kr", "velog.io", "medium.com", "substack.com", "dev.to"];
+const SNS_DOMAINS = ["reddit.com", "x.com", "twitter.com", "threads.net", "linkedin.com", "youtube.com"];
+const PAPER_DOMAINS = [
+  "arxiv.org",
+  "pubmed.ncbi.nlm.nih.gov",
+  "semanticscholar.org",
+  "kci.go.kr",
+  "riss.kr",
+  "dbpia.co.kr",
+  "scienceon.kisti.re.kr",
+  "ieeexplore.ieee.org",
+  "dl.acm.org",
+  "nature.com",
+  "sciencedirect.com",
+  "link.springer.com",
+];
+
+/**
+ * Per search category: the `web_search_20250305` options (never both allowed_domains and
+ * blocked_domains; ALL sends none) and one prompt line (ALL adds none). Keyed by the
+ * validated category, never by client text.
+ */
+export const SEARCH_CATEGORY_CONFIG: Record<SearchCategory, { tool: SearchToolOptions; prompt?: string }> = {
+  news: {
+    tool: {
+      blocked_domains: [...BLOG_DOMAINS, ...SNS_DOMAINS],
+      user_location: { type: "approximate", country: "KR", timezone: "Asia/Seoul" },
+    },
+    prompt: "Category: news. Use news articles from news outlets only, newest first.",
+  },
+  paper: {
+    tool: { allowed_domains: PAPER_DOMAINS },
+    prompt:
+      "Category: research papers. Use only the titles and abstracts shown in the search results (never the full text). One paper per idea; the label is the paper's short finding or topic.",
+  },
+  blog: {
+    tool: { allowed_domains: BLOG_DOMAINS },
+    prompt: "Category: blogs. Use blog posts only.",
+  },
+  sns: {
+    tool: { allowed_domains: SNS_DOMAINS },
+    prompt: "Category: social media. Use social media posts and discussions only.",
+  },
+  all: { tool: {} },
+};
+
+/** Ideas asked for by one 가지 늘리기 call (1..10, default 5). */
+export const ideaCount = (count?: number) => Math.max(1, Math.min(10, Math.floor(count ?? 5)));
+
 /** 가지 늘리기 searches the web when the selected node's text asks for it. */
 export const wantsSearch = (nodeText: string) => nodeText.includes("검색");
 
@@ -96,7 +146,7 @@ export async function expandBranch(
   ai: AiClient,
   input: { mapOutline: string; nodePath: string[]; count?: number; existingChildren?: string[]; model?: string },
 ): Promise<string[]> {
-  const count = Math.max(1, Math.min(10, Math.floor(input.count ?? 5)));
+  const count = ideaCount(input.count);
   const res = await ai.generate({
     feature: "expand",
     model: input.model ?? DEFAULT_MODELS.expand,
@@ -138,10 +188,21 @@ export const searchSystemPrompt = (now: Date) => `${SYSTEM_PROMPTS.search}\nToda
  */
 export async function searchExpandBranch(
   ai: AiClient,
-  input: { nodePath: string[]; siblings: string[]; children: string[]; count?: number; model?: string; now?: Date },
+  input: {
+    nodePath: string[];
+    siblings: string[];
+    children: string[];
+    count?: number;
+    model?: string;
+    now?: Date;
+    /** Validated search category; absent = all. */
+    category?: SearchCategory;
+  },
 ): Promise<ExpandIdea[]> {
   if (!ai.search) throw new AppError("VALIDATION", SEARCH_REFUSED_MESSAGE);
-  const count = Math.max(1, Math.min(10, Math.floor(input.count ?? 5)));
+  const count = ideaCount(input.count);
+  const category = input.category ?? "all";
+  const cfg = SEARCH_CATEGORY_CONFIG[category];
   const list = (xs: string[]) => (xs.length ? xs.map((x) => `- ${norm(x)}`).join("\n") : "(none)");
   const res = await ai.search({
     feature: "expand",
@@ -151,6 +212,8 @@ export async function searchExpandBranch(
     schema: z.object({ ideas: z.array(z.object({ text: z.string(), url: z.string().nullish() })) }),
     maxTokens: 16000,
     maxSearches: MAX_SEARCHES,
+    category,
+    toolOptions: cfg.tool,
     prompt: [
       "<map>",
       `<node_path>${input.nodePath.map(norm).join(" > ")}</node_path>`,
@@ -158,6 +221,7 @@ export async function searchExpandBranch(
       `<existing_children>\n${list(input.children)}\n</existing_children>`,
       "</map>",
       "",
+      ...(cfg.prompt ? [cfg.prompt] : []),
       `Search the web and suggest ${count} new child ideas for the last node in node_path. Reply with the JSON object only.`,
     ].join("\n"),
   });
