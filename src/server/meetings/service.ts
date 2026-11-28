@@ -22,6 +22,8 @@ export const STT_DOWN_MESSAGE = "음성 인식 PC가 꺼져 있어요";
 export const JOB_FAILED_MESSAGE = "받아쓰기에 실패했어요";
 export const REPORT_FAILED_MESSAGE = "보고서를 만들지 못했어요";
 export const AUDIO_MISSING_MESSAGE = "녹음 파일을 찾을 수 없어요";
+/** The final report was not regenerated: MAX_FINAL_REPORTS attempts were already made for this meeting (done + note). */
+export const REPORT_LIMIT_MESSAGE = "보고서를 다시 만들 수 있는 횟수를 모두 썼어요";
 export type Meeting = typeof meeting.$inferSelect;
 export type MeetingAttendee = typeof meetingAttendee.$inferSelect;
 export type MeetingListItem = Omit<Meeting, "speakerMap" | "deletedAt">;

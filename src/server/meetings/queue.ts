@@ -36,8 +36,11 @@ export interface MeetingQueueDeps {
   pollMs?: number;
   /** Job status poll interval (default 2 s). */
   jobPollMs?: number;
-  /** Called after the final segments are stored (Task 7b: final report). Default no-op. */
-  onTranscribed?: (meetingId: string) => Promise<void>;
+  /**
+   * Called after the final segments are stored (Task 7b: final report). Default no-op. A returned `note` (one of the
+   * fixed texts in service.ts, e.g. REPORT_LIMIT_MESSAGE) is written as the `done` meeting's error.
+   */
+  onTranscribed?: (meetingId: string) => Promise<void | { note: string }>;
   /** First retry delay when the DB is not reachable at start (doubles up to 30 s; default 2 s). */
   dbRetryMs?: number;
   /** Maintenance sweep interval (default 1 h). */
@@ -240,7 +243,8 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
     if (!(await setOwned(m, { status: "reporting", progress: 100, error: null }))) return;
     let error: string | null = null;
     try {
-      await onTranscribed(m.id);
+      const r = await onTranscribed(m.id);
+      if (r?.note) error = r.note;
     } catch (e) {
       console.error(`[meeting-queue] ${m.id} report failed:`, rawText(e));
       error = REPORT_FAILED_MESSAGE;

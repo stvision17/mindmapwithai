@@ -32,9 +32,9 @@ export async function meetingMapRow(db: DB, meetingId: string): Promise<{ id: st
 /**
  * The meeting's mind map, created when it has none (callers decide when creation is allowed: the live
  * `ready → recording` transition, or the first final pass). A map the user deleted is still the meeting's map
- * (returned as is, never recreated). Created as `createdBy`, or as `fallbackUserId` (the recording user) when the
- * creator is gone or lost create rights. A concurrent call that loses the conditional UPDATE soft-deletes its own
- * map and returns the winner's. Publishes a `status` event with the new mapId. Never throws: null + log.
+ * (returned as is, never recreated), and so is one that was purged since (`mapLinkedAt` stays set). Created as `createdBy`, or as `fallbackUserId` (the recording user) when the
+ * creator is gone or lost create rights. A concurrent call that loses the conditional UPDATE purges its own map
+ * (hard delete; it was never linked or opened) and returns the winner's. Publishes a `status` event with the new mapId. Never throws: null + log.
  */
 export async function ensureMeetingMap(db: DB, meetingId: string, o: { fallbackUserId?: string } = {}): Promise<string | null> {
   try {
@@ -44,6 +44,8 @@ export async function ensureMeetingMap(db: DB, meetingId: string, o: { fallbackU
       const row = await meetingMapRow(db, meetingId);
       if (row) return row.id;
     }
+    // a map was made once and has since been purged (mapId set null by the FK): never recreated
+    if (m.mapLinkedAt) return null;
     const title = meetingMapTitle(m.title);
     const users = [...new Set([m.createdBy, o.fallbackUserId].filter((x): x is string => !!x))];
     let created: string | null = null;
@@ -62,12 +64,12 @@ export async function ensureMeetingMap(db: DB, meetingId: string, o: { fallbackU
     }
     const won = await db
       .update(meeting)
-      .set({ mapId: created })
-      .where(and(eq(meeting.id, meetingId), isNull(meeting.mapId)))
+      .set({ mapId: created, mapLinkedAt: new Date() })
+      .where(and(eq(meeting.id, meetingId), isNull(meeting.mapId), isNull(meeting.mapLinkedAt)))
       .returning({ id: meeting.id });
     if (!won.length) {
-      // another call linked its map first: ours goes to the trash, theirs is the meeting's
-      await db.update(map).set({ deletedAt: new Date() }).where(eq(map.id, created));
+      // another call linked its map first: ours is purged (never left in the creator's trash), theirs is the meeting's
+      await db.delete(map).where(eq(map.id, created));
       const [w] = await db.select({ mapId: meeting.mapId }).from(meeting).where(eq(meeting.id, meetingId)).limit(1);
       return w?.mapId ?? null;
     }
