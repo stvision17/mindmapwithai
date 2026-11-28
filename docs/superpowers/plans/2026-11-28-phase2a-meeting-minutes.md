@@ -19,8 +19,16 @@
 - Korean UI copy. Errors go through `AppError` + `errorResponse`. Every new error code is added to `AppErrorCode` and to `STATUS` in `src/server/api.ts`.
 - Live STT model `large-v3-turbo`, `compute_type="float16"`, `language="ko"`. Live decode: `beam_size=1, vad_filter=True, condition_on_previous_text=False`, update every 1.0 s, commit window 15 s (the algorithm in `E:\webServer\StvisionSTT\live_mic.py`).
 - Final pass: same model by default (setting `meeting.sttModel`, allowed `large-v3-turbo` | `large-v3`), `beam_size=5, vad_filter=True, condition_on_previous_text=False`.
-- Speaker split: ECAPA `speechbrain/spkrec-ecapa-voxceleb`, segments ≥ 1.0 s embedded, cosine affinity clipped to [0,1], `SpectralClustering(affinity="precomputed", random_state=0)`. N = number of attendees if ≥ 2, else estimated in 2..6 by eigengap. Segments < 1.0 s take the speaker of the nearest embedded neighbour (`E:\webServer\StvisionSTT\meeting_diarize.py`).
-- Hallucination filter: drop a segment whose text has any character repeated ≥ 6 times in a row, or any 1–3-word group repeated ≥ 4 times in a row. Then drop a segment identical to the previous one when it is longer than 8 characters.
+- Speaker split:
+  - ECAPA `speechbrain/spkrec-ecapa-voxceleb` embeds segments ≥ 1.0 s. Cosine affinity is clipped to [0,1], and `SpectralClustering(affinity="precomputed", random_state=0)` clusters it.
+  - **N is estimated, and the attendee count is only an upper bound** (listed attendees may not speak):
+    - N = 1 when the mean pairwise cosine is ≥ `SINGLE_SPEAKER_COS`. Calibrate this in Task 1: a single-voice file must give 1, and the 3-person meeting must not.
+    - Otherwise N = the eigengap of the normalized Laplacian over k in 2..min(6, attendees or 6). On the 3-person test meeting (2026-11-28) the eigengap gave 3.
+  - Segments < 1.0 s take the speaker of the nearest embedded neighbour (`E:\webServer\StvisionSTT\meeting_diarize.py`).
+- Hallucination filter. Collapse repeats; never delete real speech. The real meeting has "빨간색 ×4" and "오토 ×5", both confirmed by CLOVA.
+  - Collapse any run of ≥ 6 identical characters to 3.
+  - Collapse a 1–3-word group repeated ≥ 8 times in a row to 2.
+  - Drop a segment only when the collapsed text is a single repeated syllable ("하하하"), or when it is identical to the previous segment and longer than 8 characters.
 - Meeting limits (admin settings, defaults): `meeting.maxMinutes` 60, `meeting.extendMinutes` 10, `meeting.warnBeforeMinutes` 5, `meeting.hardCapMinutes` 180, `meeting.maxConcurrent` 3, `meeting.monthlyMinutesPerUser` 600, `meeting.interimMinutes` 5, `meeting.uploadMaxMinutes` 180, `meeting.uploadMaxBytes` 1 GB.
 - Time over the limit: stop recording only. The transcript and reports are kept (§7.6).
 - Who can do what (§7.4):
@@ -122,26 +130,31 @@ src/components/meetings/...           UI components (Task 8)
     - `{ type: "partial", text: string, startMs: int }`: the live tail, replaced on each update.
     - `{ type: "final", segments: [{ startMs, endMs, text }] }`: committed, monotonically increasing. Times are relative to the session's first sample.
     - The client sends text `"end"`. The server flushes the tail as a last `final` and closes.
-  - `POST /jobs` `{ audioPath: string (16 kHz mono wav), speakers: int|null, hotwords: string[], model: "large-v3-turbo"|"large-v3" }` → `{ jobId }`.
+  - `POST /jobs` `{ audioPath: string (16 kHz mono wav), maxSpeakers: int|null, hotwords: string[], model: "large-v3-turbo"|"large-v3" }` → `{ jobId }`.
   - `GET /jobs/{id}` → `{ state: "queued"|"transcribing"|"diarizing"|"done"|"failed", progress: 0..100, error?: string, segments?: [{ startMs, endMs, text, speaker: int|null }], speakers?: int }`.
   - Jobs run one at a time. Results stay in memory for 1 h after `done`.
-- GPU rules:
-  - One `threading.Lock` serializes every model call (live and batch).
-  - The model loads on first use and unloads after 600 s with no live session and no job.
-  - Only one Whisper model is resident. Loading `large-v3` for a job unloads turbo, and turbo reloads on the next live session.
+- GPU rules (live has priority; the target is text within 5 s of speech):
+  - Use one `PriorityGpuLock`. Live decodes go ahead of any waiting batch work.
+  - Batch jobs never hold the GPU for a whole file. Split the audio at VAD silences into windows of ≤ 60 s (`faster_whisper.vad.get_speech_timestamps`), and take the lock once per window. A live update waits for at most one batch window (about 2 s with turbo).
+  - Each live session decodes only its latest buffer. If a decode for that session is still running, the new audio is merged into the next decode, never queued as separate work.
+  - Turbo is always the live model. A job that asks for `large-v3` loads it **beside** turbo, which needs about 2.2 + about 4 GB on 12 GB, so there is no swap. Unload `large-v3` 600 s after its last job, and turbo after 600 s with no live session and no job.
+  - ECAPA runs under the same lock, also per window.
 
 - [ ] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_text_filter.py
 from stt_service.text_filter import clean_segments
-def test_drops_repeated_chars():
-    assert clean_segments([{"startMs":0,"endMs":900,"text":"하하하하하하하하"}]) == []
-def test_drops_repeated_word_groups():
-    assert clean_segments([{"startMs":0,"endMs":900,"text":"오토 오토 오토 오토"}]) == []
-def test_keeps_three_repeats():
-    s = [{"startMs":0,"endMs":900,"text":"빨간색 빨간색 빨간색 얘도"}]
-    assert clean_segments(s) == s
+def seg(t): return {"startMs":0,"endMs":900,"text":t}
+def test_drops_laughter_only_line():
+    assert clean_segments([seg("하하하하하하하하하하하하하하")]) == []
+def test_keeps_real_repeats_from_meeting():   # both confirmed by CLOVA, 2026-11-28 meeting
+    a = seg("날려주고 그 다음에 얘도 빨간색 빨간색 빨간색 빨간색 빨간색")
+    b = seg("알았어 알았어 오토 오토 오토 오토 오토보다도 기능이랑은 연동은 아닌데")
+    assert clean_segments([a, b]) == [a, b]
+def test_collapses_long_loop_but_keeps_rest():
+    out = clean_segments([seg("체크 잇 " * 10 + "고")])
+    assert out[0]["text"] == "체크 잇 체크 잇 고"
 def test_drops_long_consecutive_duplicate():
     a = {"startMs":0,"endMs":900,"text":"바로 멈추는 기능은 없네"}
     b = {"startMs":1000,"endMs":1900,"text":"바로 멈추는 기능은 없네"}
@@ -151,6 +164,16 @@ def test_drops_long_consecutive_duplicate():
 from stt_service.diarize import cluster, estimate_speakers, fill_short
 def test_two_clear_groups():  # 10 vectors near e1, 8 near e2 → two labels, groups intact
 def test_estimate_speakers_three_groups():  # 3 separated groups → 3
+def test_estimate_single_speaker():         # one tight group → 1, even with max_speakers=4
+def test_attendee_count_is_upper_bound():   # 3 groups, max_speakers=2 → 2
+
+@pytest.mark.local  # runs only if E:\webServer\StvisionSTT\meeting\audio16k.npy exists (real meeting, never committed)
+def test_real_meeting_estimates_three():
+
+# tests/test_gpu_share.py
+def test_live_update_waits_at_most_one_batch_window():  # fake model with sleeps: live waits ≤ window time while a job runs
+def test_live_decodes_coalesce():                        # 5 frames while busy → 1 extra decode, not 5
+def test_large_v3_job_keeps_turbo_loaded():
 def test_short_segment_takes_nearest_neighbour_speaker():
     segs = [{"startMs":0,"endMs":3000,"speaker":0},{"startMs":3100,"endMs":3500,"speaker":None},{"startMs":9000,"endMs":12000,"speaker":1}]
     assert [s["speaker"] for s in fill_short(segs)] == [0, 0, 1]
@@ -167,7 +190,11 @@ def test_job_failed_on_missing_file():  # state "failed", error mentions path
 # tests/test_gpu_smoke.py
 @pytest.mark.gpu
 def test_sample_ko_transcribes():  # real turbo on fixtures/sample_ko.wav: CER vs known script < 10%
+@pytest.mark.gpu
+def test_three_live_sessions_latency():  # 3 sessions fed sample_ko.wav in real time; record p90 update latency
 ```
+
+Record the three-session p90 in the task report. If it is above 2.0 s, set the default `meeting.maxConcurrent` to 2 in Task 2, and say so in the report.
 
 - [ ] **Step 2: Run them and see them fail**
 
@@ -221,7 +248,7 @@ Expected: all pass. The gpu test passes on this PC.
   - title text, mode int (1 | 2; only 1 in 2A), source text ('live' | 'upload')
   - status text ('ready' | 'recording' | 'uploading' | 'queued' | 'transcribing' | 'diarizing' | 'reporting' | 'done' | 'failed'), progress int 0, error text null
   - limitSec int, startedAt ts null, endedAt ts null, durationMs int 0
-  - sttLiveAvailable boolean true
+  - sttLiveAvailable boolean true, hasGaps boolean false, lastSeq int null (used by Task 3)
   - createdAt, updatedAt, deletedAt
   - index (projectId, createdAt)
 - `meeting_attendee`: id, meetingId (cascade), userId null → user (set null), name text, speaker int null.
@@ -290,7 +317,7 @@ export function createFakeSttClient(): SttClient;                     // STT_FAK
 // files.ts
 export function meetingDir(id: string): string;                        // MEETING_DIR/<id>
 export function storeChunk(id: string, seq: number, pcm: Buffer): Promise<boolean>; // false if seq already stored
-export function assembleWav(id: string): Promise<{ path: string; durationMs: number }>; // chunks/*.pcm in seq order → audio.wav (16k mono), gaps filled with silence
+export function assembleWav(id: string, lastSeq: number): Promise<{ path: string; durationMs: number; missing: number[] }>; // chunks/0..lastSeq.pcm in order → audio.wav (16k mono), missing seqs as 1 s silence
 // events.ts
 export type MeetingEvent = { type: "partial"; text: string; startMs: number } | { type: "final"; segments: SegmentDto[] } | { type: "status"; status: MeetingStatus; progress: number; sttLive: boolean; remainingSec?: number } | { type: "warn"; remainingSec: number } | { type: "interim"; report: MeetingReport };
 export function publish(meetingId: string, e: MeetingEvent): void; export function subscribe(meetingId: string, cb: (e: MeetingEvent) => void): () => void;
@@ -308,11 +335,19 @@ export function publish(meetingId: string, e: MeetingEvent): void; export functi
   - At `limitSec - warnBeforeMinutes*60`, send `{type:"limit"}` and publish `warn`.
   - At `limitSec`, send `stop: limit`, then finish.
   - `extend` adds `extendMinutes*60` to `limitSec`, up to `hardCapMinutes*60`.
-  - Finish (`"finish"` text, limit, or 30 s after the last socket closes with no reconnect):
+  - **A dropped socket never finishes the meeting.** The meeting stays `recording`, and viewers see "녹음 기기 연결 끊김". The browser keeps recording into IndexedDB and enforces the limit itself (Task 4).
+  - The recording finishes in one of three ways:
+    - **(a)** The client sends text `"finish:<lastSeq>"`. The client sends this after a limit stop too, once it reconnects.
+    - **(b)** The server-side limit is reached while connected. The server sends `stop: limit`, and the client answers with (a).
+    - **(c)** No socket for 30 min (lost device). The server finishes with the chunks it has and sets `meeting.hasGaps = true`.
+  - On finish:
     1. `end()` the live STT.
-    2. `assembleWav`.
+    2. `assembleWav(id, lastSeq)`, where a missing seq ≤ lastSeq becomes silence and sets `hasGaps`.
     3. Set `durationMs` and `endedAt`.
-    4. Set the status to `queued`, and call `queue.kick()` (Task 6).
+    4. Set the status to `queued`, and call the injected `onRecordingFinished(meetingId)`. Task 6 wires this to its queue; until then it is a no-op.
+  - **Late chunks:** chunks for a finished meeting are still accepted while their seq is ≤ lastSeq and not already stored. If any were added, re-assemble, clear `hasGaps` when complete, and requeue via `onRecordingFinished`. A meeting with `hasGaps` shows "일부 녹음이 비어 있어요".
+  - Add `hasGaps boolean default false` and `lastSeq int null` to `meeting` (Task 2 schema).
+  - `createMeetingAudioServer(deps: { db; stt: SttClient; now?: () => Date; onRecordingFinished?: (id: string) => void; limitsOverride?: { limitSec: number; warnSec: number; extendSec: number; hardCapSec: number; lostDeviceSec: number } })`. Tests use `limitsOverride` and a fake clock; production reads `meetingSettings` and converts minutes to seconds.
   - Final live segments are stored as `meeting_segment` kind `live`, with times offset by the `startMs` of the first forwarded chunk.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -320,7 +355,10 @@ export function publish(meetingId: string, e: MeetingEvent): void; export functi
   - `duplicate seq is acked but stored once`
   - `live finals are saved and published`
   - `records with STT down and reports sttAvailable=false` (fake whose health() is false)
-  - `stops at the limit and queues the final pass` (limitSec 3, warnBefore 0.0333 min via setting)
+  - `stops at the limit and queues the final pass` (`limitsOverride` limitSec 3, warnSec 1, fake clock)
+  - `socket drop does not finish; finish:<lastSeq> after reconnect does`
+  - `chunks arriving after finish are added, re-assembled and requeued`
+  - `lost device finishes after lostDeviceSec with hasGaps`
   - `extend raises limit but not past hard cap`
   - `fourth concurrent meeting is refused with 4429`
   - `socket rejects token for another meeting`
@@ -363,6 +401,7 @@ export function useMeetingRecorder(meetingId: string): { state: "idle"|"recordin
   - `ack` deletes the chunk.
   - Hold a Wake Lock while recording, and re-acquire it on `visibilitychange`. Show "화면을 켜두세요".
   - The meetings list page calls `meetingsWithPending()`. If any exist, show the banner "보내지 못한 녹음이 있어요 → 업로드", which opens the meeting page and resends.
+  - The token response carries `{ token, limitSec, warnSec, startedAt }`, and `extend` returns the new `limitSec`. The recorder runs its own timer from these, so the limit works while offline: it shows the warning at warnSec and stops capturing at limitSec. When it reconnects, it sends the queued chunks and then `finish:<lastSeq>`.
   - After `finish` and all acks, call `clear`.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -370,6 +409,7 @@ export function useMeetingRecorder(meetingId: string): { state: "idle"|"recordin
   - `pending returns ascending and excludes acked`
   - `resends unacked chunks in order after reload` (new queue instance, same IndexedDB)
   - `meetingsWithPending lists only meetings with chunks`
+  - `recorder stops at limitSec while offline and sends finish after reconnect` (fake socket and clock)
 - [ ] **Step 2: Run them; expect them to fail.**
 - [ ] **Step 3: Implement.**
 - [ ] **Step 4: Run `npx vitest run tests/unit/chunk-queue.test.ts tests/unit/pcm16.test.ts`. Expect PASS.**
@@ -402,7 +442,7 @@ export function convertToWav(src: string, dest: string): Promise<void>; // ffmpe
     2. `probeAudio`. No audio stream → `BAD_REQUEST` "음성이 없는 파일이에요".
     3. Duration over `uploadMaxMinutes` → `BAD_REQUEST` "3시간이 넘는 파일은 올릴 수 없어요".
     4. Monthly minutes are exceeded → `MEETING_LIMIT`.
-    5. `convertToWav` → `audio.wav`. Set `durationMs`, set the status to `queued`, and call `queue.kick()`.
+    5. `convertToWav` → `audio.wav`. Set `durationMs`, set the status to `queued`, and call the injected `onRecordingFinished(meetingId)` (the same hook as Task 3; read from `getRuntime().onRecordingFinished`, a no-op until Task 6).
   - Delete the parts after a successful convert.
 
 - [ ] **Step 1: Write the failing tests:**
@@ -432,18 +472,19 @@ export function convertToWav(src: string, dest: string): Promise<void>; // ffmpe
 **Interfaces:**
 - Produces:
 ```ts
-export function startMeetingQueue(deps: { db: DB; stt: SttClient; ai: MeetingAiDeps; now?: () => Date; pollMs?: number }): { kick(): void; stop(): Promise<void> };
+export function startMeetingQueue(deps: { db: DB; stt: SttClient; now?: () => Date; pollMs?: number; onTranscribed?: (meetingId: string) => Promise<void> }): { kick(): void; stop(): Promise<void> };
+// runtime wires getRuntime().onRecordingFinished = queue.kick. onTranscribed defaults to a no-op; Task 7 wires it to generateFinalReport.
 ```
 - Behaviour:
   - Take the oldest `queued` meeting, one at a time.
   - If `stt.health()` is false, keep it `queued` with error "음성 인식 PC가 꺼져 있어요". Retry every 30 s (`pollMs`), and publish status.
   - Otherwise call `startJob`:
     - `audioPath` = `audio.wav`
-    - `speakers` = attendee count when ≥ 2, else null
+    - `maxSpeakers` = attendee count when ≥ 1, else null
     - `hotwords` = attendee names
     - `model` from `meeting.sttModel`
   - Poll every 2 s and map the job state to the meeting status (`transcribing` / `diarizing`) with progress, publishing each change.
-  - On `done`, replace `meeting_segment` kind `final` in one transaction. Set the status to `reporting`, then call `generateFinalReport` (Task 7), then set it to `done`.
+  - On `done`, replace `meeting_segment` kind `final` in one transaction. Set the status to `reporting`, `await onTranscribed(id)`, then set it to `done`. If `onTranscribed` throws, the meeting is still `done`, with `error` "보고서를 만들지 못했어요"; the transcript is kept.
   - Failure → `failed` with the error.
   - On startup, reset meetings stuck in `transcribing`, `diarizing`, or `reporting` back to `queued`.
 
@@ -471,6 +512,7 @@ export function startMeetingQueue(deps: { db: DB; stt: SttClient; ai: MeetingAiD
   - `src/server/ai/service.ts`: export a feature-agnostic `runAiCall(deps, user, feature, request)` that `runAi` and the meeting code share, covering exhausted state, quota, master CLI fallback, and logging. Do not duplicate that logic.
   - `src/server/ai/fake.ts`: add cases returning deterministic reports.
   - `src/server/meetings/audio-socket.ts`: start the interim timer.
+  - `src/server/runtime.ts`: wire the queue's `onTranscribed` to `generateFinalReport`.
 - Test: `tests/services/meeting-ai.test.ts`
 
 **Interfaces:**
@@ -517,6 +559,8 @@ export function applyReview(db: DB, user: SessionUser, meetingId: string, itemId
   - `src/app/(app)/meetings/new/page.tsx`: project, title, attendees (members multi-select + free names), and 「녹음 시작」 / 「녹음 파일 올리기」.
   - `src/app/(app)/meetings/[id]/page.tsx`
   - `src/components/meetings/{LiveTranscript,ReportPanel,ReviewList,SpeakerNamer,UploadPanel,StatusBadge,RecordBar}.tsx`
+  - `src/app/api/meetings/[id]/audio/route.ts`: `GET ?startMs=&endMs=` returns a wav slice of at most 10 s from `audio.wav`. View access is enough.
+  - `src/app/api/meetings/warm/route.ts`: POST. Requires manage access in at least one project, then calls the STT `POST /warm` and ignores failures.
 - Modify:
   - `src/components/shell/AppShell.tsx`: the nav item `{ href: "/meetings", label: "회의", Icon: Mic }`.
   - The project page: a "회의" link filtered to that project.
