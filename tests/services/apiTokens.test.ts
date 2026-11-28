@@ -5,7 +5,8 @@ import { createTestDb } from "../helpers/testDb";
 import type { DB } from "@/server/db/client";
 import { apiToken, map, mcpSnapshot, project, user } from "@/server/db/schema";
 import { createAuth } from "@/server/auth/auth";
-import { createActiveUser } from "@/server/services/accounts";
+import { changeOwnPassword, createActiveUser, resetPassword, setBanned, signUp } from "@/server/services/accounts";
+import { assertBotReusable } from "@/server/services/bot";
 import { deleteToken, issueToken, listTokens, resolveToken } from "@/server/services/apiTokens";
 
 let db: DB;
@@ -104,5 +105,56 @@ describe("apiTokens", () => {
     await db.insert(mcpSnapshot).values({ tokenId: t.id, mapId: m.id, outline: { a: 1 } });
     await deleteToken(db, u, t.id);
     expect(await db.select().from(mcpSnapshot).where(eq(mcpSnapshot.tokenId, t.id))).toHaveLength(0);
+  });
+});
+
+describe("token revocation on credential change", () => {
+  const auth = () => createAuth(db, { secret: "test-secret-test-secret-test-secret-1234", baseURL: "http://localhost:9194" });
+
+  it("changeOwnPassword revokes tokens", async () => {
+    const u = await newUser();
+    const t = await issueToken(db, u, "x");
+    await changeOwnPassword(db, auth(), u, "password-1234", "password-5678");
+    expect(await resolveToken(db, t.token)).toBeNull();
+    expect(await listTokens(db, u)).toHaveLength(0);
+  });
+
+  it("resetPassword revokes tokens even after the flag is cleared", async () => {
+    const u = await newUser();
+    const t = await issueToken(db, u, "x");
+    await resetPassword(db, auth(), u, u);
+    await db.update(user).set({ mustChangePassword: false }).where(eq(user.id, u));
+    expect(await resolveToken(db, t.token)).toBeNull();
+  });
+
+  it("banning revokes tokens even after unban", async () => {
+    const u = await newUser();
+    const admin = await newUser();
+    const t = await issueToken(db, u, "x");
+    await setBanned(db, auth(), admin, u, true, "r");
+    await setBanned(db, auth(), admin, u, false);
+    expect(await resolveToken(db, t.token)).toBeNull();
+  });
+
+  it("rejects malformed tokens early", async () => {
+    expect(await resolveToken(db, "x".repeat(47))).toBeNull();
+    expect(await resolveToken(db, "smm_short")).toBeNull();
+  });
+});
+
+describe("bot account", () => {
+  const ok = { role: "user", banned: false, status: "active", mustChangePassword: false };
+  it("username claude is reserved at signup", async () => {
+    const a = createAuth(db, { secret: "test-secret-test-secret-test-secret-1234", baseURL: "http://localhost:9194" });
+    await expect(signUp(db, a, { username: "claude", password: "password-1234", nickname: "c" })).rejects.toMatchObject({ code: "USERNAME_TAKEN" });
+    await expect(signUp(db, a, { username: "claude", password: "password-1234", nickname: "c", inviteToken: "whatever" })).rejects.toMatchObject({ code: "USERNAME_TAKEN" });
+  });
+  it("guard refuses admin, refuses without --reuse, accepts user with --reuse", () => {
+    expect(() => assertBotReusable({ ...ok, role: "admin" }, true)).toThrow();
+    expect(() => assertBotReusable({ ...ok, banned: true }, true)).toThrow();
+    expect(() => assertBotReusable({ ...ok, status: "pending" }, true)).toThrow();
+    expect(() => assertBotReusable({ ...ok, mustChangePassword: true }, true)).toThrow();
+    expect(() => assertBotReusable(ok, false)).toThrow("--reuse");
+    expect(() => assertBotReusable(ok, true)).not.toThrow();
   });
 });
