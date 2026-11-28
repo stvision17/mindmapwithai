@@ -54,7 +54,8 @@ export async function writeMeetingMap(
  * AI-owned nodes only (isAiOwned: meeting-ai stamps; human, approved, W/MCP-authored and unstamped nodes keep their
  * text) becomes the name mapped for n; unmapped numbers stay. No AI call. Same path as writeMeetingMap: map row
  * checked before queueing and again before editMap, the shared per-map queue, the meeting-ai actor. An existing
- * `flag` is written again in the same transaction, so the rename does not clear the red. Writes nothing when no
+ * `flag` is written again in the same transaction, so the rename does not clear the red. A text or note the rename
+ * would take past MAX_TEXT/MAX_NOTE keeps its old value. Writes nothing when no
  * node changes. The report text is renamed by setSpeakerNames itself (DB only).
  */
 export async function renameSpeakersInMap(deps: MapWriterDeps, meetingId: string): Promise<void> {
@@ -76,13 +77,14 @@ export async function renameSpeakersInMap(deps: MapWriterDeps, meetingId: string
         const text = m.get("text");
         const note = m.get("note");
         const p: (typeof plan)[number] = { m };
+        // M-3: a rename that would pass the limit is skipped for that field (never cut the text's tail)
         if (typeof text === "string") {
-          const t = renameSpeakerTokens(text, names).slice(0, MAX_TEXT);
-          if (t !== text) p.text = t;
+          const t = renameSpeakerTokens(text, names);
+          if (t !== text && t.length <= MAX_TEXT) p.text = t;
         }
         if (typeof note === "string") {
-          const n = renameSpeakerTokens(note, names).slice(0, MAX_NOTE);
-          if (n !== note) p.note = n;
+          const n = renameSpeakerTokens(note, names);
+          if (n !== note && n.length <= MAX_NOTE) p.note = n;
         }
         if (p.text !== undefined || p.note !== undefined) plan.push(p);
       }

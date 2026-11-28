@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNull, lt } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, lt } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import { meeting, meetingSegment } from "@/server/db/schema";
 import type { TreeNode } from "@/lib/mindmap/doc";
@@ -31,12 +31,13 @@ const distance = (g: Span, s: Span) => Math.max(0, s.startMs - g.endMs, g.startM
  * admin: a person invited to the map alone gets no transcript); and the target branch has a `meetingSpan`.
  *
  * - Target: the selected node when it has children or long text; otherwise its parent, so a single fixed leaf is
- *   re-organized with its siblings (design "주변 가지까지").
+ *   re-organized with its siblings (design "주변 가지까지"). A leaf whose parent is the root or has long text gets
+ *   null (rulings 6/7). Several meetings on one map (not expected): the newest one.
  * - Span: the union of `meetingSpan` over the target and its descendants, ±15 s. Spans come only from `tree` (the
  *   live doc the server loaded), never from the client.
  * - Segments: `final` when the meeting has any, else `live`, overlapping the span; `[mm:ss 이름] text` (live:
  *   `[mm:ss] text`), at most 6,000 characters, keeping the lines nearest the selected node's own span (the target
- *   span when the selected node has none), then in time order.
+ *   span when the selected node has none), then in time order. A line that does not fit is skipped, not the rest.
  */
 export async function meetingContextFor(
   db: DB,
@@ -51,7 +52,9 @@ export async function meetingContextFor(
   let target = selected;
   if (!selected.children.length && !isLongText(selected.text)) {
     const parent = selected.parentId ? findInTree(tree, selected.parentId)?.node : undefined;
-    if (!parent) return null;
+    // rulings 6/7: never the root (that would regroup the whole map) and never a long-text parent (that would
+    // split the parent instead of tidying around the leaf): no meeting context, plain W
+    if (!parent || !parent.parentId || isLongText(parent.text)) return null;
     target = parent;
   }
   const spans: Span[] = [];
@@ -66,6 +69,7 @@ export async function meetingContextFor(
     .select({ id: meeting.id })
     .from(meeting)
     .where(and(eq(meeting.mapId, mapId), isNull(meeting.deletedAt)))
+    .orderBy(desc(meeting.createdAt), desc(meeting.id))
     .limit(1);
   if (!m) return null;
   const access = await getMeetingAccessByUserId(db, userId, m.id);
@@ -100,7 +104,7 @@ export async function meetingContextFor(
   let chars = 0;
   for (const x of nearest) {
     const add = x.line.length + (kept.length ? 1 : 0);
-    if (chars + add > MAX_CONTEXT_CHARS) break;
+    if (chars + add > MAX_CONTEXT_CHARS) continue; // an oversized line is skipped; shorter, farther lines may still fit
     kept.push(x);
     chars += add;
   }

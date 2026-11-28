@@ -747,7 +747,7 @@ describe("AI 정리하기 on a meeting map (W-from-meeting)", () => {
    * A meeting map: 예산 [60 s, 120 s] with 삼백만 원 [60 s, 70 s] and 다음 달 집행 [100 s, 120 s]; 일정 [300 s, 320 s].
    * Segments at 10 s (outside), 50 s (inside the ±15 s pad), 65 s, 110 s and 200 s (outside). Speaker 0 = 김철수.
    */
-  async function meetingMap(name: string, o: { finals?: boolean; linkMeeting?: boolean } = {}) {
+  async function meetingMap(name: string, o: { finals?: boolean; linkMeeting?: boolean; tag?: string } = {}) {
     const { owner, map: m, doc } = await mapWith(MEETING_OUTLINE, name);
     const root = getTree(doc);
     const budget = root.children[0];
@@ -777,7 +777,7 @@ describe("AI 정리하기 on a meeting map (W-from-meeting)", () => {
     ];
     await db.insert(meetingSegment).values(
       segs.map(([startMs, endMs, text, speaker], seq) => ({
-        meetingId: mt.id, kind: (live ? "live" : "final") as "live" | "final", seq, startMs, endMs, text, speaker: live ? null : speaker,
+        meetingId: mt.id, kind: (live ? "live" : "final") as "live" | "final", seq, startMs, endMs, text: `${o.tag ?? ""}${text}`, speaker: live ? null : speaker,
       })),
     );
     return { owner, map: m, doc, budget, won, next, schedule, meetingId: mt.id };
@@ -914,6 +914,45 @@ describe("AI 정리하기 on a meeting map (W-from-meeting)", () => {
     // chronological order is kept
     const times = [...t.matchAll(/^\[(\d\d):(\d\d)/gm)].map((x) => Number(x[1]) * 60 + Number(x[2]));
     expect([...times].sort((a, b) => a - b)).toEqual(times);
+  });
+
+  it("a short leaf directly under the root gets no meeting context (ruling 6)", async () => {
+    const { owner, map: m, schedule } = await meetingMap("mtg_rootleaf");
+    // 일정 is a short childless leaf under the root: no fallback to the root, so the plain rule stands
+    await expect(runAi({ db, api: forbiddenClient(), cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: schedule.id }))
+      .rejects.toMatchObject({ code: "VALIDATION" });
+  });
+
+  it("a short leaf under a long-text parent gets no meeting context (ruling 7)", async () => {
+    const { owner, map: m, doc, budget, won } = await meetingMap("mtg_longparent");
+    const { updateNode } = await import("@/lib/mindmap/doc");
+    updateNode(doc, budget.id, { text: "예산 논의\n두 줄로 된 긴 글" });
+    await db.update(map).set({ ydoc: Buffer.from(Y.encodeStateAsUpdate(doc)) }).where(eq(map.id, m.id));
+    await expect(runAi({ db, api: forbiddenClient(), cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: won.id }))
+      .rejects.toMatchObject({ code: "VALIDATION" });
+  });
+
+  it("a branch copied into another meeting's map gets only that meeting's transcript", async () => {
+    // the same spans on both maps: the meeting is found by the map W runs on, never by the spans
+    await meetingMap("mtg_copy_a", { tag: "A:" });
+    const { owner, map: m, budget } = await meetingMap("mtg_copy_b", { tag: "B:" });
+    const ai = echo();
+    await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: budget.id });
+    expect(ai.calls[0].prompt).toContain("B:안쪽 앞 말");
+    expect(ai.calls[0].prompt).not.toContain("A:");
+  });
+
+  it("an oversized transcript line is skipped, the nearer short lines are still kept (M-2)", async () => {
+    const { owner, map: m, won, meetingId } = await meetingMap("mtg_bigline");
+    await db.insert(meetingSegment).values({
+      meetingId: meetingId!, kind: "final", seq: 99, startMs: 61_000, endMs: 62_000, text: `거대한줄 ${"나".repeat(7_000)}`, speaker: 0,
+    });
+    const ai = echo();
+    await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: won.id });
+    const p = ai.calls[0].prompt;
+    expect(p).not.toContain("거대한줄");
+    expect(p).toContain("[01:05 김철수] 예산은 삼백만 원");
+    expect(p).toContain("[00:50 김철수] 안쪽 앞 말");
   });
 
   it("plain map organize is unchanged", async () => {

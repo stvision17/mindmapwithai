@@ -71,18 +71,30 @@ function renameReport(r: MeetingReport, names: Map<number, string>): MeetingRepo
  * After speakers are named: `화자n` in the stored interim and final report text (summary, decisions, todos) becomes
  * the mapped name. No AI call. Review items are left alone: their `original`/`suggestion` quote segment text.
  * One-way: a name written here is not changed back if the speaker is later mapped to someone else.
+ *
+ * Fix I-1: read and write happen in one transaction holding the row lock (`select … for update`), and only the
+ * columns that changed are written. A concurrent final save (an upsert, which takes the same row lock) therefore
+ * runs entirely before or after it and is never overwritten by an older renamed copy. The final pass renames its
+ * own report after saving it (names saved while it ran). `afterRead` is a test hook (runs after the locked read).
  */
-export async function renameSpeakersInReport(db: DB, meetingId: string): Promise<void> {
+export async function renameSpeakersInReport(db: DB, meetingId: string, o: { afterRead?: () => void } = {}): Promise<void> {
   const names = await speakerNames(db, meetingId);
   if (!names.size) return;
-  const [r] = await db
-    .select({ interim: meetingReport.interim, final: meetingReport.final })
-    .from(meetingReport)
-    .where(eq(meetingReport.meetingId, meetingId))
-    .limit(1);
-  if (!r) return;
-  const interim = r.interim ? renameReport(r.interim, names) : null;
-  const final = r.final ? renameReport(r.final, names) : null;
-  if (JSON.stringify(interim) === JSON.stringify(r.interim) && JSON.stringify(final) === JSON.stringify(r.final)) return;
-  await db.update(meetingReport).set({ interim, final }).where(eq(meetingReport.meetingId, meetingId));
+  await db.transaction(async (tx) => {
+    const [r] = await tx
+      .select({ interim: meetingReport.interim, final: meetingReport.final })
+      .from(meetingReport)
+      .where(eq(meetingReport.meetingId, meetingId))
+      .limit(1)
+      .for("update");
+    o.afterRead?.();
+    if (!r) return;
+    const set: { interim?: MeetingReport; final?: MeetingReport } = {};
+    const interim = r.interim ? renameReport(r.interim, names) : null;
+    const final = r.final ? renameReport(r.final, names) : null;
+    if (interim && JSON.stringify(interim) !== JSON.stringify(r.interim)) set.interim = interim;
+    if (final && JSON.stringify(final) !== JSON.stringify(r.final)) set.final = final;
+    if (!Object.keys(set).length) return;
+    await tx.update(meetingReport).set(set).where(eq(meetingReport.meetingId, meetingId));
+  });
 }
