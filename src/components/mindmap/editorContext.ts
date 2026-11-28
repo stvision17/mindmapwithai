@@ -18,7 +18,10 @@ export type MindNodeData = {
   hue: string;
   width: number;
   height: number;
+  /** In the selection (one of possibly several). */
   selected: boolean;
+  /** The primary selected node: keyboard, AI and the toolbar act on it. */
+  primary: boolean;
   editing: boolean;
   editable: boolean;
   childCount: number;

@@ -5,6 +5,7 @@ import {
   addChild,
   addSibling,
   deleteSubtree,
+  deleteNodes,
   moveNode,
   updateNode,
   getTree,
@@ -65,6 +66,42 @@ describe("mindmap doc", () => {
     deleteSubtree(doc, a);
     expect(ids(getTree(doc))).toEqual([root, b]);
     expect(doc.getMap("nodes").has(a1)).toBe(false);
+  });
+
+  it("deleteNodes removes several subtrees in one transaction, skipping the root and covered nodes", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "R");
+    const a = addChild(doc, root, "a");
+    const a1 = addChild(doc, a, "a1");
+    const a1x = addChild(doc, a1, "a1x");
+    const b = addChild(doc, root, "b");
+    const c = addChild(doc, root, "c");
+    const um = new Y.UndoManager(doc.getMap("nodes"));
+    let txns = 0;
+    const count = () => txns++;
+    doc.on("afterTransaction", count);
+    const tops = deleteNodes(doc, [a1x, root, a, b, "missing", a]);
+    doc.off("afterTransaction", count);
+    expect(txns).toBe(1);
+    expect([...tops].sort()).toEqual([a, b].sort());
+    expect(ids(getTree(doc))).toEqual([root, c]);
+    expect(doc.getMap("nodes").has(a1)).toBe(false);
+    expect(doc.getMap("nodes").has(a1x)).toBe(false);
+    expect(um.undoStack.length).toBe(1);
+    um.undo();
+    expect(ids(getTree(doc)).sort()).toEqual([root, a, a1, a1x, b, c].sort());
+  });
+
+  it("deleteNodes with only the root (or nothing) changes nothing", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "R");
+    const a = addChild(doc, root, "a");
+    let txns = 0;
+    doc.on("afterTransaction", () => txns++);
+    expect(deleteNodes(doc, [root])).toEqual([]);
+    expect(deleteNodes(doc, [])).toEqual([]);
+    expect(txns).toBe(0);
+    expect(ids(getTree(doc))).toEqual([root, a]);
   });
 
   it("deleting root throws ROOT_NODE", () => {

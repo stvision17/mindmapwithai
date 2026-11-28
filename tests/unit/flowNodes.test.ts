@@ -130,4 +130,16 @@ describe("buildFlowNodes keeps unchanged nodes identical", () => {
     const c = buildFlowNodes(input({ selectedId: "n6", pressingId: "n6" }), cache);
     expect(changed(b, c)).toBe(1);
   });
+
+  it("multi-select marks every selected node, the primary once, and re-renders only the toggled node", () => {
+    const cache: NodeCache = new Map();
+    const a = buildFlowNodes(input({ selectedId: "n5", selectedIds: new Set(["n5"]) }), cache);
+    const b = buildFlowNodes(input({ selectedId: "n5", selectedIds: new Set(["n5", "n9"]) }), cache);
+    expect(changed(a, b)).toBe(1);
+    expect(b.filter((n) => n.data.selected).map((n) => n.id).sort()).toEqual(["n5", "n9"]);
+    expect(b.filter((n) => n.data.primary).map((n) => n.id)).toEqual(["n5"]);
+    // The primary moves to the other node: both change, nothing else.
+    const c = buildFlowNodes(input({ selectedId: "n9", selectedIds: new Set(["n5", "n9"]) }), cache);
+    expect(changed(b, c)).toBe(2);
+  });
 });

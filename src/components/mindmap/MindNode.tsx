@@ -14,7 +14,7 @@ const hidden = "!pointer-events-none !opacity-0 !size-px !min-w-0 !min-h-0 !bord
 
 function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
   const a = useEditorActions();
-  const { n, depth, side, hue, width, height, selected, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments } =
+  const { n, depth, side, hue, width, height, selected, primary, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments } =
     data;
   const isRoot = depth === 0;
   const Icon = n.icon ? NODE_ICONS[n.icon]?.Icon : undefined;
@@ -29,6 +29,7 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
       data-node-id={id}
       data-root={isRoot ? "true" : undefined}
       data-selected={selected ? "true" : "false"}
+      data-primary={primary ? "true" : undefined}
       data-drop-target={dropTarget ? "true" : undefined}
       title={label || undefined}
       onPointerDown={(e) => a.nodePointerDown(e, id)}
@@ -120,7 +121,7 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         </a>
       )}
 
-      {childCount > 0 && !isRoot && (n.collapsed || selected) && editable && (
+      {childCount > 0 && !isRoot && (n.collapsed || primary) && editable && (
         <button
           type="button"
           aria-label={n.collapsed ? `펼치기 (${childCount}개)` : "접기"}

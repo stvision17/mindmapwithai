@@ -210,6 +210,38 @@ export function deleteSubtree(doc: Y.Doc, id: string): void {
   });
 }
 
+/**
+ * Deletes several nodes (each with its subtree) in one transaction, so one undo step brings
+ * them all back. The root and unknown ids are skipped, and an id inside another listed id's
+ * subtree is covered by that ancestor. Returns the ids whose subtrees were removed.
+ */
+export function deleteNodes(doc: Y.Doc, ids: Iterable<string>): string[] {
+  const nodes = nodesMap(doc);
+  const rootId = getRootId(doc);
+  const want = new Set<string>();
+  for (const id of ids) if (id !== rootId && nodes.has(id)) want.add(id);
+  const parentOf = (id: string): string | null => {
+    const m = nodes.get(id);
+    return m ? strOrNull(m.get("parentId")) : null;
+  };
+  const tops = [...want].filter((id) => {
+    if (parentOf(id) === null) return false; // a parentless node is a root
+    const seen = new Set<string>([id]);
+    for (let cur = parentOf(id); cur !== null && !seen.has(cur); cur = parentOf(cur)) {
+      if (want.has(cur)) return false;
+      seen.add(cur);
+    }
+    return true;
+  });
+  if (!tops.length) return [];
+  const doomed = new Set<string>();
+  for (const t of tops) for (const d of collectSubtree(doc, t)) doomed.add(d);
+  doc.transact(() => {
+    for (const d of doomed) nodes.delete(d);
+  });
+  return tops;
+}
+
 export function moveNode(doc: Y.Doc, id: string, newParentId: string, index: number): void {
   const node = readNode(id, requireNode(doc, id));
   if (node.parentId === null || id === getRootId(doc)) {

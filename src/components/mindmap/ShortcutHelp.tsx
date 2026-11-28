@@ -16,7 +16,7 @@ const GROUPS: { title: string; rows: Row[] }[] = [
       { keys: [["Enter"]], label: "입력 중: 저장 — 비워 두면 노드가 지워져요" },
       { keys: [["Shift", "Enter"]], label: "입력 중: 줄 바꿈" },
       { keys: [["Esc"]], label: "입력 중: 취소 (새 노드는 없어져요)" },
-      { keys: [["Delete"], ["Backspace"]], label: "노드 삭제" },
+      { keys: [["Delete"], ["Backspace"]], label: "노드 삭제 (고른 노드 모두)" },
       { keys: [["Ctrl", "Z"]], label: "실행 취소" },
       { keys: [["Ctrl", "Y"], ["Ctrl", "Shift", "Z"]], label: "다시 실행" },
     ],
@@ -29,6 +29,14 @@ const GROUPS: { title: string; rows: Row[] }[] = [
       { keys: [["Shift", "Tab"]], label: "한 단계 밖으로 빼기 (부모의 다음 형제로)" },
       { keys: [["/"]], label: "하위 가지 접기 / 펼치기" },
       { keys: [["Esc"]], label: "선택 해제 · 열린 패널 닫기" },
+    ],
+  },
+  {
+    title: "여러 노드 고르기",
+    rows: [
+      { keys: [["Ctrl", "클릭"]], label: "노드를 하나씩 더하거나 빼기" },
+      { keys: [["Shift", "드래그"]], label: "빈 곳을 끌어 상자 안의 노드 고르기" },
+      { keys: [["선택 모드"]], label: "터치: 버튼을 켜고 노드를 탭해서 고르기" },
     ],
   },
   {

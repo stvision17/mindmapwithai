@@ -28,7 +28,10 @@ export interface BuildInput {
   rootHeight: number;
   nodeHeight: number;
   fallbackWidth: number;
+  /** The primary (last clicked) selected node. */
   selectedId: string | null;
+  /** Every selected node (multi-select); the primary is always one of them. */
+  selectedIds?: ReadonlySet<string>;
   editingId: string | null;
   editable: boolean;
   remoteByNode: Map<string, readonly RemoteMark[]>;
@@ -75,6 +78,7 @@ function sameData(a: MindNodeData, b: MindNodeData): boolean {
     a.width === b.width &&
     a.height === b.height &&
     a.selected === b.selected &&
+    a.primary === b.primary &&
     a.editing === b.editing &&
     a.editable === b.editable &&
     a.childCount === b.childCount &&
@@ -100,7 +104,9 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
     const dragging = !!drag?.subtree.has(id);
     const x = p.x + (dragging ? drag!.dx : 0);
     const y = p.y - height / 2 + (dragging ? drag!.dy : 0);
-    const zIndex = dragging ? 20 : id === input.selectedId ? 5 : 0;
+    const primary = id === input.selectedId;
+    const selected = primary || !!input.selectedIds?.has(id);
+    const zIndex = dragging ? 20 : primary ? 5 : 0;
     const data: MindNodeData = {
       n: info.node,
       depth: info.depth,
@@ -108,7 +114,8 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
       hue: info.hue,
       width,
       height,
-      selected: id === input.selectedId,
+      selected,
+      primary,
       editing: id === input.editingId,
       editable: input.editable,
       childCount: info.descendants,
