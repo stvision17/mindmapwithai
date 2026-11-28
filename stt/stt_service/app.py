@@ -157,12 +157,20 @@ def create_app(engine=None, live_step=STEP_S, idle_check_s=IDLE_CHECK_S):
         await ws.accept()
         hw = ", ".join(h.strip() for h in hotwords.split(",") if h.strip()) or None
         session = LiveSession(lambda audio: engine.transcribe(LIVE_MODEL, audio, beam_size=1, hotwords=hw))
-        runner = LiveRunner(session, engine.lock, ws.send_json, step=live_step)
+        async def fail(exc):  # tell the client (Node) that live STT broke: close 1011
+            try:
+                await ws.close(code=1011, reason=f"{type(exc).__name__}: {exc}"[:120])
+            except Exception:
+                pass
+
+        runner = LiveRunner(session, engine.lock, ws.send_json, step=live_step, on_error=fail)
         status["live"] += 1
         try:
             while True:
                 msg = await ws.receive()
                 if msg["type"] == "websocket.disconnect":
+                    break
+                if runner.error is not None:
                     break
                 if msg.get("bytes") is not None:
                     await runner.feed(msg["bytes"])
@@ -170,7 +178,7 @@ def create_app(engine=None, live_step=STEP_S, idle_check_s=IDLE_CHECK_S):
                     await runner.end()
                     await ws.close()
                     break
-        except WebSocketDisconnect:
+        except (WebSocketDisconnect, RuntimeError):  # RuntimeError: receive after our own close
             pass
         finally:
             await runner.cancel()

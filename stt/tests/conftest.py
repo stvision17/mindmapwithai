@@ -24,6 +24,7 @@ class FakeEngine:
         self.embeddings = embeddings
         self.loaded = set()
         self.calls = []
+        self.prepared = []
         self.mutex = threading.Lock()
 
     def gpu_available(self):
@@ -34,6 +35,12 @@ class FakeEngine:
 
     def warm(self):
         self.loaded.add("large-v3-turbo")
+
+    def prepare(self, model):
+        self.prepared.append((model, self.lock.held))
+
+    def prepare_embed(self):
+        self.prepared.append(("ecapa", self.lock.held))
 
     def load_audio(self, path):
         return np.zeros(SR * 10, dtype=np.float32)

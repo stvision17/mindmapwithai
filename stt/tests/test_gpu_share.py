@@ -27,7 +27,7 @@ def test_live_update_waits_at_most_one_batch_window():  # fake model with sleeps
             time.sleep(0.05)
         time.sleep(0.1)
     job.join()
-    assert max(waits) <= window + 0.1, waits
+    assert max(waits) < 2 * window, waits  # one window, not the rest of the job
     assert len(eng.calls) == 8  # the job still finished every window
 
 
@@ -99,6 +99,33 @@ def test_large_v3_job_keeps_turbo_loaded():
     now[0] = 1202
     h.unload_idle(in_use=set())
     assert h.loaded() == set()
+
+
+def test_loading_large_v3_does_not_block_loaded_turbo():
+    gate = threading.Event()
+
+    def loader(n):
+        if n == "large-v3":
+            gate.wait(5)
+        return n
+
+    h = ModelHolder(loader=loader)
+    h.get("large-v3-turbo")
+    t = threading.Thread(target=h.get, args=("large-v3",))
+    t.start()
+    time.sleep(0.05)
+    t0 = time.monotonic()
+    assert h.get("large-v3-turbo") == "large-v3-turbo"
+    assert time.monotonic() - t0 < 0.1
+    gate.set()
+    t.join()
+    assert h.loaded() == {"large-v3-turbo", "large-v3"}
+
+
+def test_job_loads_models_outside_the_gpu_lock():
+    eng = FakeEngine(segments=[(0.0, 2.0, "첫째"), (3.0, 5.0, "둘째")])
+    run_job(eng, job_req(maxSpeakers=None, model="large-v3"))
+    assert eng.prepared == [("large-v3", False), ("ecapa", False)]  # (what, GPU lock held?)
 
 
 def test_large_v3_job_uses_large_v3_with_beam_5():

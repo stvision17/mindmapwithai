@@ -62,6 +62,10 @@ class PriorityGpuLock:
                     self._cond.wait()
             self._held = True
 
+    @property
+    def held(self):
+        return self._held
+
     def release(self):
         with self._cond:
             self._held = False
@@ -86,14 +90,26 @@ class ModelHolder:
         self._idle_s = idle_s
         self._models = {}
         self._last = {}
-        self._mutex = threading.Lock()  # one load at a time: two sessions never double-load
+        self._mutex = threading.Lock()  # guards the dicts only; never held during a load
+        self._load_locks = {}  # one per model: two callers never double-load, and loading
+        # large-v3 never blocks a caller that wants the already-loaded turbo
 
     def get(self, name):
         with self._mutex:
-            if name not in self._models:
-                self._models[name] = self._loader(name)
-            self._last[name] = self._clock()
-            return self._models[name]
+            if name in self._models:
+                self._last[name] = self._clock()
+                return self._models[name]
+            load_lock = self._load_locks.setdefault(name, threading.Lock())
+        with load_lock:
+            with self._mutex:
+                if name in self._models:
+                    self._last[name] = self._clock()
+                    return self._models[name]
+            model = self._loader(name)
+            with self._mutex:
+                self._models[name] = model
+                self._last[name] = self._clock()
+            return model
 
     def loaded(self):
         return set(self._models)
@@ -179,6 +195,18 @@ class Engine:
     def warm(self):
         self.models.get(LIVE_MODEL)
 
+    def prepare(self, model):
+        """Load a Whisper model without holding the GPU lock (a load takes seconds; live must not wait)."""
+        self.models.get(model)
+
+    def prepare_embed(self):
+        """Load ECAPA (and import torch/speechbrain) without holding the GPU lock."""
+        from .diarize import EcapaEmbedder
+
+        with self._ecapa_mutex:
+            if self._ecapa is None:
+                self._ecapa = EcapaEmbedder()
+
     # -- models -------------------------------------------------------------------------------------
     @staticmethod
     def _load(name):
@@ -217,11 +245,7 @@ class Engine:
         return self.transcribe(LIVE_MODEL, audio, beam_size=1, hotwords=hotwords)
 
     def embed(self, clips):
-        from .diarize import EcapaEmbedder
-
-        with self._ecapa_mutex:
-            if self._ecapa is None:
-                self._ecapa = EcapaEmbedder()
+        self.prepare_embed()  # no-op once run_job has prepared it
         return self._ecapa.embed(clips)
 
     def load_audio(self, path):

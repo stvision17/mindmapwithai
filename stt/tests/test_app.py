@@ -107,3 +107,21 @@ def test_live_socket_drop_releases_session():
             ws.send_bytes(pcm(1))
             ws.receive_json()
         assert eventually(lambda: c.get("/health").json()["liveSessions"] == 0)
+
+
+class BrokenEngine(FakeEngine):
+    def transcribe(self, model, audio, *, beam_size, hotwords=None):
+        raise RuntimeError("CUDA out of memory")
+
+
+def test_live_decode_failure_closes_socket():
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    with TestClient(create_app(BrokenEngine(), live_step=0.0)) as c:
+        with c.websocket_connect("/live") as ws:
+            ws.send_bytes(pcm(1))
+            with pytest.raises(WebSocketDisconnect) as e:
+                ws.receive_json()
+            assert e.value.code == 1011
+        assert eventually(lambda: c.get("/health").json()["liveSessions"] == 0)

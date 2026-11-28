@@ -108,8 +108,10 @@ class LiveRunner:
     """Drives one LiveSession: at most one decode at a time; audio that arrives meanwhile is merged
     into the next decode (never queued as separate work). Decodes run in a thread under the GPU lock."""
 
-    def __init__(self, session, lock, send, step=STEP_S):
+    def __init__(self, session, lock, send, step=STEP_S, on_error=None):
         self.session = session
+        self.on_error = on_error  # async fn(exc): a failed decode ends the session (no silent retries)
+        self.error = None
         self.lock = lock
         self.send = send
         self.step = step
@@ -140,7 +142,14 @@ class LiveRunner:
                     return
             self._last = time.monotonic()
             fed_at = self._fed_at
-            msgs = await asyncio.to_thread(self._locked, self.session.decode)
+            try:
+                msgs = await asyncio.to_thread(self._locked, self.session.decode)
+            except Exception as e:  # noqa: BLE001
+                self.error = e
+                self._closed = True
+                if self.on_error is not None:
+                    await self.on_error(e)
+                return
             self.decoded_input_at = fed_at
             for m in msgs:
                 await self.send(m)
@@ -150,6 +159,8 @@ class LiveRunner:
         self._closed = True
         if self._task is not None:
             await self._task
+        if self.error is not None:
+            return
         for m in await asyncio.to_thread(self._locked, self.session.flush):
             await self.send(m)
 

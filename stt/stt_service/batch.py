@@ -29,6 +29,7 @@ def run_job(engine, req, progress=None, state=None):
     state("transcribing")
     progress(0)
     audio = engine.load_audio(path)
+    engine.prepare(model)  # load outside the GPU lock: a live update must not wait for a model load
     windows = engine.split(audio)
     total = sum(e - s for s, e in windows) or 1
     done = 0
@@ -55,6 +56,7 @@ def run_job(engine, req, progress=None, state=None):
         progress(100)
         return {"segments": out, "speakers": 1 if out else 0}
 
+    engine.prepare_embed()
     # ECAPA under the same lock, one window at a time
     embedded_idx, embs = [], []
     by_win = {}
