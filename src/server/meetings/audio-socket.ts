@@ -49,7 +49,9 @@ export interface MeetingAudioHandle {
  *   - `{type:"ack",seq}` only once that seq is on disk (or already was). The client deletes a chunk
  *     only on its own ack.
  *   - `{type:"drop",seq,reason}` for a frame that will never be stored: `out_of_range` (seq > hardCapSec + 60),
- *     `empty` (no PCM), `too_large` (PCM > 2 s), `finished` (reserved: meeting no longer takes audio).
+ *     `empty` (no PCM), `too_large` (PCM > 2 s), `finished` (reserved: meeting no longer takes audio),
+ *     `conflict` (that seq is already stored with different bytes — e.g. another device reused it; the
+ *     client keeps its chunk).
  *   - `{type:"limit",remainingSec}`, `{type:"stop",reason:"limit"}`.
  *   - `{type:"stop",reason:"ended",lastSeq,missing}`: the finish was processed; `missing` lists seqs <= lastSeq
  *     not stored. It is not a licence to delete un-acked chunks: send those (they fill `missing`).
@@ -57,7 +59,7 @@ export interface MeetingAudioHandle {
  * - After a finish, chunks are still accepted up to the bound: holes and a tail beyond lastSeq
  *   (which raises lastSeq) are stored, re-assembled and requeued.
  */
-export type DropReason = "out_of_range" | "finished" | "empty" | "too_large";
+export type DropReason = "out_of_range" | "finished" | "empty" | "too_large" | "conflict";
 
 /** Close codes sent to the browser recorder. */
 export const CLOSE = {
@@ -459,7 +461,9 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     if (pcm.length > MAX_CHUNK_BYTES) return drop("too_large");
     if (s.mode === "finished") {
       // late chunk: a hole in 0..lastSeq, or a tail the browser recorded after a lost-device finish
-      if (await storeChunk(s.id, seq, pcm)) {
+      const r = await storeChunk(s.id, seq, pcm);
+      if (r === "conflict") return drop("conflict");
+      if (r === "stored") {
         s.lateDirty = true;
         s.highestStored = Math.max(s.highestStored, seq);
         if (seq > s.lastSeq) {
@@ -470,9 +474,10 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       send(ws, { type: "ack", seq });
       return;
     }
-    const fresh = await storeChunk(s.id, seq, pcm);
+    const r = await storeChunk(s.id, seq, pcm);
+    if (r === "conflict") return drop("conflict");
     send(ws, { type: "ack", seq });
-    if (fresh) {
+    if (r === "stored") {
       s.highestStored = Math.max(s.highestStored, seq);
       if (seq > s.lastForwarded) {
         s.lastForwarded = seq;

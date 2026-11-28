@@ -45,4 +45,28 @@ describe("chunk queue (IndexedDB meeting-chunks)", () => {
     expect((await q.pending("m")).map((c) => c.seq)).toEqual([7]);
     expect((await q.pending("m2")).map((c) => c.seq)).toEqual([0, 1]);
   });
+
+  it("add never overwrites an existing chunk (another tab's)", async () => {
+    const a = await openChunkQueue();
+    const b = await openChunkQueue();
+    expect(await a.add("m1", 3, pcm(1))).toBe(true);
+    expect(await b.add("m1", 3, pcm(2))).toBe(false);
+    expect(new Uint8Array((await a.get("m1", 3))!)[0]).toBe(1);
+    expect(await a.maxSeq("m1")).toBe(3);
+    expect(await a.maxSeq("m9")).toBe(-1);
+  });
+
+  it("reopens after another connection upgrades the database (versionchange)", async () => {
+    const q = await openChunkQueue();
+    await q.put("m1", 0, pcm(1));
+    await new Promise<void>((resolve, reject) => {
+      const r = indexedDB.open("meeting-chunks", 2);
+      r.onupgradeneeded = () => {};
+      r.onsuccess = () => (r.result.close(), resolve());
+      r.onerror = () => reject(r.error);
+      r.onblocked = () => reject(new Error("blocked: the queue did not close on versionchange"));
+    });
+    await q.put("m1", 1, pcm(1));
+    expect((await q.pending("m1")).map((c) => c.seq)).toEqual([0, 1]);
+  });
 });

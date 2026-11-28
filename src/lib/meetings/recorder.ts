@@ -30,6 +30,13 @@ const OPEN = 1;
 
 export const DROP_ERROR = "일부 녹음을 보내지 못했어요";
 export const KEEP_SCREEN_ON = "화면을 켜두세요";
+export const OTHER_TAB_ERROR = "다른 탭에서 녹음 중이에요";
+export const QUEUE_ERROR = "이 브라우저에 녹음을 저장할 수 없어요 (개인정보 보호 모드나 저장 공간을 확인해 주세요)";
+/** Chunks only in memory (IndexedDB write failed): sent normally, but lost if the page closes before the ack. */
+export const STORE_NOTICE = "이 기기에 녹음을 저장하지 못하고 있어요. 전송이 끝날 때까지 페이지를 닫지 마세요";
+export const STALL_NOTICE = "마이크 소리가 들어오지 않아요. 마이크 연결과 화면 상태를 확인해 주세요";
+/** No chunk for this long while capturing → STALL_NOTICE (and one resume()). */
+const STALL_MS = 5_000;
 
 export type RecorderState = "idle" | "recording" | "reconnecting" | "finishing" | "stopped";
 
@@ -66,6 +73,8 @@ export interface SocketLike {
 export interface CaptureHandle {
   /** Stops the microphone; the last partial chunk is delivered through onChunk before this resolves. */
   stop(): Promise<void>;
+  /** Resumes a suspended AudioContext (stall watchdog). */
+  resume?(): Promise<void>;
 }
 
 export interface WakeLockDeps {
@@ -81,6 +90,13 @@ export interface RecorderDeps {
   connect(token: string): SocketLike;
   startCapture(onChunk: (pcm: ArrayBuffer) => void): Promise<CaptureHandle>;
   wakeLock?: WakeLockDeps;
+  /**
+   * Exclusive per-meeting lock (navigator.locks `mindmap-rec-<id>`, ifAvailable): resolves a release
+   * function, or null when another tab holds it. Absent: no lock (IndexedDB `add` still never overwrites).
+   */
+  lock?: (name: string) => Promise<(() => void) | null>;
+  /** navigator.storage.persist(), best effort; called once. */
+  persist?: () => void;
   now?: () => number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (h: unknown) => void;
@@ -95,6 +111,8 @@ export interface RecorderSnapshot {
   warning: boolean;
   pendingChunks: number;
   error: string | null;
+  /** Non-fatal warning (chunks only in memory, microphone stalled); null when all is well. */
+  notice: string | null;
   /** A screen wake lock is held. */
   wakeLock: boolean;
 }
@@ -191,6 +209,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   const pendingSeqs = new SortedSeqs();
   const dropped = new Set<number>();
   const inflight = new Map<number, number>(); // seq → sent at
+  /** Chunks whose IndexedDB write failed: sent from here, forgotten on ack (lost if the page closes first). */
+  const memChunks = new Map<number, ArrayBuffer>();
   let pumping = false;
   let pumpAgain = false;
   let putChain: Promise<void> = Promise.resolve();
@@ -198,6 +218,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let capture: CaptureHandle | null = null;
   let capturing = false;
   let stoppingCapture: Promise<void> | null = null;
+  let lastChunkAt = 0;
+  let stalled = false;
+  let resumeTried = false;
+  let releaseLock: (() => void) | null = null;
+  let persistAsked = false;
 
   let limitSec = 0;
   let warnSec = 0;
@@ -232,6 +257,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       warning: remainingSec !== null && capturing && remainingSec <= warnSec,
       pendingChunks: pendingSeqs.size,
       error,
+      notice: memChunks.size ? STORE_NOTICE : stalled ? STALL_NOTICE : null,
       wakeLock: !!wake,
     };
   }
@@ -277,6 +303,14 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     const t = now();
     if (capturing && startedAtMs !== null) elapsedSec = Math.max(0, Math.floor((t - startedAtMs) / 1000));
     if (capturing && deadline !== null && t >= deadline) void endCapture(true);
+    if (capturing && t - lastChunkAt >= STALL_MS) {
+      // mic track ended or the AudioContext was suspended (phone screen, other app took the mic)
+      stalled = true;
+      if (!resumeTried) {
+        resumeTried = true;
+        void capture?.resume?.().catch(() => {});
+      }
+    }
     if (ready && socket) {
       for (const [seq, at] of inflight) if (t - at >= RESEND_MS) void sendChunk(socket, seq);
       if (finishSentOn === socket && !ended && t - finishSentAt >= FINISH_RESEND_MS) sendFinish();
@@ -382,18 +416,26 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   }
 
   async function onHello(ws: SocketLike, m: Record<string, unknown>) {
-    const q = await getQueue();
+    let stored: number[] = [];
+    try {
+      const q = await getQueue();
+      if (!everHello) stored = await q.pendingSeqs(id);
+    } catch (e) {
+      // no local store: never capture; closing lets the server's lost-device path end a started meeting
+      console.error("[recorder] IndexedDB", e);
+      if (socket === ws) terminal(QUEUE_ERROR);
+      return;
+    }
     if (socket !== ws) return;
     attempt = 0;
     const serverNext = typeof m.nextSeq === "number" ? m.nextSeq : 0;
     const finished = m.mode === "finished";
     if (!everHello) {
-      for (const s of await q.pendingSeqs(id)) {
+      for (const s of [...stored, ...memChunks.keys()]) {
         pendingSeqs.add(s);
         localMax = Math.max(localMax, s);
       }
-      if (socket !== ws) return;
-      nextSeq = Math.max(localMax + 1, serverNext, tokenInfo?.nextSeq ?? 0);
+      nextSeq = Math.max(nextSeq, localMax + 1, serverNext, tokenInfo?.nextSeq ?? 0);
       limitSec = tokenInfo?.limitSec ?? 0;
       warnSec = tokenInfo?.warnSec ?? 0;
     } else if (!capturing) {
@@ -445,6 +487,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     }
     capturing = true;
     state = "recording";
+    lastChunkAt = now();
+    stalled = false;
+    resumeTried = false;
     if (deps.wakeLock) {
       offVisible = deps.wakeLock.onVisible(() => {
         // the browser releases a screen wake lock while the page is hidden: take a new one
@@ -458,22 +503,38 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   }
 
   function onChunk(pcm: ArrayBuffer) {
-    if (nextSeq < 0) return;
-    const seq = nextSeq++;
     const body = fit(pcm);
-    putChain = putChain
-      .then(async () => {
-        await (await getQueue()).put(id, seq, body);
-        pendingSeqs.add(seq);
-        localMax = Math.max(localMax, seq);
-        emit();
-        void pump();
-      })
-      .catch((e) => {
-        console.error("[recorder] queue put", e);
-        error = "녹음을 이 기기에 저장하지 못했어요 (저장 공간을 확인해 주세요)";
-        emit();
-      });
+    lastChunkAt = now();
+    stalled = false;
+    resumeTried = false;
+    // seqs are assigned in order inside the chain, so a collision can move this chunk (and the next ones) on
+    putChain = putChain.then(() => keepChunk(body)).catch((e) => console.error("[recorder] chunk", e));
+  }
+
+  /** Stores a chunk under a new seq (never over another tab's row) or, failing that, keeps it in memory. */
+  async function keepChunk(body: ArrayBuffer) {
+    if (nextSeq < 0) nextSeq = localMax + 1;
+    let seq = nextSeq++;
+    let stored = false;
+    try {
+      const q = await getQueue();
+      for (let i = 0; i < 5; i++) {
+        if (await q.add(id, seq, body)) {
+          stored = true;
+          break;
+        }
+        // another tab (no Web Locks) stored this seq: continue after the store's highest
+        nextSeq = Math.max(nextSeq, (await q.maxSeq(id)) + 1);
+        seq = nextSeq++;
+      }
+    } catch (e) {
+      console.error("[recorder] queue add", e); // quota, closed connection ...
+    }
+    if (!stored) memChunks.set(seq, body);
+    pendingSeqs.add(seq);
+    localMax = Math.max(localMax, seq);
+    emit();
+    void pump();
   }
 
   /** Stops the microphone (flushing its last chunk into the queue); with `andFinish`, then finishes. */
@@ -528,7 +589,14 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   async function sendChunk(ws: SocketLike, seq: number): Promise<boolean> {
     inflight.set(seq, now());
-    const pcm = await (await getQueue()).get(id, seq);
+    let pcm: ArrayBuffer | null;
+    try {
+      pcm = memChunks.get(seq) ?? (await (await getQueue()).get(id, seq));
+    } catch (e) {
+      console.warn("[recorder] queue get", e);
+      inflight.delete(seq);
+      return false;
+    }
     if (socket !== ws || !ready || ws.readyState !== OPEN) {
       inflight.delete(seq);
       return false;
@@ -548,7 +616,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   async function onAck(seq: number) {
     inflight.delete(seq);
     if (ended) ackedAfterEnded = true;
-    if (pendingSeqs.has(seq)) {
+    if (memChunks.delete(seq)) {
+      pendingSeqs.delete(seq);
+    } else if (pendingSeqs.has(seq)) {
       pendingSeqs.delete(seq);
       try {
         await (await getQueue()).ack(id, seq);
@@ -590,15 +660,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     void complete();
   }
 
-  async function complete(toIdle = false) {
+  function complete(toIdle = false) {
+    // no clear(): acks already deleted every row; anything left (dropped, another tab's) must stay
     const ws = socket;
-    try {
-      // decided from the store, not memory: another tab may have queued chunks this one never loaded
-      const q = await getQueue();
-      if ((await q.pendingSeqs(id)).length === 0) await q.clear(id);
-    } catch (e) {
-      console.warn("[recorder] queue clear", e);
-    }
     stopAll();
     ws?.close(1000, "DONE");
     if (toIdle && !disposed) {
@@ -613,6 +677,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (state === "stopped") return;
     state = "stopped";
     active = false;
+    releaseLock?.();
+    releaseLock = null;
     socket = null;
     ready = false;
     if (reconnectTimer !== null) clearT(reconnectTimer);
@@ -646,6 +712,19 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   function begin(m: Mode): Promise<void> {
     if (active || disposed) return Promise.resolve();
     active = true;
+    const p =
+      m === "capture"
+        ? new Promise<void>((resolve) => (startWaiter = { resolve }))
+        : new Promise<void>((resolve) => stopWaiters.push(resolve));
+    void launch(m);
+    return p;
+  }
+
+  async function launch(m: Mode) {
+    // a capture stopped just now may still be flushing its last second: keep it before resetting
+    await stoppingCapture?.catch(() => {});
+    await putChain;
+    if (disposed) return;
     mode = m;
     error = null;
     state = "idle";
@@ -661,15 +740,32 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     stoppingCapture = null;
     dropped.clear();
     inflight.clear();
-    pendingSeqs.clear();
-    nextSeq = -1;
+    pendingSeqs.clear(); // reloaded from the store (+ memory) at the first hello; nextSeq only grows
     emit();
-    const p =
-      m === "capture"
-        ? new Promise<void>((resolve) => (startWaiter = { resolve }))
-        : new Promise<void>((resolve) => stopWaiters.push(resolve));
+    try {
+      await getQueue();
+    } catch (e) {
+      console.error("[recorder] IndexedDB", e);
+      return terminal(QUEUE_ERROR);
+    }
+    if (deps.lock) {
+      const release = await deps.lock(`mindmap-rec-${id}`).catch((e) => {
+        console.warn("[recorder] lock", e);
+        return () => {}; // locks broken: carry on (add never overwrites)
+      });
+      if (!release) return terminal(OTHER_TAB_ERROR);
+      if (disposed) return release();
+      releaseLock = release;
+    }
+    if (!persistAsked) {
+      persistAsked = true;
+      try {
+        deps.persist?.();
+      } catch {
+        // best effort
+      }
+    }
     void connect();
-    return p;
   }
 
   void getQueue()
@@ -728,6 +824,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const ws = socket;
       stopAll();
       ws?.close(1000, "DISPOSED");
+      // a session launching from `stopped` was not settled by stopAll
+      releaseLock?.();
+      releaseLock = null;
+      startWaiter?.resolve();
+      startWaiter = null;
+      for (const w of stopWaiters.splice(0)) w();
     },
   };
 }
@@ -760,6 +862,7 @@ export async function startBrowserCapture(onChunk: (pcm: ArrayBuffer) => void): 
     if (ctx.state === "suspended") await ctx.resume().catch(() => {});
     const audio = ctx;
     return {
+      resume: () => audio.resume(),
       async stop() {
         await new Promise<void>((resolve) => {
           flushed = resolve;
@@ -794,6 +897,20 @@ export function browserWakeLock(): WakeLockDeps | undefined {
   };
 }
 
+/** Exclusive per-meeting Web Lock held until released; null when another tab holds it. No API → undefined. */
+export function browserLock(): RecorderDeps["lock"] {
+  if (typeof navigator === "undefined" || !navigator.locks) return undefined;
+  return (name) =>
+    new Promise<(() => void) | null>((resolve, reject) => {
+      navigator.locks
+        .request(name, { ifAvailable: true }, (lock) => {
+          if (!lock) return resolve(null);
+          return new Promise<void>((release) => resolve(() => release()));
+        })
+        .catch(reject);
+    });
+}
+
 async function fetchAudioToken(meetingId: string): Promise<TokenInfo> {
   const res = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}/audio-token`, { method: "POST" });
   if (!res.ok) {
@@ -816,6 +933,8 @@ export function createBrowserRecorder(meetingId: string): Recorder {
     },
     startCapture: startBrowserCapture,
     wakeLock: browserWakeLock(),
+    lock: browserLock(),
+    persist: () => void navigator.storage?.persist?.().catch(() => {}),
   });
 }
 

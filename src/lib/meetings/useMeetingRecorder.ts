@@ -10,6 +10,7 @@ const IDLE: RecorderSnapshot = {
   warning: false,
   pendingChunks: 0,
   error: null,
+  notice: null,
   wakeLock: false,
 };
 const noop = () => () => {};
@@ -21,6 +22,8 @@ export interface MeetingRecorderApi {
   start(): Promise<void>;
   finish(): Promise<void>;
   error: string | null;
+  /** Non-fatal warning to show (chunks only in memory, microphone stalled). */
+  notice: string | null;
   /** Seconds left before the recording limit (server time online, local timer offline). */
   remainingSec: number | null;
   /** At or below the warning threshold. */
@@ -76,6 +79,7 @@ export function useMeetingRecorder(meetingId: string): MeetingRecorderApi {
     elapsedSec: snap.elapsedSec,
     pendingChunks: snap.pendingChunks,
     error: snap.error,
+    notice: snap.notice,
     remainingSec: snap.remainingSec,
     warning: snap.warning,
     wakeLock: snap.wakeLock,

@@ -3,7 +3,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openChunkQueue, type ChunkQueue } from "@/lib/meetings/chunk-queue";
 import {
-  CHUNK_BYTES, DROP_ERROR, TokenError, createRecorder, type Recorder, type RecorderDeps, type SocketLike, type TokenInfo,
+  CHUNK_BYTES, DROP_ERROR, OTHER_TAB_ERROR, QUEUE_ERROR, STALL_NOTICE, STORE_NOTICE, TokenError, createRecorder, type Recorder, type RecorderDeps, type SocketLike, type TokenInfo,
 } from "@/lib/meetings/recorder";
 
 // ── fakes ──────────────────────────────────────────────────────────────────────────────────
@@ -109,6 +109,10 @@ interface Harness {
   online: boolean;
   captureStarts: number;
   captureStops: number;
+  resumes: number;
+  persists: number;
+  /** with slowStop: lets capture.stop() deliver its tail chunk and resolve */
+  releaseStop(): void;
   /** pushes one second of audio from the "microphone" */
   chunk(fill?: number): void;
   last(): FakeSocket;
@@ -119,9 +123,20 @@ const token = (o: Partial<TokenInfo> = {}): TokenInfo => ({
 });
 
 async function harness(
-  o: { token?: Partial<TokenInfo>; queue?: ChunkQueue; tokenError?: () => Error | null; wakeLock?: RecorderDeps["wakeLock"] } = {},
+  o: {
+    token?: Partial<TokenInfo>;
+    queue?: ChunkQueue | Promise<ChunkQueue>;
+    tokenError?: () => Error | null;
+    wakeLock?: RecorderDeps["wakeLock"];
+    lock?: RecorderDeps["lock"];
+    slowStop?: boolean;
+  } = {},
 ): Promise<Harness> {
-  const queue = o.queue ?? (await openChunkQueue());
+  const queueDep = o.queue ?? (await openChunkQueue());
+  if (queueDep instanceof Promise) queueDep.catch(() => {});
+  const queue = queueDep as ChunkQueue;
+  let stopGate: () => void = () => {};
+  const gate = new Promise<void>((r) => (stopGate = r));
   const clock = fakeClock();
   let onChunk: ((pcm: ArrayBuffer) => void) | null = null;
   const h = {
@@ -133,6 +148,9 @@ async function harness(
     online: true,
     captureStarts: 0,
     captureStops: 0,
+    resumes: 0,
+    persists: 0,
+    releaseStop: () => stopGate(),
     chunk(fill = 1) {
       onChunk?.(new Uint8Array(CHUNK_BYTES).fill(fill).buffer);
     },
@@ -142,7 +160,7 @@ async function harness(
   } as Harness;
   const deps: RecorderDeps = {
     meetingId: "m1",
-    queue,
+    queue: queueDep,
     fetchToken: async () => {
       h.tokenCalls += 1;
       if (!h.online) throw new TypeError("Failed to fetch");
@@ -159,14 +177,22 @@ async function harness(
     startCapture: async (cb) => {
       h.captureStarts += 1;
       onChunk = cb;
+      const cbNow = cb;
       return {
         stop: async () => {
           h.captureStops += 1;
           onChunk = null;
+          if (o.slowStop) {
+            await gate;
+            cbNow(new Uint8Array(1000).fill(9).buffer); // the flushed partial last second
+          }
         },
+        resume: async () => void (h.resumes += 1),
       };
     },
     wakeLock: o.wakeLock,
+    lock: o.lock,
+    persist: () => void (h.persists += 1),
     now: clock.now,
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
@@ -576,6 +602,155 @@ describe("meeting recorder", () => {
     s.msg({ type: "stop", reason: "ended", lastSeq: -1, missing: [] });
     await done;
     expect(h.captureStarts).toBe(0);
+  });
+
+  // ── fix round 1 ──
+
+  it("a failed IndexedDB write keeps the chunk in memory, sends it and forgets it on ack", async () => {
+    const real = await openChunkQueue();
+    let fail = 1;
+    const q: ChunkQueue = {
+      ...real,
+      add: async (m, seq, pcm) => {
+        if (fail-- > 0) throw new DOMException("quota", "QuotaExceededError");
+        return real.add(m, seq, pcm);
+      },
+    };
+    const h = await harness({ queue: q });
+    rec = h.rec;
+    const s = await started(h);
+    h.chunk(5);
+    await until(() => s.frames().length === 1, "sent from memory");
+    expect(new Uint8Array(s.sent.find((d) => typeof d !== "string") as ArrayBuffer)[4]).toBe(5);
+    expect(await real.pending("m1")).toEqual([]);
+    expect(h.rec.getSnapshot()).toMatchObject({ pendingChunks: 1, notice: STORE_NOTICE });
+    // resent from memory too, after a reconnect
+    s.drop(1006);
+    await h.clock.advance(1000);
+    const s2 = await until(() => h.sockets[1], "reconnect");
+    s2.hello(0);
+    await until(() => s2.frames().length === 1, "resent from memory");
+    s2.msg({ type: "ack", seq: 0 });
+    await until(() => h.rec.getSnapshot().pendingChunks === 0, "acked");
+    h.chunk(6); // the store works again
+    await until(async () => (await real.pending("m1")).length === 1, "stored normally");
+  });
+
+  it("drop conflict keeps the chunk pending and never resends it", async () => {
+    const h = await harness();
+    rec = h.rec;
+    const s = await started(h);
+    h.chunk();
+    await until(() => s.frames().length === 1, "sent");
+    s.msg({ type: "drop", seq: 0, reason: "conflict" });
+    await h.clock.advance(30_000);
+    expect(s.frames()).toEqual([0]);
+    expect((await h.queue.pending("m1")).map((c) => c.seq)).toEqual([0]);
+    expect(h.rec.getSnapshot().error).toBe(DROP_ERROR);
+  });
+
+  it("another tab holding the meeting lock: terminal, no socket, no capture", async () => {
+    const h = await harness({ lock: async () => null });
+    rec = h.rec;
+    await h.rec.start();
+    expect(h.sockets).toHaveLength(0);
+    expect(h.captureStarts).toBe(0);
+    expect(h.rec.getSnapshot()).toMatchObject({ state: "stopped", error: OTHER_TAB_ERROR });
+  });
+
+  it("holds the lock for the session and releases it when stopped", async () => {
+    const names: string[] = [];
+    let released = 0;
+    const h = await harness({ lock: async (name) => (names.push(name), () => void (released += 1)) });
+    rec = h.rec;
+    const s = await started(h);
+    expect(names).toEqual(["mindmap-rec-m1"]);
+    expect(released).toBe(0);
+    s.drop(4409, "REPLACED");
+    await until(() => released === 1, "released");
+  });
+
+  it("a seq another tab already stored is never overwritten; the chunk takes the next free seq", async () => {
+    const h = await harness();
+    rec = h.rec;
+    const s = await started(h);
+    // another tab (no locks API) wrote seq 0 and 1 meanwhile
+    await h.queue.add("m1", 0, new Uint8Array(CHUNK_BYTES).fill(7).buffer);
+    await h.queue.add("m1", 1, new Uint8Array(CHUNK_BYTES).fill(7).buffer);
+    h.chunk(3);
+    await until(async () => (await h.queue.pending("m1")).length === 3, "stored beside theirs");
+    expect(new Uint8Array((await h.queue.get("m1", 0))!)[0]).toBe(7);
+    expect(new Uint8Array((await h.queue.get("m1", 2))!)[0]).toBe(3);
+    await until(() => s.frames().includes(2), "sent as seq 2");
+  });
+
+  it("IndexedDB that cannot open: start ends stopped with an error, no socket, no capture", async () => {
+    const h = await harness({ queue: Promise.reject(new Error("InvalidStateError")) });
+    rec = h.rec;
+    await h.rec.start();
+    expect(h.sockets).toHaveLength(0);
+    expect(h.captureStarts).toBe(0);
+    expect(h.rec.getSnapshot()).toMatchObject({ state: "stopped", error: QUEUE_ERROR });
+  });
+
+  it("IndexedDB failing at hello: stopped, socket closed (server lost-device path), no capture", async () => {
+    const real = await openChunkQueue();
+    const q: ChunkQueue = { ...real, pendingSeqs: async () => Promise.reject(new Error("closed")) };
+    const h = await harness({ queue: q });
+    rec = h.rec;
+    const p = h.rec.start();
+    const s = await until(() => h.sockets[0], "socket");
+    s.hello(0);
+    await p;
+    expect(h.captureStarts).toBe(0);
+    expect(s.closedBy).not.toBeNull();
+    expect(h.rec.getSnapshot()).toMatchObject({ state: "stopped", error: QUEUE_ERROR });
+  });
+
+  it("no chunk for 5 s: warns and tries resume once", async () => {
+    const h = await harness();
+    rec = h.rec;
+    await started(h);
+    h.chunk();
+    await h.clock.advance(4000);
+    expect(h.rec.getSnapshot().notice).toBeNull();
+    await h.clock.advance(2000);
+    expect(h.rec.getSnapshot().notice).toBe(STALL_NOTICE);
+    await h.clock.advance(10_000);
+    expect(h.resumes).toBe(1);
+    h.chunk();
+    await until(() => h.rec.getSnapshot().notice === null, "cleared by a new chunk");
+  });
+
+  it("start right after a stop keeps the flushed tail chunk", async () => {
+    const h = await harness({ slowStop: true });
+    rec = h.rec;
+    const s = await started(h);
+    h.chunk();
+    await until(() => s.frames().length === 1, "sent");
+    s.drop(4403, "FORBIDDEN"); // terminal: capture.stop() is still flushing
+    const again = h.rec.start();
+    h.releaseStop();
+    const s2 = await until(() => h.sockets[1], "second session");
+    s2.hello(1);
+    await again;
+    await until(() => s2.frames().length === 2, "both chunks sent");
+    expect(s2.frames()).toEqual([0, 1]);
+    const tail = await h.queue.get("m1", 1);
+    expect(tail!.byteLength).toBe(CHUNK_BYTES);
+    expect(new Uint8Array(tail!)[0]).toBe(9);
+  });
+
+  it("asks for persistent storage once", async () => {
+    const h = await harness();
+    rec = h.rec;
+    const s = await started(h);
+    s.drop(4403, "FORBIDDEN");
+    const p = h.rec.start();
+    const s2 = await until(() => h.sockets[1], "again");
+    s2.hello(0);
+    await p;
+    expect(h.persists).toBe(1);
   });
 
   it("resend uploads pending chunks of a finished meeting and finishes it", async () => {
