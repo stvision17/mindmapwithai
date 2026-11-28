@@ -42,8 +42,13 @@ export interface Runtime {
   stt?: SttClient | null;
   /** Per-meeting SSE event bus. */
   meetingEvents?: MeetingEvents;
-  /** Called when a recording is ready for the final pass (the job queue replaces this no-op). */
+  /**
+   * Called when a recording is ready for the final pass, and by 「받아쓰기 요청」. server.ts sets it to the job
+   * queue's `kick` (src/server/meetings/queue.ts, server.ts graph only); a no-op while meetings are off.
+   */
   onRecordingFinished?: (meetingId: string) => void;
+  /** The final-pass queue, set by server.ts when meetings are on (shutdown stops it). */
+  meetingQueue?: { kick(meetingId?: string): void; stop(): Promise<void> } | null;
   /** AI clients and the credit-recheck timer, created on first use (src/server/ai/runtime.ts). */
   ai?: AiRuntime;
   /** Ends the DB pool if one was created (graceful shutdown). */
