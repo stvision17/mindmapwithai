@@ -38,6 +38,9 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
   const image = safeImage(n.imageUrl);
   const link = safeLink(n.link);
   const label = n.text.replace(/\s+/g, " ").trim();
+  // meeting map 「확인 필요」: light-red fill, the reason first in the tooltip (never on the root)
+  const flagged = !!n.flag && !isRoot;
+  const tip = [flagged ? `확인 필요: ${n.flag!.reason}` : null, recentTip ?? (label || null)].filter(Boolean).join("\n");
   // The stripe marks the side the line comes in on; the collapse button sits where the children grow.
   const knob = KNOB[grow];
 
@@ -50,7 +53,8 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
       data-primary={primary ? "true" : undefined}
       data-drop-target={dropTarget ? "true" : undefined}
       data-recent={recent ?? undefined}
-      title={recentTip ?? (label || undefined)}
+      data-flagged={flagged ? "true" : undefined}
+      title={tip || undefined}
       onPointerDown={(e) => a.nodePointerDown(e, id)}
       onClick={(e) => a.nodeClick(e, id)}
       onDoubleClick={(e) => a.nodeDoubleClick(e, id)}
@@ -67,6 +71,7 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         selected && "outline-[2.5px] outline-offset-[3px] outline-ring outline-solid",
         dropTarget && "outline-2 outline-offset-4 outline-primary outline-dashed",
         dragging && "opacity-85 shadow-raised",
+        flagged && "border-(--node-flag-border) bg-(--node-flag-bg)",
         recent === "ai" && "shadow-[0_0_0_3px_var(--edit-ai)]",
         recent === "human" && "shadow-[0_0_0_3px_var(--edit-human)]",
         pressing && "scale-[1.04]",

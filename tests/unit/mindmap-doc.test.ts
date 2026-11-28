@@ -10,6 +10,7 @@ import {
   updateNode,
   getTree,
   markAi,
+  clearFlag,
   AI_MARK,
   FLAG_KEY,
   SPAN_KEY,
@@ -291,5 +292,22 @@ describe("meeting node keys", () => {
     expect(tb.flag).toBeNull();
     expect(tb.meetingSpan).toBeNull();
     expect(getTree(doc).flag).toBeNull();
+  });
+
+  it("clearFlag (「확인함」) deletes the flag key, never sets it to null, and writes nothing without a flag", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "root");
+    const a = addChild(doc, root, "a");
+    const m = (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(a)!;
+    m.set(FLAG_KEY, { reason: "숫자 확인" });
+    m.set("note", "메모");
+    clearFlag(doc, a);
+    expect(m.has(FLAG_KEY)).toBe(false);
+    expect([...m.keys()]).not.toContain(FLAG_KEY);
+    expect(m.get("note")).toBe("메모");
+    let writes = 0;
+    doc.on("update", () => writes++);
+    clearFlag(doc, a);
+    expect(writes).toBe(0);
   });
 });
