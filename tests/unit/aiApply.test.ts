@@ -176,6 +176,21 @@ describe("AI apply helpers", () => {
       expect(at(doc, 0, 0).note).toBe("기존 메모\n통합: 나 (https://example.com/na)\n나의 메모");
     });
 
+    it("a renamed survivor with a note keeps that note once, then 통합 lines for itself and the merged node", () => {
+      const doc = docOf("- r\n  - b\n    - 사과\n    - 능금");
+      const b = at(doc, 0);
+      const [apple, neung] = b.children.map((n) => n.id);
+      updateNode(doc, apple, { note: "사과 메모", link: "https://example.com/apple" });
+      updateNode(doc, neung, { note: "능금 메모", link: "https://example.com/neung" });
+      applyReduce(doc, b.id, [{ depth: 0, text: "사과류", ids: [apple, neung], from: ["사과", "능금"] }]);
+      expect(at(doc, 0, 0)).toMatchObject({
+        id: apple,
+        text: "사과류",
+        link: "https://example.com/apple",
+        note: "사과 메모\n통합: 사과\n통합: 능금 (https://example.com/neung)\n능금 메모",
+      });
+    });
+
     it("re-parents a collaborator-added child of a merged-away node to the survivor (never deletes it)", () => {
       const doc = docOf("- r\n  - b\n    - 가\n    - 나\n      - 나1");
       const b = at(doc, 0);

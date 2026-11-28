@@ -94,6 +94,7 @@ export async function moveComments(
   input: { mapId: unknown; moves: unknown },
 ): Promise<number> {
   if (typeof input.mapId !== "string" || !input.mapId || input.mapId.length > 100) throw new AppError("VALIDATION", "잘못된 요청입니다");
+  await requireAccess(db, userId, input.mapId, "edit");
   const moves = input.moves;
   if (!Array.isArray(moves) || !moves.length) throw new AppError("VALIDATION", "옮길 댓글이 없습니다");
   const seen = new Set<string>();
@@ -111,7 +112,6 @@ export async function moveComments(
   }
   for (const { to } of clean) if (seen.has(to)) throw new AppError("VALIDATION", "잘못된 요청입니다");
   if (seen.size > COMMENT_MOVE_MAX) throw new AppError("VALIDATION", "한 번에 옮길 수 있는 노드가 너무 많습니다");
-  await requireAccess(db, userId, input.mapId, "edit");
   const mapId = input.mapId;
   return db.transaction(async (tx) => {
     let moved = 0;

@@ -96,9 +96,13 @@ export type ReduceItem = { depth: number; text: string; ids: string[]; from: str
 /** Comments to move after a 가지 줄이기: every comment on a `from` node goes to `to`. */
 export type CommentMove = { to: string; from: string[] };
 
-/** The `통합: …` lines a survivor's note gains for the nodes merged into it. */
-function mergedNote(note: string, merged: TreeNode[]): string {
-  const lines: string[] = [];
+/**
+ * The `통합: …` lines a survivor's note gains: its own previous text (`ownText`, when the
+ * merge renames it; its note is already there, so not repeated), then every merged-away node
+ * with its link and note.
+ */
+function mergedNote(note: string, ownText: string | null, merged: TreeNode[]): string {
+  const lines: string[] = ownText === null ? [] : [`통합: ${norm(ownText) || "(빈 노드)"}`];
   for (const m of merged) {
     lines.push(`통합: ${norm(m.text) || "(빈 노드)"}${m.link ? ` (${m.link})` : ""}`);
     if (m.note.trim()) lines.push(m.note.trim());
@@ -160,8 +164,8 @@ export function applyReduce(doc: Y.Doc, branchId: string, items: ReduceItem[]): 
 
     for (const { survivor, text, merged } of merges) {
       const label = text || survivor.text;
-      const own = label !== survivor.text ? [survivor] : [];
-      updateNode(doc, survivor.id, { text: label, note: mergedNote(survivor.note, [...own, ...merged]) });
+      const ownText = label !== survivor.text ? survivor.text : null;
+      updateNode(doc, survivor.id, { text: label, note: mergedNote(survivor.note, ownText, merged) });
     }
 
     // Re-read the live tree: placing items moved nodes around. A merged-away node's children
