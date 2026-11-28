@@ -175,6 +175,13 @@ test("Q opens AI 가지 늘리기 ready; no request until Enter", async ({ page 
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
   expect(calls).toBe(0);
+  // Enter on 취소 activates 취소, never the call.
+  await page.keyboard.press("q");
+  await dialog.getByRole("button", { name: "취소" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  await page.waitForTimeout(300);
+  expect(calls).toBe(0);
 
   // Ctrl+Q too; then Enter starts the call.
   await page.keyboard.press("ControlOrMeta+q");
@@ -190,10 +197,12 @@ test("Q opens AI 가지 늘리기 ready; no request until Enter", async ({ page 
 test("Q with the Korean IME on (key Process, keyCode 229) still opens the ready dialog", async ({ page }) => {
   await openNewMap(page);
   await select(page, rootNode(page));
-  await page.evaluate(() => {
+  const keyCode = await page.evaluate(() => {
     const ev = new KeyboardEvent("keydown", { key: "Process", code: "KeyQ", keyCode: 229, bubbles: true, cancelable: true });
     (document.activeElement ?? document.body).dispatchEvent(ev);
+    return ev.keyCode;
   });
+  expect(keyCode).toBe(229); // the event really looks like an IME key
   await expect(page.getByRole("dialog", { name: "AI 가지 늘리기" }).getByTestId("ai-ready")).toBeVisible();
 });
 
@@ -217,7 +226,8 @@ test("W needs children; with children it opens 정리하기 ready; 실행 button
   await dialog.getByRole("button", { name: "실행" }).click();
   await expect(dialog.getByTestId("ai-ready")).toHaveCount(0);
   await expect.poll(() => calls).toBe(1);
-  await dialog.getByRole("button", { name: "취소" }).click();
+  // Focus stayed in the dialog after 실행 disappeared: Esc still closes it.
+  await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 
   // E (줄이기) is wired but not built yet: a toast, never a call.
@@ -354,4 +364,12 @@ test("Ctrl+C/V/X/A/F stay with the browser; held keys don't repeat commands", as
   });
   await page.waitForTimeout(300);
   await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // ...but its repeats are still claimed, so a held Shift+Tab can't move focus off the canvas.
+  const prevented = await page.evaluate(() => {
+    const ev = new KeyboardEvent("keydown", { key: "Tab", code: "Tab", shiftKey: true, repeat: true, bubbles: true, cancelable: true });
+    (document.activeElement ?? document.body).dispatchEvent(ev);
+    return ev.defaultPrevented;
+  });
+  expect(prevented).toBe(true);
 });

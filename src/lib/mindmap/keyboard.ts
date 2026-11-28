@@ -42,7 +42,7 @@ const NAV: Record<string, EditorCommand> = {
   ArrowLeft: "navLeft",
   ArrowRight: "navRight",
 };
-const REPEATABLE = new Set<EditorCommand>(["navUp", "navDown", "navLeft", "navRight"]);
+const REPEATABLE = new Set<EditorCommand>(["navUp", "navDown", "navLeft", "navRight", "undo", "redo"]);
 
 /** Letter shortcuts by physical key; the Latin `key` is only a fallback for events without `code`. */
 const LETTERS: [code: string, latin: string, cmd: EditorCommand][] = [
@@ -67,7 +67,7 @@ function isKey(e: KeyInput, code: string, latin: string): boolean {
  * Letters and punctuation match on `code`, so they work with the Korean IME on (its `key`
  * may be "Process" or a jamo). While an IME is composing nothing is a command: the Enter that
  * finishes a syllable must not also commit the text. A held key (`repeat`) only repeats arrow
- * navigation; one-shot commands (AI, delete, add…) never fire twice from one press.
+ * navigation and undo/redo; one-shot commands (AI, delete, add…) never fire twice from one press.
  * Ctrl+W/T/N belong to the browser and are never bound; neither are Ctrl+C/V/X/A/F.
  *
  * Edit mode only claims Enter (commit) and Escape (cancel); everything else, including

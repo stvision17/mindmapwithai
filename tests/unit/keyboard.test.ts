@@ -157,6 +157,8 @@ describe("resolveKey", () => {
     expect(resolveKey(c("KeyQ", "q", { repeat: true, ctrlKey: true }), "select")).toBeNull();
     expect(resolveKey(c("ArrowUp", "ArrowUp", { repeat: true, altKey: true }), "select")).toBeNull();
     expect(resolveKey(c("ArrowDown", "ArrowDown", { repeat: true }), "select")).toBe("navDown");
+    expect(resolveKey(c("KeyZ", "z", { repeat: true, ctrlKey: true }), "select")).toBe("undo");
+    expect(resolveKey(c("KeyY", "y", { repeat: true, ctrlKey: true }), "select")).toBe("redo");
   });
 
   it("new shortcuts are all null while composing and in edit mode", () => {

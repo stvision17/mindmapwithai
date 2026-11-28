@@ -548,20 +548,23 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       // No text field has focus here, so only a real composition counts: with the Korean IME
       // on, a plain letter arrives as key "Process" / keyCode 229 and must still be a shortcut
       // (resolveKey matches letters on `code`). The node's text field keeps the 229 check.
-      const cmd = resolveKey(
-        {
-          key: e.key,
-          code: e.code,
-          isComposing: e.isComposing,
-          shiftKey: e.shiftKey,
-          ctrlKey: e.ctrlKey,
-          metaKey: e.metaKey,
-          altKey: e.altKey,
-          repeat: e.repeat,
-        },
-        "select",
-      );
-      if (!cmd) return;
+      const input = {
+        key: e.key,
+        code: e.code,
+        isComposing: e.isComposing,
+        shiftKey: e.shiftKey,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey,
+        repeat: e.repeat,
+      };
+      const cmd = resolveKey(input, "select");
+      if (!cmd) {
+        // A held shortcut does nothing more, but its repeats stay ours: otherwise a held
+        // Shift+Tab moves focus off the canvas and a held Ctrl+E reaches the address bar.
+        if (e.repeat && resolveKey({ ...input, repeat: false }, "select")) e.preventDefault();
+        return;
+      }
       e.preventDefault();
       exec(cmd);
     };

@@ -109,6 +109,8 @@ export function AiPreviewDialog({
   }, [kind, mapId, nodeId, attempt]);
 
   const start = () => {
+    // 실행 / 다시 시도 unmount once clicked; keep focus in the dialog so Esc still closes it.
+    ref.current?.focus({ preventScroll: true });
     setState({ status: "loading" });
     setAttempt((a) => a + 1);
   };
