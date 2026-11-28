@@ -157,7 +157,7 @@ function useDocVersion(doc: Y.Doc): number {
   return v;
 }
 
-/** Root font size relative to 16px (the kids theme is larger), re-read once web fonts load. */
+/** Root font size relative to 16px, re-read once web fonts load. */
 function readTypeScale(): number {
   if (typeof document === "undefined") return 1;
   return (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16;
@@ -171,12 +171,9 @@ function useTypeScale(): { scale: number; fontsTick: number } {
     // Web fonts load lazily per glyph range; re-measure whenever more of them arrive.
     void document.fonts?.ready.then(bump);
     document.fonts?.addEventListener("loadingdone", bump);
-    const mo = new MutationObserver(bump);
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => {
       alive = false;
       document.fonts?.removeEventListener("loadingdone", bump);
-      mo.disconnect();
     };
   }, []);
   return s;

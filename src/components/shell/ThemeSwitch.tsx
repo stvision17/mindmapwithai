@@ -2,14 +2,15 @@
 
 import { useRef, useState, type KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
-import { Briefcase, Sparkles } from "lucide-react";
+import { Moon, Sun, SunMoon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type Theme = "default" | "kids";
+export type Theme = "white" | "dark" | "mix";
 
-const OPTIONS: { value: Theme; label: string; hint: string; Icon: typeof Briefcase }[] = [
-  { value: "default", label: "기본", hint: "차분하고 깔끔한 화면", Icon: Briefcase },
-  { value: "kids", label: "키즈", hint: "크고 둥글고 따뜻한 화면", Icon: Sparkles },
+const OPTIONS: { value: Theme; label: string; hint: string; Icon: typeof Sun }[] = [
+  { value: "white", label: "화이트", hint: "밝고 깔끔한 화면", Icon: Sun },
+  { value: "dark", label: "다크", hint: "어두워서 눈이 편한 화면", Icon: Moon },
+  { value: "mix", label: "믹스", hint: "어두운 캔버스에 연한 하늘색 메뉴", Icon: SunMoon },
 ];
 
 /** Applies the theme to <html> right away, then saves it to the user's profile. */
@@ -109,7 +110,7 @@ export function ThemeCards({ current }: { current: Theme }) {
   const { refs, onKeyDown } = useRovingKeys(theme, choose);
   return (
     <div>
-      <div role="radiogroup" aria-label="테마 선택" onKeyDown={onKeyDown} className="grid gap-3 sm:grid-cols-2">
+      <div role="radiogroup" aria-label="테마 선택" onKeyDown={onKeyDown} className="grid gap-3 sm:grid-cols-3">
         {OPTIONS.map(({ value, label, hint }, i) => {
           const on = theme === value;
           return (
