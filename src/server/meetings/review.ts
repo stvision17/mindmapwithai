@@ -44,7 +44,8 @@ export async function applyReview(
       const applies = action === "accept" || item.state === "accepted";
       if (applies) {
         if (!seg.text.includes(from)) throw new AppError("CONFLICT", "문장이 바뀌어서 적용할 수 없어요");
-        await tx.update(meetingSegment).set({ text: seg.text.replace(from, to) }).where(eq(meetingSegment.id, seg.id));
+        // a function replacement: `$&`, `$$`… in a suggestion are text, not patterns
+        await tx.update(meetingSegment).set({ text: seg.text.replace(from, () => to) }).where(eq(meetingSegment.id, seg.id));
       }
     }
     const updated = review.map((r, i) => (i === k ? { ...r, state: next } : r));

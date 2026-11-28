@@ -351,7 +351,8 @@ async function carryReview(db: DB, meetingId: string, review: ReviewItem[], segs
     if (!seg) continue;
     const text = texts.get(seg.id) ?? seg.text;
     if (item.kind === "fix" && item.state === "accepted" && item.suggestion) {
-      if (text.includes(item.original)) texts.set(seg.id, text.replace(item.original, item.suggestion));
+      const suggestion = item.suggestion;
+      if (text.includes(item.original)) texts.set(seg.id, text.replace(item.original, () => suggestion));
       else if (!text.includes(item.suggestion)) continue;
     } else if (!text.includes(item.original)) continue;
     kept.push({ ...item, segmentId: seg.id });
@@ -425,7 +426,8 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
         system: SYSTEM_PROMPTS.meeting_final,
         prompt,
         schema,
-        maxTokens: 32_000,
+        // like `document`: the client timeout is 120 s (a real-API smoke should confirm long parts finish)
+        maxTokens: 16_000,
       }),
     ) as Promise<z.infer<S>>;
 
