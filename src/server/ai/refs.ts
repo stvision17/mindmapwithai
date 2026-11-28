@@ -44,6 +44,16 @@ export function refOf(raw: string | null | undefined): string | null {
 }
 
 /**
+ * Removes the item's own `[nK]` tag when the model echoed it at the start of the text
+ * (unless the original label itself starts with it), so protocol text never reaches the map.
+ */
+export function stripRefEcho(text: string, ref: string, original: string): string {
+  const tag = `[${ref}]`;
+  if (!text.startsWith(tag) || original.startsWith(tag)) return text;
+  return text.slice(tag.length).trim();
+}
+
+/**
  * Checks that `used` names every ref of the branch exactly once: an unknown ref, a ref
  * used twice or a ref left out is rejected (nothing may be invented, duplicated or lost).
  */

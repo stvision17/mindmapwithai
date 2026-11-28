@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AppError } from "@/server/errors";
 import type { OrganizeItem } from "@/lib/mindmap/aiApply";
 import type { AiClient, AiEffort } from "./client";
-import { assertRefsCoverExactly, refOf, type BranchRefs } from "./refs";
+import { assertRefsCoverExactly, refOf, stripRefEcho, type BranchRefs } from "./refs";
 
 export type BranchFeature = "expand" | "organize" | "summarize" | "document";
 
@@ -42,7 +42,7 @@ export const SYSTEM_PROMPTS: Record<BranchFeature, string> = {
     "Return the branch's new children as a flat pre-order list of {depth, text, ref}, where depth 0 is a direct child of the branch.",
     "Group the items by meaning under new, short group labels where it helps; a group label has no ref. You may change nesting and order.",
     "Every original item must appear exactly once, with its own ref. Keep its text as it is, unless the label is needlessly long: then shorten it to a concise label with the same meaning (never empty, never longer than the original, no new facts).",
-    "Never drop, merge or duplicate items, and never reuse a ref.",
+    "Never drop, merge or duplicate items, and never reuse a ref. The text never contains the reference itself.",
     DATA_RULE,
   ].join("\n"),
   summarize: [
@@ -121,16 +121,17 @@ export async function organizeBranch(ai: AiClient, input: { refs: BranchRefs; mo
   for (const i of res.items) {
     const depth = Number.isFinite(i.depth) ? Math.max(0, Math.floor(i.depth)) : 0;
     const ref = refOf(i.ref);
-    const text = norm(i.text);
+    const said = norm(i.text);
     if (ref === null) {
       // A new group label; an empty one is dropped (it holds nothing of the user's).
-      if (text) raw.push({ depth, text: text.slice(0, MAX_TEXT) });
+      if (said) raw.push({ depth, text: said.slice(0, MAX_TEXT) });
       continue;
     }
     used.push(ref);
     const orig = b.get(ref);
     if (!orig) continue; // reported by the coverage check below
     const before = norm(orig.text);
+    const text = stripRefEcho(said, ref, before);
     // Kept as is unless it really got shorter: an empty or longer answer, or one that only
     // differs in spacing, leaves the original label (and adds no 원문 note).
     if (text && text !== before && text.length <= before.length) raw.push({ depth, text, id: orig.id, from: orig.text });

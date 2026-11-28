@@ -177,6 +177,22 @@ describe("branch functions", () => {
     ]);
   });
 
+  it("organizeBranch strips an echoed [nK] tag from the text", async () => {
+    const { refs, ids } = refsOf("- 가지\n  - 아주 길고 쓸데없이 장황한 이름\n  - 짧음\n  - [n3] 진짜 이름");
+    const ai = fakeAi(() => ({
+      items: [
+        { depth: 0, ref: "n1", text: "[n1] 짧은 이름" },
+        { depth: 0, ref: "n2", text: "[n2] 짧음" },
+        { depth: 0, ref: "n3", text: "[n3] 진짜 이름" }, // the user's own label starts with the tag
+      ],
+    }));
+    expect(await organizeBranch(ai.client, { refs })).toEqual([
+      { depth: 0, text: "짧은 이름", id: ids[0], from: "아주 길고 쓸데없이 장황한 이름" },
+      { depth: 0, text: "짧음", id: ids[1] },
+      { depth: 0, text: "[n3] 진짜 이름", id: ids[2] },
+    ]);
+  });
+
   it("organizeBranch cuts new group labels to 200 characters and drops empty ones", async () => {
     const { refs, ids } = refsOf("- 가지\n  - 하나");
     const ai = fakeAi(() => ({ items: [{ depth: 0, text: "묶".repeat(250) }, { depth: 0, text: "  " }, { depth: 1, ref: "n1", text: "하나" }] }));
