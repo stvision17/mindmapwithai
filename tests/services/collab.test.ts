@@ -390,6 +390,68 @@ describe("edit stamps", () => {
     expect(serverNode(keep)!.get("parentId")).not.toBe(branch);
   }, 20_000);
 
+  const bot = () => ({ userId: owner.id, kind: "ai" as const });
+
+  it("an editMap that only moves a human-stamped node leaves its stamp unchanged", async () => {
+    const a = env.connect(tokenFor(editor.id), mapId);
+    await synced(a);
+    const root = rootOf(a.doc);
+    const p = addChild(a.doc, root, "p");
+    const x = addChild(a.doc, root, "x");
+    await stampedBy(p, editor.id);
+    const before = await stampedBy(x, editor.id);
+    await env.handle.editMap(mapId, bot(), (doc) => moveNode(doc, x, p, 0));
+    expect(serverNode(x)!.get("parentId")).toBe(p);
+    expect(stampOf(serverNode(x))).toEqual(before);
+  }, 20_000);
+
+  it("an editMap that only moves an unstamped node leaves it unstamped", async () => {
+    const snap = new Y.Doc();
+    const root = initDoc(snap, "r");
+    const p = addChild(snap, root, "p");
+    const x = addChild(snap, root, "x");
+    await env.handle.replaceDocument(mapId, Y.encodeStateAsUpdate(snap));
+    await env.handle.editMap(mapId, bot(), (doc) => moveNode(doc, x, p, 0));
+    const [row] = await db.select({ ydoc: map.ydoc }).from(map).where(eq(map.id, mapId));
+    const stored = new Y.Doc();
+    Y.applyUpdate(stored, new Uint8Array(row.ydoc!));
+    expect(nodeOf(stored, x).get("parentId")).toBe(p);
+    expect(nodeOf(stored, x).has("editedBy")).toBe(false);
+    expect(nodeOf(stored, x).has("editedKind")).toBe(false);
+  }, 20_000);
+
+  it("an editMap that edits the text of a human node stamps it ai", async () => {
+    const a = env.connect(tokenFor(editor.id), mapId);
+    await synced(a);
+    const x = addChild(a.doc, rootOf(a.doc), "x");
+    await stampedBy(x, editor.id);
+    await env.handle.editMap(mapId, bot(), (doc) => updateNode(doc, x, { text: "claude" }));
+    expect(stampOf(serverNode(x))).toMatchObject({ editedBy: owner.id, editedKind: "ai" });
+  }, 20_000);
+
+  it("a stale aiMark (not set in the same transaction) does not make a human edit ai", async () => {
+    const snap = new Y.Doc();
+    const root = initDoc(snap, "r");
+    const x = addChild(snap, root, "x");
+    markAi(snap, x);
+    await env.handle.replaceDocument(mapId, Y.encodeStateAsUpdate(snap)); // unattributed: mark stays
+    const a = env.connect(tokenFor(editor.id), mapId);
+    await synced(a);
+    expect(nodeOf(a.doc, x).get(AI_MARK)).toBe(true);
+    updateNode(a.doc, x, { text: "사람" });
+    await stampedBy(x, editor.id, "human");
+    expect(serverNode(x)!.has(AI_MARK)).toBe(false);
+  }, 20_000);
+
+  it("editMap keeps the document warm, then it unloads after the debounced store", async () => {
+    expect(env.handle.hocuspocus.getDocumentsCount()).toBe(0);
+    await env.handle.editMap(mapId, bot(), (doc) => void addChild(doc, rootOf(doc), "one"));
+    expect(env.handle.hocuspocus.getDocumentsCount()).toBe(1);
+    await env.handle.editMap(mapId, bot(), (doc) => void addChild(doc, rootOf(doc), "two"));
+    expect(await storedTexts(db, mapId)).toEqual(expect.arrayContaining(["one", "two"]));
+    await waitFor(() => env.handle.hocuspocus.getDocumentsCount() === 0, 8000, "unloaded");
+  }, 20_000);
+
   it("version restore (replaceDocument) writes no stamps", async () => {
     const snap = new Y.Doc();
     const root = initDoc(snap, "restored");

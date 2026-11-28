@@ -9,14 +9,24 @@ export type EditActor = { userId: string; kind: EditKind };
 /** Keys whose change makes the stamper (re)stamp a node. */
 const TRIGGER_KEYS = new Set<string>([...STAMPED_KEYS, ...STAMP_KEYS, AI_MARK]);
 
+/** Keys whose change alone means "moved or re-grouped" (no content written). */
+const MOVE_KEYS = new Set<string>(["parentId", "order"]);
+
 /**
  * Writes a per-node edit stamp (`editedBy`, `editedKind`, `editedAt`) after every transaction
  * on `nodes` that `identify` attributes to an actor. A node is stamped when it was created
  * (or replaced), when one of `text`, `note`, `parentId`, `order` changed, or when a client
- * wrote or deleted a stamp key itself (a forge: it gets the writer's own stamp). Its kind is
- * the actor's, or "ai" when the node carries `aiMark` (which is then removed). Transactions
- * `identify` maps to null (document load, version restore, other server writes) and the
- * stamper's own writes are not stamped. The time is the server clock. Returns a detach.
+ * wrote or deleted a stamp key itself (a forge: it gets the writer's own stamp).
+ *
+ * Kind: the actor's, or "ai" when `aiMark` was set to true in this same transaction (a mark
+ * merely left on the node is stale and ignored). Any mark on a stamped node is removed.
+ * An ai actor (editMap) that only moved a node (`parentId`/`order`, node not created) whose
+ * stamp is not "ai" leaves the stamp alone, so a human or unstamped node stays protected
+ * and keeps its author (ruling R2).
+ *
+ * Transactions `identify` maps to null (document load, version restore, other server
+ * writes) and the stamper's own writes are not stamped. The time is the server clock.
+ * Returns a detach.
  */
 export function installStamper(
   doc: Y.Doc,
@@ -30,37 +40,47 @@ export function installStamper(
     try {
       const actor = identify(tr.origin);
       if (!actor) return;
-      const ids = new Set<string>();
+      const created = new Set<string>();
+      const changed = new Map<string, Set<string>>(); // node id -> trigger keys changed
+      const touch = (id: string, key: string) => {
+        if (!TRIGGER_KEYS.has(key)) return;
+        let keys = changed.get(id);
+        if (!keys) changed.set(id, (keys = new Set()));
+        keys.add(key);
+      };
       for (const event of events) {
         const path = event.path;
         if (path.length === 0) {
           // the nodes map itself: added or replaced nodes
-          for (const [key, change] of event.changes.keys) if (change.action !== "delete") ids.add(key);
+          for (const [key, change] of event.changes.keys) if (change.action !== "delete") created.add(key);
           continue;
         }
         const id = path[0];
         if (typeof id !== "string") continue;
         if (path.length === 1) {
-          for (const key of event.changes.keys.keys()) {
-            if (TRIGGER_KEYS.has(key)) {
-              ids.add(id);
-              break;
-            }
-          }
-        } else if (typeof path[1] === "string" && TRIGGER_KEYS.has(path[1])) {
-          ids.add(id); // a nested type under a stamped key (e.g. a Y.Text) changed
+          for (const key of event.changes.keys.keys()) touch(id, key);
+        } else if (typeof path[1] === "string") {
+          touch(id, path[1]); // a nested type under a key (e.g. a Y.Text) changed
         }
       }
+      const ids = new Set<string>([...created, ...changed.keys()]);
       if (!ids.size) return;
       const at = now();
       doc.transact(() => {
         for (const id of ids) {
           const m = nodes.get(id);
           if (!(m instanceof Y.Map)) continue;
+          const isNew = created.has(id);
+          const keys = changed.get(id) ?? new Set<string>();
+          if (actor.kind === "ai" && !isNew && [...keys].every((k) => MOVE_KEYS.has(k)) && m.get("editedKind") !== "ai") {
+            continue; // R2: a server AI only moved a human/unstamped node
+          }
+          // A created node's keys were all written in this transaction, so its mark is fresh.
           // Accepted (review M2): a client that went offline after an AI apply and reconnects
-          // still carries aiMark, so its merge stamps those nodes ai even if a later offline
-          // edit by a person touched them in the same sync.
-          const kind: EditKind = actor.kind === "ai" || m.get(AI_MARK) === true ? "ai" : "human";
+          // sends the mark in the same sync, so those nodes are stamped ai even if a later
+          // offline edit by a person touched them.
+          const freshMark = (isNew || keys.has(AI_MARK)) && m.get(AI_MARK) === true;
+          const kind: EditKind = actor.kind === "ai" || freshMark ? "ai" : "human";
           m.set("editedBy", actor.userId);
           m.set("editedKind", kind);
           m.set("editedAt", at);
