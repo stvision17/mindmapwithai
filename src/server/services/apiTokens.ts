@@ -7,6 +7,8 @@ import { AppError } from "@/server/errors";
 export const MAX_TOKENS_PER_USER = 5;
 const TOUCH_INTERVAL_MS = 60_000;
 const PREFIX_LEN = 8;
+/** "smm_" + 32 bytes base64url (43 chars). */
+const TOKEN_LEN = 4 + 43;
 
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
@@ -63,7 +65,7 @@ export async function deleteToken(db: DB, userId: string, id: string): Promise<v
 
 /** Looks the token up by hash on every call (no cache) so revocation and bans take effect at once. */
 export async function resolveToken(db: DB, token: string): Promise<{ tokenId: string; userId: string } | null> {
-  if (typeof token !== "string" || !token) return null;
+  if (typeof token !== "string" || !token.startsWith("smm_") || token.length !== TOKEN_LEN) return null;
   const [row] = await db
     .select({
       tokenId: apiToken.id,
