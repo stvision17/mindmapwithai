@@ -306,6 +306,8 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
   async function editMap(mapId: string, actor: { userId: string; kind: "ai" }, fn: (doc: Y.Doc) => void): Promise<void> {
     const name = docName(mapId);
     const direct = await hocuspocus.openDirectConnection(name, { actor });
+    // onChange only sees context.userId; credit the actor so store() records the edit
+    stateOf(name).editors.add(actor.userId);
     try {
       await direct.transact((doc) => fn(doc));
       // the stamper wrote its stamps synchronously after the transaction; persist both now
