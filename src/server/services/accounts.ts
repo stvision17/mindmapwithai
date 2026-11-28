@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { and, count, desc, eq, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { account, session, user } from "@/server/db/schema";
+import { account, apiToken, session, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitUserBanned, emitUserRevoked } from "@/server/events";
+import { BOT_USERNAME } from "@/server/services/bot";
 import { ensurePersonalProject } from "@/server/services/projects";
 import { consumeSignupInvite, isSignupInviteValid } from "@/server/services/invites";
 import { internalEmail, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, USERNAME_RE, type Auth } from "@/server/auth/auth";
@@ -109,6 +110,10 @@ export function maxPendingAccounts(): number {
 }
 
 export async function signUp(db: DB, auth: Auth, input: SignUpInput, o: { maxPending?: number } = {}) {
+  // The bot account name is reserved; only the create-bot script (createActiveUser) may use it.
+  if (typeof input.username === "string" && input.username === BOT_USERNAME) {
+    throw new AppError("USERNAME_TAKEN", "이미 사용 중인 아이디입니다");
+  }
   const token = input.inviteToken?.trim();
   if (!token) {
     validate(input);
@@ -167,6 +172,7 @@ export async function changeOwnPassword(
   await db
     .delete(session)
     .where(keepSessionId ? and(eq(session.userId, userId), ne(session.id, keepSessionId)) : eq(session.userId, userId));
+  await db.delete(apiToken).where(eq(apiToken.userId, userId));
 }
 
 // ---- admin ----------------------------------------------------------------
@@ -264,6 +270,7 @@ export async function resetPassword(
   if (!res.length) throw new AppError("NOT_FOUND", "비밀번호 계정을 찾을 수 없습니다");
   await db.update(user).set({ mustChangePassword: true }).where(eq(user.id, userId));
   await db.delete(session).where(eq(session.userId, userId));
+  await db.delete(apiToken).where(eq(apiToken.userId, userId));
   emitUserRevoked(userId);
   return { tempPassword };
 }
@@ -284,6 +291,7 @@ export async function setBanned(
     .where(eq(user.id, userId));
   if (banned) {
     await db.delete(session).where(eq(session.userId, userId));
+    await db.delete(apiToken).where(eq(apiToken.userId, userId));
     emitUserBanned(userId);
   }
 }

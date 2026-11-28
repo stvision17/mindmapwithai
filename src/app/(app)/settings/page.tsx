@@ -4,17 +4,25 @@ import { KeyRound } from "lucide-react";
 import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
 import { getProfile } from "@/server/services/accounts";
+import { listTokens } from "@/server/services/apiTokens";
 import { Panel } from "@/components/ui/card";
 import { buttonVariants } from "@/components/ui/button";
 import { ThemeCards } from "@/components/shell/ThemeSwitch";
 import { ProfileForm } from "./ProfileForm";
+import { TokensSection } from "./TokensSection";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "내 설정" };
 
 export default async function MySettingsPage() {
   const me = await requireUser(await headers());
-  const profile = await getProfile(getRuntime().db, me.id);
+  const db = getRuntime().db;
+  const profile = await getProfile(db, me.id);
+  const tokens = (await listTokens(db, me.id)).map((t) => ({
+    ...t,
+    createdAt: t.createdAt.toISOString(),
+    lastUsedAt: t.lastUsedAt?.toISOString() ?? null,
+  }));
   return (
     <div className="space-y-6">
       <header>
@@ -28,6 +36,9 @@ export default async function MySettingsPage() {
           </Panel>
           <Panel title="화면 테마" description="나에게만 적용돼요. 상단 바에서도 바로 바꿀 수 있어요.">
             <ThemeCards current={profile.theme} />
+          </Panel>
+          <Panel title="Claude CLI 연결">
+            <TokensSection tokens={tokens} />
           </Panel>
         </div>
         <Panel title="계정">

@@ -253,3 +253,24 @@ export const meetingReport = pgTable("meeting_report", {
   review: jsonb("review").$type<Record<string, unknown>[]>().default([]).notNull(),
   updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
 });
+
+// ---- Personal API tokens (Claude CLI / MCP) ----
+export const apiToken = pgTable("api_token", {
+  id: id(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  /** sha-256 hex of the token; the token itself is never stored. */
+  tokenHash: text("token_hash").notNull().unique(),
+  /** First characters of the token, for recognising it in the list. */
+  prefix: text("prefix").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  lastUsedAt: timestamp("last_used_at"),
+}, (t) => [index("api_token_user_idx").on(t.userId)]);
+
+/** What an MCP token last read of a map (outline), used to diff later reads. */
+export const mcpSnapshot = pgTable("mcp_snapshot", {
+  tokenId: text("token_id").notNull().references(() => apiToken.id, { onDelete: "cascade" }),
+  mapId: text("map_id").notNull().references(() => map.id, { onDelete: "cascade" }),
+  outline: jsonb("outline").$type<unknown>().notNull(),
+  readAt: timestamp("read_at").defaultNow().notNull(),
+}, (t) => [primaryKey({ columns: [t.tokenId, t.mapId] })]);
