@@ -10,6 +10,7 @@ import { createMap } from "@/server/services/maps";
 import { createActiveUser, resetPassword } from "@/server/services/accounts";
 import { removeMember, setMemberRole, softDeleteProject } from "@/server/services/projects";
 import { AI_MARK, addChild, initDoc, markAi, moveNode, reorderSibling, updateNode } from "@/lib/mindmap/doc";
+import { applyOrganize } from "@/lib/mindmap/aiApply";
 import { createTestDb } from "../helpers/testDb";
 import { createProjectFor, createUser } from "../helpers/fixtures";
 import { TEST_SECRET, rootOf, startCollab, storedTexts, waitFor, type CollabTestEnv } from "../helpers/collab";
@@ -332,6 +333,61 @@ describe("edit stamps", () => {
     expect(Math.abs((n.get("editedAt") as number) - Date.now())).toBeLessThan(2000);
     expect(nodeOf(stored, rootOf(stored)).has("editedBy")).toBe(false);
     await waitFor(() => env.handle.hocuspocus.getDocumentsCount() === 0, 8000, "unloaded");
+  }, 20_000);
+
+  it("a plain sibling swap stamps only the moved node", async () => {
+    const a = env.connect(tokenFor(editor.id), mapId);
+    const b = env.connect(tokenFor(owner.id), mapId);
+    await synced(a);
+    await synced(b);
+    const root = rootOf(a.doc);
+    const x = addChild(a.doc, root, "x");
+    const y = addChild(a.doc, root, "y");
+    const before = await stampedBy(y, editor.id);
+    await stampedBy(x, editor.id);
+    await waitFor(() => nodeOf(b.doc, y)?.get("editedBy") === editor.id, 8000, "y at b");
+    expect(reorderSibling(b.doc, x, 1)).toBe(true);
+    await stampedBy(x, owner.id);
+    expect(stampOf(serverNode(y))).toEqual(before);
+    const order = (id: string) => serverNode(id)!.get("order") as number;
+    expect(order(x)).toBeGreaterThan(order(y));
+  }, 20_000);
+
+  it("a client editing the text of an ai-stamped node makes it human", async () => {
+    const a = env.connect(tokenFor(editor.id), mapId);
+    const b = env.connect(tokenFor(owner.id), mapId);
+    await synced(a);
+    await synced(b);
+    let id = "";
+    a.doc.transact(() => {
+      id = addChild(a.doc, rootOf(a.doc), "ai-idea");
+      markAi(a.doc, id);
+    });
+    await stampedBy(id, editor.id, "ai");
+    await waitFor(() => nodeOf(b.doc, id)?.get("editedKind") === "ai", 8000, "ai stamp at b");
+    updateNode(b.doc, id, { text: "사람이 고침" });
+    await stampedBy(id, owner.id, "human");
+  }, 20_000);
+
+  it("organize applied by a client: re-grouped nodes stay human, relabelled ones become ai", async () => {
+    const a = env.connect(tokenFor(editor.id), mapId);
+    const b = env.connect(tokenFor(owner.id), mapId);
+    await synced(a);
+    await synced(b);
+    const branch = addChild(a.doc, rootOf(a.doc), "branch");
+    const keep = addChild(a.doc, branch, "keep");
+    const long = addChild(a.doc, branch, "아주 긴 이름");
+    await stampedBy(long, editor.id);
+    await waitFor(() => nodeOf(b.doc, long)?.get("editedBy") === editor.id, 8000, "nodes at b");
+    applyOrganize(b.doc, branch, [
+      { depth: 0, text: "group" },
+      { depth: 1, text: "keep", id: keep },
+      { depth: 1, text: "긴 이름", id: long, from: "아주 긴 이름" },
+    ]);
+    await stampedBy(long, owner.id, "ai");
+    const k = await stampedBy(keep, owner.id, "human");
+    expect(k.editedKind).toBe("human");
+    expect(serverNode(keep)!.get("parentId")).not.toBe(branch);
   }, 20_000);
 
   it("version restore (replaceDocument) writes no stamps", async () => {

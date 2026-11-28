@@ -286,33 +286,31 @@ describe("AI apply marks the nodes it writes (aiMark)", () => {
     expect(marked(doc)).toEqual(new Set(ids));
   });
 
-  it("applyOrganize marks placed and new nodes, not the branch or skipped/unseen ones", () => {
-    const doc = docOf("- r\n  - b\n    - x\n    - y\n    - z");
+  it("applyOrganize marks relabelled and new nodes only; re-grouped, skipped and unseen nodes stay unmarked", () => {
+    const doc = docOf("- r\n  - b\n    - x\n    - 아주 긴 이름\n    - z");
     const b = at(doc, 0);
-    const [x, y, z] = b.children.map((c) => c.id);
+    const [x, y] = b.children.map((c) => c.id);
     applyOrganize(doc, b.id, [
       { depth: 0, text: "group" },
       { depth: 1, text: "x", id: x },
-      { depth: 1, text: "y", id: y },
+      { depth: 1, text: "긴 이름", id: y, from: "아주 긴 이름" },
       { depth: 0, text: "gone", id: "missing" },
     ]);
     const group = at(doc, 0).children.find((c) => c.text === "group")!.id;
-    const m = marked(doc);
-    expect(m).toEqual(new Set([group, x, y]));
-    expect(m.has(z)).toBe(false);
-    expect(m.has(b.id)).toBe(false);
+    expect(getTree(doc).children[0].children.find((c) => c.id === group)!.children.map((c) => c.id)).toEqual([x, y]);
+    expect(marked(doc)).toEqual(new Set([group, y]));
   });
 
-  it("applyReduce marks survivors and moved children, not the branch", () => {
-    const doc = docOf("- r\n  - b\n    - 가\n      - 가1\n    - 나\n      - 나1\n    - 다");
+  it("applyReduce marks merge survivors only, not moved children, plain survivors or the branch", () => {
+    const doc = docOf("- r\n  - b\n    - 가\n      - 가1\n    - 나\n      - 나1\n    - 다\n    - 라");
     const b = at(doc, 0);
-    const [ga, na, da] = b.children.map((c) => c.id);
+    const [ga, na, , ra] = b.children.map((c) => c.id);
     const na1 = at(doc, 0, 1, 0).id;
-    applyReduce(doc, b.id, [{ depth: 0, text: "가나", ids: [ga, na], from: ["가", "나"] }]);
-    const m = marked(doc);
-    expect(m.has(ga)).toBe(true);
-    expect(m.has(na1)).toBe(true);
-    expect(m.has(b.id)).toBe(false);
-    expect(m.has(da)).toBe(false);
+    applyReduce(doc, b.id, [
+      { depth: 0, text: "가나", ids: [ga, na], from: ["가", "나"] },
+      { depth: 0, text: "라", ids: [ra], from: ["라"] },
+    ]);
+    expect(marked(doc)).toEqual(new Set([ga]));
+    expect(getTree(doc).children[0].children.find((c) => c.id === ga)!.children.map((c) => c.id)).toContain(na1);
   });
 });

@@ -289,6 +289,14 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
     }
   }
 
+  /**
+   * Edits the map as a server-side actor; see CollabHandle.editMap.
+   *
+   * WARNING: Yjs has no rollback. If `fn` throws partway, the writes it already made stay in
+   * the live document, reach connected clients and are persisted (`disconnect()` runs the
+   * store hooks). Callers must validate everything (ids, sizes, permissions) before the
+   * first write, and `fn` must not throw after writing.
+   */
   async function editMap(mapId: string, actor: { userId: string; kind: "ai" }, fn: (doc: Y.Doc) => void): Promise<void> {
     const name = docName(mapId);
     const direct = await hocuspocus.openDirectConnection(name, { actor });

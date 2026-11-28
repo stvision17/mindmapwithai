@@ -10,8 +10,10 @@ export type ExpandIdea = { text: string; link?: string };
 /**
  * 가지 늘리기: adds each idea as a child of `parentId`, in order. A link is set only when it
  * is http(s) (checked again here: the result came through the browser). Call inside one
- * transaction. Every node it writes gets the AI mark (src/lib/mindmap/doc.ts AI_MARK); the
- * same holds for applyOrganize and applyReduce.
+ * transaction. Every new node gets the AI mark (src/lib/mindmap/doc.ts AI_MARK). In all three
+ * apply functions only nodes the AI created or whose text/note it wrote are marked; a node
+ * that is only moved or re-grouped is not, so the server stamps it human and it stays
+ * protected.
  */
 export function applyExpand(doc: Y.Doc, parentId: string, ideas: (string | ExpandIdea)[]): string[] {
   const ids: string[] = [];
@@ -85,6 +87,7 @@ export function applyOrganize(doc: Y.Doc, branchId: string, items: OrganizeItem[
         moveNode(doc, item.id, parentId, Number.MAX_SAFE_INTEGER);
         if (item.from !== undefined && item.text && item.text !== live.text && norm(live.text) === norm(item.from)) {
           updateNode(doc, item.id, { text: item.text, note: withOriginal(live.note, live.text) });
+          markAi(doc, item.id); // relabelled; a node only re-grouped keeps a human stamp
         }
         id = item.id;
       } else {
@@ -94,8 +97,8 @@ export function applyOrganize(doc: Y.Doc, branchId: string, items: OrganizeItem[
           continue;
         }
         id = addChild(doc, parentId, text);
+        markAi(doc, id);
       }
-      markAi(doc, id); // moved, relabelled or new
       placed.add(id);
       stack.push(id);
     }
@@ -174,7 +177,6 @@ export function applyReduce(doc: Y.Doc, branchId: string, items: ReduceItem[]): 
       for (const id of live) used.add(id);
       const [sid, ...rest] = live;
       moveNode(doc, sid, parentId, Number.MAX_SAFE_INTEGER);
-      markAi(doc, sid);
       for (const id of rest) survivorOf.set(id, sid);
       if (rest.length) merges.push({ survivor: inside.get(sid)!, text: norm(item.text), merged: rest.map((id) => inside.get(id)!) });
       stack.push(sid);
@@ -184,6 +186,7 @@ export function applyReduce(doc: Y.Doc, branchId: string, items: ReduceItem[]): 
       const label = text || survivor.text;
       const ownText = label !== survivor.text ? survivor.text : null;
       updateNode(doc, survivor.id, { text: label, note: mergedNote(survivor.note, ownText, merged) });
+      markAi(doc, survivor.id);
     }
 
     // Re-read the live tree: placing items moved nodes around. A merged-away node's children
@@ -197,10 +200,7 @@ export function applyReduce(doc: Y.Doc, branchId: string, items: ReduceItem[]): 
     index(tree);
     for (const [gone, sid] of survivorOf) {
       for (const c of byId.get(gone)?.children ?? []) {
-        if (!survivorOf.has(c.id)) {
-          moveNode(doc, c.id, sid, Number.MAX_SAFE_INTEGER);
-          markAi(doc, c.id);
-        }
+        if (!survivorOf.has(c.id)) moveNode(doc, c.id, sid, Number.MAX_SAFE_INTEGER);
       }
     }
     for (const gone of survivorOf.keys()) {

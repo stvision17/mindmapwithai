@@ -57,6 +57,9 @@ export function installStamper(
         for (const id of ids) {
           const m = nodes.get(id);
           if (!(m instanceof Y.Map)) continue;
+          // Accepted (review M2): a client that went offline after an AI apply and reconnects
+          // still carries aiMark, so its merge stamps those nodes ai even if a later offline
+          // edit by a person touched them in the same sync.
           const kind: EditKind = actor.kind === "ai" || m.get(AI_MARK) === true ? "ai" : "human";
           m.set("editedBy", actor.userId);
           m.set("editedKind", kind);
