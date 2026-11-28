@@ -181,7 +181,6 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let socket: SocketLike | null = null;
   let ready = false; // socket open and hello received
   let everHello = false;
-  let serverFinished = false;
   let attempt = 0;
   let reconnectTimer: unknown = null;
   let tickTimer: unknown = null;
@@ -388,7 +387,6 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     attempt = 0;
     const serverNext = typeof m.nextSeq === "number" ? m.nextSeq : 0;
     const finished = m.mode === "finished";
-    serverFinished = finished;
     if (!everHello) {
       for (const s of await q.pendingSeqs(id)) {
         pendingSeqs.add(s);
@@ -594,12 +592,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   async function complete(toIdle = false) {
     const ws = socket;
-    if (pendingSeqs.size === 0) {
-      try {
-        await (await getQueue()).clear(id);
-      } catch (e) {
-        console.warn("[recorder] queue clear", e);
-      }
+    try {
+      // decided from the store, not memory: another tab may have queued chunks this one never loaded
+      const q = await getQueue();
+      if ((await q.pendingSeqs(id)).length === 0) await q.clear(id);
+    } catch (e) {
+      console.warn("[recorder] queue clear", e);
     }
     stopAll();
     ws?.close(1000, "DONE");
@@ -685,15 +683,9 @@ export function createRecorder(deps: RecorderDeps): Recorder {
 
   return {
     start() {
-      if (active && mode === "upload" && !finishWanted && !capturing) {
-        // resend of an earlier session still running: record on the same connection
-        mode = "capture";
-        if (!everHello) return new Promise<void>((resolve) => (startWaiter = { resolve })); // first hello starts capture
-        if (!ready || serverFinished) return Promise.resolve();
-        return beginCapture().then(() => {
-          emit();
-          scheduleTick();
-        });
+      if (active && mode === "upload" && !finishWanted) {
+        // an upload-only resend is running: let it end, then start recording on a fresh connection
+        return new Promise<void>((resolve) => stopWaiters.push(resolve)).then(() => begin("capture"));
       }
       return begin("capture");
     },

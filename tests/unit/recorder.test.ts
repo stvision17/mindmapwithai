@@ -450,6 +450,44 @@ describe("meeting recorder", () => {
     expect(h.sockets).toHaveLength(3);
   });
 
+  it("finish is resent on the same socket after 30 s without ended", async () => {
+    const h = await harness();
+    rec = h.rec;
+    const s = await started(h);
+    const done = h.rec.finish();
+    await until(() => s.texts().length === 1, "first finish");
+    await h.clock.advance(20_000);
+    expect(s.texts()).toHaveLength(1); // ended can take ~25 s
+    await h.clock.advance(11_000);
+    expect(s.texts()).toEqual(["finish", "finish"]);
+    s.msg({ type: "stop", reason: "ended", lastSeq: -1, missing: [] });
+    await done;
+    expect(h.sockets).toHaveLength(1);
+  });
+
+  it("start during an upload-only resend waits for it, then records on a new connection", async () => {
+    const q = await openChunkQueue();
+    await q.put("m1", 0, new Uint8Array(CHUNK_BYTES).buffer);
+    const h = await harness({ queue: q });
+    rec = h.rec;
+    const resent = h.rec.resend();
+    const s = await until(() => h.sockets[0], "upload socket");
+    s.hello(0);
+    const recording = h.rec.start();
+    await until(() => s.frames().length === 1, "pending sent");
+    expect(h.captureStarts).toBe(0);
+    s.ackAll();
+    await resent;
+    const s2 = await until(() => h.sockets[1], "recording socket");
+    s2.hello(1);
+    await recording;
+    expect(h.captureStarts).toBe(1);
+    expect(h.rec.getSnapshot().state).toBe("recording");
+    h.chunk();
+    await until(() => s2.frames().length === 1, "new chunk");
+    expect(s2.frames()).toEqual([1]);
+  });
+
   it("late chunks after ended get one more finish, then close", async () => {
     const h = await harness();
     rec = h.rec;
