@@ -335,6 +335,19 @@ describe("edit stamps", () => {
     await waitFor(() => env.handle.hocuspocus.getDocumentsCount() === 0, 8000, "unloaded");
   }, 20_000);
 
+  it("editMap records edit activity and bumps updatedAt for the actor", async () => {
+    const [before] = await db.select({ u: map.updatedAt }).from(map).where(eq(map.id, mapId));
+    await new Promise((r) => setTimeout(r, 20));
+    await env.handle.editMap(mapId, { userId: editor.id, kind: "ai" }, (doc) => void addChild(doc, rootOf(doc), "act"));
+    const [after] = await db.select({ u: map.updatedAt }).from(map).where(eq(map.id, mapId));
+    expect(after.u.getTime()).toBeGreaterThan(before.u.getTime());
+    const rows = await db
+      .select()
+      .from(mapActivity)
+      .where(and(eq(mapActivity.mapId, mapId), eq(mapActivity.userId, editor.id), eq(mapActivity.kind, "edited")));
+    expect(rows).toHaveLength(1);
+  }, 20_000);
+
   it("a plain sibling swap stamps only the moved node", async () => {
     const a = env.connect(tokenFor(editor.id), mapId);
     const b = env.connect(tokenFor(owner.id), mapId);

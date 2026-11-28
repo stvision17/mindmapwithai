@@ -10,7 +10,7 @@ import type { DB } from "@/server/db/client";
 import { map, mapVersion, project, projectMember } from "@/server/db/schema";
 import { createAuth } from "@/server/auth/auth";
 import { createMap } from "@/server/services/maps";
-import { issueToken } from "@/server/services/apiTokens";
+import { deleteToken, issueToken } from "@/server/services/apiTokens";
 import { addChild, addChildWithOrder, getTree, updateNode, type TreeNode } from "@/lib/mindmap/doc";
 import { MAX_MAP_NODES } from "@/server/mcp/mapOps";
 import { createMcpHandler, isMcpRequest } from "@/server/mcp/handler";
@@ -114,6 +114,13 @@ describe("/mcp transport guards", () => {
     expect(bad.status).toBe(401);
     const basic = await rawPost({ authorization: "Basic abc" });
     expect(basic.status).toBe(401);
+  });
+
+  it("401 on the next call once the token is deleted", async () => {
+    const { id, token } = await issueToken(db, editor.id, "tmp");
+    expect((await rawPost({ authorization: `Bearer ${token}` })).status).toBe(200);
+    await deleteToken(db, editor.id, id);
+    expect((await rawPost({ authorization: `Bearer ${token}` })).status).toBe(401);
   });
 
   it("403 when the request carries an Origin header", async () => {
