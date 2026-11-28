@@ -265,14 +265,61 @@ export async function setStatus(
   await db.update(meeting).set(set).where(eq(meeting.id, id));
 }
 
-/** Replaces a meeting's final transcript atomically; a new diarization renumbers speakers, so the speaker map is cleared. */
+type Span = { startMs: number; endMs: number; speaker?: number | null };
+
+/** Share of a new speaker's talk time (inside the old audio span) that must overlap one old speaker to inherit its name. */
+export const SPEAKER_CARRY_SHARE = 0.5;
+
+/**
+ * R16a: a new diarization renumbers speakers, so names are carried by time overlap. For each new speaker the
+ * old speaker it overlaps most (ms) gives its name, but only when that overlap is ≥ SPEAKER_CARRY_SHARE of the
+ * new speaker's talk time inside the old segments' span; otherwise it stays unnamed. Many-to-one is allowed.
+ */
+export function carrySpeakerNames(old: Span[], oldMap: Record<string, string>, next: Span[]): Record<string, string> {
+  if (!old.length || !Object.keys(oldMap).length) return {};
+  const spanStart = Math.min(...old.map((o) => o.startMs));
+  const spanEnd = Math.max(...old.map((o) => o.endMs));
+  const named = old.filter((o) => Number.isInteger(o.speaker) && oldMap[String(o.speaker)]);
+  const out: Record<string, string> = {};
+  const speakers = new Set(next.map((g) => g.speaker).filter((x): x is number => Number.isInteger(x)));
+  for (const sp of speakers) {
+    const mine = next.filter((g) => g.speaker === sp);
+    let talk = 0;
+    for (const g of mine) talk += Math.max(0, Math.min(g.endMs, spanEnd) - Math.max(g.startMs, spanStart));
+    if (talk <= 0) continue;
+    const overlap = new Map<number, number>();
+    for (const g of mine) {
+      for (const o of named) {
+        const x = Math.min(g.endMs, o.endMs) - Math.max(g.startMs, o.startMs);
+        if (x > 0) overlap.set(o.speaker!, (overlap.get(o.speaker!) ?? 0) + x);
+      }
+    }
+    let best: number | null = null;
+    let bestMs = 0;
+    for (const [o, ms] of overlap) if (ms > bestMs) [best, bestMs] = [o, ms];
+    if (best !== null && bestMs >= SPEAKER_CARRY_SHARE * talk) out[String(sp)] = oldMap[String(best)];
+  }
+  return out;
+}
+
+/**
+ * Replaces a meeting's final transcript atomically. A new diarization renumbers speakers, so the speaker map is
+ * rebuilt in the same transaction from the old one by time overlap (carrySpeakerNames).
+ */
 export async function replaceFinalSegments(
   db: DB,
   meetingId: string,
   segments: { startMs: number; endMs: number; text: string; speaker?: number | null }[],
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    await tx.delete(meetingSegment).where(and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, "final")));
+    const finalOf = and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, "final"));
+    const old = await tx
+      .select({ startMs: meetingSegment.startMs, endMs: meetingSegment.endMs, speaker: meetingSegment.speaker })
+      .from(meetingSegment)
+      .where(finalOf);
+    const [cur] = await tx.select({ speakerMap: meeting.speakerMap }).from(meeting).where(eq(meeting.id, meetingId));
+    const speakerMap = carrySpeakerNames(old, cur?.speakerMap ?? {}, segments);
+    await tx.delete(meetingSegment).where(finalOf);
     if (segments.length) {
       await tx.insert(meetingSegment).values(
         segments.map((g, seq) => ({
@@ -281,7 +328,7 @@ export async function replaceFinalSegments(
         })),
       );
     }
-    await tx.update(meeting).set({ speakerMap: {} }).where(eq(meeting.id, meetingId));
+    await tx.update(meeting).set({ speakerMap }).where(eq(meeting.id, meetingId));
   });
 }
 

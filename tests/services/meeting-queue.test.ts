@@ -7,7 +7,8 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { meeting, meetingSegment, projectMember } from "@/server/db/schema";
 import {
-  createMeeting, deleteMeeting, JOB_FAILED_MESSAGE, REPORT_FAILED_MESSAGE, requestTranscription, STT_DOWN_MESSAGE,
+  carrySpeakerNames, createMeeting, deleteMeeting, JOB_FAILED_MESSAGE, REPORT_FAILED_MESSAGE, replaceFinalSegments,
+  requestTranscription, STT_DOWN_MESSAGE,
 } from "@/server/meetings/service";
 import { startMeetingQueue } from "@/server/meetings/queue";
 import { ASSEMBLY_RETRY_ERROR, createMeetingAudioServer, type MeetingAudioHandle } from "@/server/meetings/audio-socket";
@@ -132,6 +133,27 @@ function flakyDb(n: number): DB {
         return () => {
           left -= 1;
           throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" });
+        };
+      }
+      return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+    },
+  }) as DB;
+}
+
+/** Calls `onDone` right before any `update ... set({ status: "done" })` reaches the DB. */
+function hookDone(onDone: () => void): DB {
+  return new Proxy(db, {
+    get(t, p) {
+      const v = Reflect.get(t, p) as unknown;
+      if (p === "update") {
+        return (tbl: Parameters<DB["update"]>[0]) => {
+          const b = t.update(tbl);
+          const set = b.set.bind(b);
+          (b as { set: unknown }).set = (vals: Record<string, unknown>) => {
+            if (vals?.status === "done") onDone();
+            return set(vals as never);
+          };
+          return b;
         };
       }
       return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
@@ -423,6 +445,55 @@ describe("meeting final-pass queue", () => {
     await statusOf(id, "done");
   });
 
+  it("a failed re-run keeps a finished meeting done with the note (R16b)", async () => {
+    const { stt, ctl } = ctlStt({ autoDone: false });
+    const id = await queuedMeeting({ status: "done" });
+    await db.insert(meetingSegment).values({ meetingId: id, kind: "final", seq: 0, startMs: 0, endMs: 1000, text: "옛 최종", speaker: 0 });
+    start(stt);
+    await requestTranscription(db, owner, id);
+    await waitFor(() => ctl.starts.length === 1, 8000, "job");
+    ctl.finish({ state: "failed", progress: 5, error: "raw boom" });
+    await waitFor(async () => (await row(id)).error === JOB_FAILED_MESSAGE, 8000, "note");
+    expect((await row(id)).status).toBe("done");
+    expect((await segs(id, "final")).map((g) => g.text)).toEqual(["옛 최종"]);
+  });
+
+  it("a job with no progress for 30 min is given up and the next meeting runs (I-1)", async () => {
+    let clock = Date.UTC(2026, 10, 29, 3, 0, 0);
+    const { stt, ctl } = ctlStt({ autoDone: false });
+    const a = await queuedMeeting({ title: "A" });
+    await pause(5);
+    const b = await queuedMeeting({ title: "B" });
+    start(stt, { now: () => new Date(clock), jobStallMs: 30 * 60_000 });
+    await waitFor(() => ctl.starts.length === 1, 8000, "job A");
+    clock += 20 * 60_000;
+    ctl.state.set(ctl.starts[0].id, { state: "transcribing", progress: 10 }); // progress resets the clock
+    await waitFor(async () => (await row(a)).progress === 10, 8000, "progress");
+    clock += 20 * 60_000;
+    await pause(60);
+    expect((await row(a)).status).toBe("transcribing");
+    clock += 11 * 60_000; // 31 min since the last change
+    await statusOf(a, "failed");
+    expect((await row(a)).error).toBe(JOB_FAILED_MESSAGE);
+    await waitFor(() => ctl.starts.length === 2, 8000, "job B");
+    expect(ctl.starts[1].req.audioPath).toContain(b);
+  });
+
+  it("a kick racing the final done write still reruns (I-3)", async () => {
+    const { stt, ctl } = ctlStt();
+    const id = await queuedMeeting();
+    let fired = false;
+    const q: ReturnType<typeof start> = start(stt, {
+      db: hookDone(() => {
+        if (fired) return;
+        fired = true;
+        q.kick(id);
+      }),
+    });
+    await waitFor(() => ctl.starts.length === 2, 8000, "rerun after the racing kick");
+    await statusOf(id, "done");
+  });
+
   it("stop returns promptly while a job is running", async () => {
     const { stt, ctl } = ctlStt({ autoDone: false });
     await queuedMeeting();
@@ -483,6 +554,74 @@ describe("restart recovery (audio socket)", () => {
     const id = await endedRecording("recording", 1, [0, 1]);
     startAudio(flakyDb(3));
     await statusOf(id, "queued");
+  });
+
+  it("a late chunk acked after done is assembled after a restart (I-2)", async () => {
+    const id = await queuedMeeting({ status: "done", seconds: 2 });
+    await pause(30);
+    await storeChunk(id, 2, Buffer.alloc(SEC, 7)); // acked, then the server died before re-assembling
+    await db.update(meeting).set({ lastSeq: 2 }).where(eq(meeting.id, id));
+    const finished = startAudio();
+    await statusOf(id, "queued");
+    expect((await row(id)).durationMs).toBe(3000);
+    expect(finished).toEqual([id]);
+  });
+
+  it("a stored lastSeq past the assembled audio is re-assembled after a restart (I-2)", async () => {
+    const id = await queuedMeeting({ status: "done", seconds: 2 });
+    await db.update(meeting).set({ lastSeq: 4 }).where(eq(meeting.id, id));
+    startAudio();
+    await statusOf(id, "queued");
+    const m = await row(id);
+    expect(m.durationMs).toBe(5000);
+    expect(m.hasGaps).toBe(true);
+  });
+
+  it("an untouched done meeting is left alone at restart", async () => {
+    const id = await queuedMeeting({ status: "done", seconds: 2 });
+    const finished = startAudio();
+    await pause(150);
+    expect((await row(id)).status).toBe("done");
+    expect(finished).toEqual([]);
+  });
+});
+
+describe("speaker names carried across a re-run (R16a)", () => {
+  const old = [
+    { startMs: 0, endMs: 1000, speaker: 0 },
+    { startMs: 1000, endMs: 2000, speaker: 1 },
+  ];
+  const names = { "0": "attA", "1": "attB" };
+
+  it("names survive a re-run with the same clusters", async () => {
+    const id = await queuedMeeting({ status: "done" });
+    await replaceFinalSegments(db, id, old.map((g) => ({ ...g, text: "x" })));
+    await db.update(meeting).set({ speakerMap: names }).where(eq(meeting.id, id));
+    // the new diarization numbers the same two people the other way round
+    await replaceFinalSegments(db, id, [
+      { startMs: 0, endMs: 1000, text: "a", speaker: 1 },
+      { startMs: 1000, endMs: 2000, text: "b", speaker: 0 },
+    ]);
+    expect((await row(id)).speakerMap).toEqual({ "1": "attA", "0": "attB" });
+  });
+
+  it("a new speaker appearing only in the late tail stays unnamed", () => {
+    const next = [...old, { startMs: 2000, endMs: 3000, speaker: 2 }];
+    expect(carrySpeakerNames(old, names, next)).toEqual({ "0": "attA", "1": "attB" });
+  });
+
+  it("two new speakers mapping to one old speaker both get the name", () => {
+    const next = [
+      { startMs: 0, endMs: 1000, speaker: 0 },
+      { startMs: 1000, endMs: 2000, speaker: 1 },
+    ];
+    expect(carrySpeakerNames([{ startMs: 0, endMs: 2000, speaker: 0 }], { "0": "attA" }, next)).toEqual({ "0": "attA", "1": "attA" });
+  });
+
+  it("less than half of the talk time over a named speaker stays unnamed; no old map → {}", () => {
+    const o = [{ startMs: 0, endMs: 1000, speaker: 0 }, { startMs: 1000, endMs: 3000, speaker: 1 }];
+    expect(carrySpeakerNames(o, { "0": "attA" }, [{ startMs: 800, endMs: 2000, speaker: 5 }])).toEqual({});
+    expect(carrySpeakerNames(o, {}, [{ startMs: 0, endMs: 1000, speaker: 0 }])).toEqual({});
   });
 });
 

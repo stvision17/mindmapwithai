@@ -42,6 +42,8 @@ export interface MeetingQueueDeps {
   dbRetryMs?: number;
   /** Maintenance sweep interval (default 1 h). */
   sweepMs?: number;
+  /** A job whose state and progress do not change for this long is given up (default 30 min; uses `now`). */
+  jobStallMs?: number;
 }
 
 export interface MeetingQueue {
@@ -66,6 +68,8 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
   const pollMs = deps.pollMs ?? 30_000;
   const jobPollMs = deps.jobPollMs ?? 2_000;
   const onTranscribed = deps.onTranscribed ?? (async () => {});
+  const now = deps.now ?? (() => new Date());
+  const jobStallMs = deps.jobStallMs ?? 30 * 60_000;
   let stopped = false;
   let current: string | null = null;
   const rerun = new Set<string>();
@@ -165,7 +169,7 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
     const rows = await db
       .update(meeting)
       .set({ error: null })
-      .where(and(eq(meeting.status, "queued"), eq(meeting.error, STT_DOWN_MESSAGE)))
+      .where(and(eq(meeting.status, "queued"), eq(meeting.error, STT_DOWN_MESSAGE), isNull(meeting.deletedAt)))
       .returning();
     for (const m of rows) pub(m, "queued", m.progress);
   }
@@ -181,9 +185,19 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
     return r.length > 0;
   }
 
+  /**
+   * R16b: a re-run of a meeting that already has a final transcript never makes it `failed`: it goes back to
+   * `done` (the old transcript and report stay) with the failure as a note in `error`.
+   */
   async function fail(m: Meeting, message: string, raw: unknown) {
     console.error(`[meeting-queue] ${m.id} final pass failed:`, rawText(raw));
-    await setOwned(m, { status: "failed", progress: 0, error: message });
+    const [had] = await db
+      .select({ id: meetingSegment.id })
+      .from(meetingSegment)
+      .where(and(eq(meetingSegment.meetingId, m.id), eq(meetingSegment.kind, "final")))
+      .limit(1);
+    if (had) await setOwned(m, { status: "done", progress: 100, error: message });
+    else await setOwned(m, { status: "failed", progress: 0, error: message });
   }
 
   async function requeueSttDown(m: Meeting, raw: unknown) {
@@ -239,6 +253,7 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
     current = m.id;
     rerun.delete(m.id);
     let jobFile: string | null = null;
+    let crashed = false;
     try {
       const claimed = await db
         .update(meeting)
@@ -282,9 +297,15 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
       let resubmits = 0;
       let errors = 0;
       let shown: { status: MeetingStatus; progress: number } = { status: "transcribing", progress: 0 };
+      // job deadline: no change of state or progress for jobStallMs → given up (R16b applies)
+      let seen = "";
+      let changedAt = now().getTime();
       for (;;) {
         await sleep(jobPollMs, false);
         if (stopped) return; // left as is: the next start requeues it
+        if (now().getTime() - changedAt >= jobStallMs) {
+          return void (await fail(m, JOB_FAILED_MESSAGE, `job ${jobId} made no progress for ${jobStallMs / 60_000} min`));
+        }
         let st: SttJobStatus;
         try {
           if (!(await stillOwned(m.id))) return; // deleted or changed meanwhile: drop the result
@@ -296,12 +317,19 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
             console.warn(`[meeting-queue] ${m.id} job ${jobId} lost (STT restarted?); resubmitting`);
             jobId = await submit();
             if (!jobId) return;
+            seen = "";
+            changedAt = now().getTime();
             continue;
           }
           errors += 1;
           if (!(await stt.health())) return void (await requeueSttDown(m, e));
           if (errors >= MAX_POLL_ERRORS) return void (await fail(m, JOB_FAILED_MESSAGE, e));
           continue;
+        }
+        const sig = `${st.state}:${st.progress}`;
+        if (sig !== seen) {
+          seen = sig;
+          changedAt = now().getTime();
         }
         if (st.state === "failed") return void (await fail(m, JOB_FAILED_MESSAGE, st.error ?? "job failed"));
         if (st.state === "done") return void (await finishJob(m, st));
@@ -315,6 +343,7 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
         }
       }
     } catch (e) {
+      crashed = true;
       // unexpected (e.g. the DB went away mid-job): retry the meeting a few times, then give up visibly
       const n = (crashes.get(m.id) ?? 0) + 1;
       crashes.set(m.id, n);
@@ -328,7 +357,18 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
       throw e;
     } finally {
       current = null;
+      if (!crashed) crashes.delete(m.id);
       if (jobFile) await removeJobCopy(jobFile);
+      // I-3: a kick that arrived after the last check (or during a failure) still gets its rerun
+      if (rerun.delete(m.id) && !stopped) {
+        const r = await db
+          .update(meeting)
+          .set({ status: "queued", progress: 0, error: null })
+          .where(and(eq(meeting.id, m.id), inArray(meeting.status, ["done", "failed"]), isNull(meeting.deletedAt)))
+          .returning({ id: meeting.id })
+          .catch((e) => (console.error(`[meeting-queue] ${m.id} rerun requeue failed`, rawText(e)), []));
+        if (r.length) pub(m, "queued", 0);
+      }
     }
   }
 

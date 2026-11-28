@@ -765,6 +765,52 @@ describe("meeting audio socket", () => {
     expect(m.lastSeq).toBe(3);
   });
 
+  it("a late tail chunk raising lastSeq is stored in the DB before its ack (I-2)", async () => {
+    await start();
+    const id = await newMeeting();
+    const a = await connect(id);
+    a.chunk(0);
+    a.chunk(1);
+    await a.waitMsg(ackOf(1));
+    a.ws.send("finish:1");
+    await waitFor(() => finished.length === 1, 8000, "queued");
+    a.ws.close();
+    await a.closed;
+    const b = await connect(id);
+    await b.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    b.chunk(3);
+    await b.waitMsg(ackOf(3));
+    expect((await row(id)).lastSeq).toBe(3); // no finish / close yet
+  });
+
+  it("connecting to an ended recording row (recovery not done yet) re-assembles it, never resumes it", async () => {
+    const id = await newMeeting();
+    await storeChunk(id, 0, Buffer.alloc(SEC, 1));
+    await storeChunk(id, 1, Buffer.alloc(SEC, 2));
+    await db.update(meeting)
+      .set({ status: "recording", startedAt: new Date(clock - 60_000), endedAt: new Date(clock), lastSeq: 1 })
+      .where(eq(meeting.id, id));
+    let left = 1; // recovery's first query fails and is retried only much later
+    const flaky = new Proxy(db, {
+      get(t, p) {
+        const v = Reflect.get(t, p) as unknown;
+        if (p === "select" && left > 0) {
+          left -= 1;
+          return () => {
+            throw new Error("connect ECONNREFUSED");
+          };
+        }
+        return typeof v === "function" ? (v as (...x: unknown[]) => unknown).bind(t) : v;
+      },
+    }) as DB;
+    await start({ db: flaky, dbRetryMs: 600_000 });
+    const c = await connect(id);
+    await c.waitMsg((m) => m.type === "hello");
+    expect(c.msgs.find((m) => m.type === "hello")?.mode).toBe("finished");
+    await waitFor(() => finished.length === 1, 8000, "queued");
+    expect((await row(id)).status).toBe("queued");
+  });
+
   it("lost device finishes after lostDeviceSec with hasGaps", async () => {
     await start({ limitsOverride: limits({ limitSec: 3, warnSec: 1, lostDeviceSec: 5 }) });
     const id = await newMeeting();

@@ -11,6 +11,8 @@ import { AppError } from "@/server/errors";
 /** PCM16LE, 16 kHz, mono: 32 000 bytes per second. */
 export const BYTES_PER_SEC = 32_000;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** Meeting folder names are meeting ids. */
+export const isMeetingId = (s: string) => ID.test(s);
 const MAX_SEQ = 10_000_000;
 
 /** Root folder for meeting audio (gitignored `runtime/meetings` unless MEETING_DIR says otherwise). Read per call. */
@@ -487,6 +489,30 @@ export async function withConvertSlot<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/**
+ * Restart recovery signal (I-2): audio.wav is older than the recording's chunks. True when the chunk folder
+ * changed after audio.wav was written (a chunk was stored; NTFS / ext4 update a folder's mtime when an entry is
+ * added), when chunks exist but audio.wav does not, or when the stored lastSeq lies past the assembled length
+ * (each seq is 1 s of audio, a hole 1 s of silence, so seqs 0..lastSeq assemble to more than lastSeq s).
+ */
+export async function audioStale(id: string, lastSeq: number | null, durationMs: number): Promise<boolean> {
+  let chunks: number;
+  try {
+    chunks = (await fs.stat(chunkDir(id))).mtimeMs;
+  } catch (e) {
+    if (isNotFound(e)) return false;
+    throw e;
+  }
+  let audio: number;
+  try {
+    audio = (await fs.stat(path.join(meetingDir(id), "audio.wav"))).mtimeMs;
+  } catch (e) {
+    if (isNotFound(e)) return (await storedSeqs(id)).length > 0;
+    throw e;
+  }
+  return chunks > audio || (lastSeq !== null && durationMs < lastSeq * 1000);
+}
+
 /** True when the meeting has an assembled / converted audio.wav. */
 export async function hasAssembledAudio(id: string): Promise<boolean> {
   try {
@@ -582,7 +608,18 @@ export async function sweepUploadLeftovers(): Promise<void> {
       } catch (e) {
         if (!isNotFound(e)) throw e;
       }
-      for (const n of names) if (re.test(n)) await fs.rm(path.join(d, n), { force: true }).catch(() => {});
+      for (const n of names) {
+        if (!re.test(n)) continue;
+        const f = path.join(d, n);
+        if (n.startsWith("upload-")) {
+          const st = await fs.stat(f).catch(() => null);
+          if (!st || Date.now() - st.mtimeMs < UPLOAD_TMP_KEEP_MS) continue;
+        }
+        await fs.rm(f, { force: true }).catch(() => {});
+      }
     }
   }
 }
+
+/** A part temp file younger than this may still be streaming (the server can restart under a live upload). */
+export const UPLOAD_TMP_KEEP_MS = 10 * 60_000;
