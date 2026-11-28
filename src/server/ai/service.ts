@@ -2,7 +2,7 @@ import * as Y from "yjs";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { map } from "@/server/db/schema";
+import { map, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { can, getMapAccess } from "@/server/authz/permissions";
 import { getRuntime, type CollabHandle } from "@/server/runtime";
@@ -10,7 +10,7 @@ import { getSetting, setSetting } from "@/server/services/settings";
 import { currentState } from "@/server/services/versions";
 import { getTree } from "@/lib/mindmap/doc";
 import { findInTree, treeToOutline } from "@/lib/mindmap/outline";
-import { isCreditExhaustedError, type AiClient, type AiRequest, type AiSearchRequest, type AiUsage } from "./client";
+import { isCreditExhaustedError, type AiClient, type AiFeature, type AiRequest, type AiSearchRequest, type AiUsage } from "./client";
 import {
   DEFAULT_MODELS,
   expandBranch,
@@ -175,20 +175,45 @@ async function execute(ai: AiClient, deps: AiDeps, input: AiInput): Promise<AiOu
 }
 
 /**
- * Runs one AI feature for `userId` (always the session user). Order: permission, credit
- * state, monthly quota, call, log. The CLI is used only for the configured master while
- * the API is out of credit; nobody else's request ever reaches it.
+ * Runs one AI feature for `userId` (always the session user). Order: permission, then
+ * runAiCall (credit state, monthly quota, call, log).
  */
 export async function runAi(deps: AiDeps, userId: string, input: AiInput): Promise<AiOutput> {
-  const { db } = deps;
-  const now = deps.now ?? (() => new Date());
-  const access = await getMapAccess(db, userId, input.mapId);
+  const access = await getMapAccess(deps.db, userId, input.mapId);
   if (!access) throw new AppError("NOT_FOUND", "맵을 찾을 수 없습니다");
   if (!can(access, "edit")) throw new AppError("FORBIDDEN", "편집 권한이 있어야 AI를 쓸 수 있어요");
+  return runAiCall(deps, userId, input.feature, (ai) => execute(ai, deps, input));
+}
 
+/** The CLI master must still be an active, unbanned administrator (checked on every request). */
+async function isActiveAdmin(db: DB, userId: string): Promise<boolean> {
+  const [u] = await db
+    .select({ role: user.role, status: user.status, banned: user.banned })
+    .from(user)
+    .where(eq(user.id, userId))
+    .limit(1);
+  return !!u && u.role === "admin" && u.status === "active" && !u.banned;
+}
+
+/**
+ * Feature-agnostic AI call billed to `userId` (no permission check: callers do their own).
+ * Order: credit state, monthly quota, `request`, log. The CLI is used only for the
+ * configured master while the API is out of credit; nobody else's request ever reaches it.
+ *
+ * `request` gets a logging client and may run more than once: when the API answers that the
+ * credit is gone, it runs again on the master's CLI. So it must not write anything (maps,
+ * rows) itself; callers apply the result after this returns.
+ */
+export async function runAiCall<R>(
+  deps: AiDeps,
+  userId: string,
+  feature: AiFeature,
+  request: (ai: AiClient) => Promise<R>,
+): Promise<R> {
+  const { db } = deps;
+  const now = deps.now ?? (() => new Date());
   const cliUser = await getSetting<string | null>(db, AI_KEYS.cliUser, null);
-  // The master must still be an administrator (checked again on every request).
-  const isMaster = !!cliUser && cliUser === userId && access.isAdmin && !!deps.cli;
+  const isMaster = !!cliUser && cliUser === userId && !!deps.cli && (await isActiveAdmin(db, userId));
   const exhausted = await getExhausted(db);
   if (exhausted && !isMaster) throw new AppError("AI_EXHAUSTED", EXHAUSTED_MESSAGE);
   if (!exhausted && !deps.api) throw new AppError("AI_UNAVAILABLE", "AI가 아직 설정되지 않았어요. 관리자에게 문의해 주세요");
@@ -201,19 +226,19 @@ export async function runAi(deps: AiDeps, userId: string, input: AiInput): Promi
     billed = true;
   };
   try {
-    if (exhausted) return await execute(logged(db, deps.cli!, userId, "cli", markBilled), deps, input);
+    if (exhausted) return await request(logged(db, deps.cli!, userId, "cli", markBilled));
     try {
-      return await execute(logged(db, deps.api!, userId, "api", markBilled), deps, input);
+      return await request(logged(db, deps.api!, userId, "api", markBilled));
     } catch (e) {
       if (!isCreditExhaustedError(e)) throw e;
       await setSetting(db, AI_KEYS.exhausted, { since: now().toISOString() });
       if (!isMaster) throw new AppError("AI_EXHAUSTED", EXHAUSTED_MESSAGE);
-      return await execute(logged(db, deps.cli!, userId, "cli", markBilled), deps, input);
+      return await request(logged(db, deps.cli!, userId, "cli", markBilled));
     }
   } catch (e) {
     if (!billed) await refundUsage(db, userId, now()).catch(() => {});
     if (e instanceof AppError) throw e;
-    console.error("AI call failed", e);
+    console.error(`AI call failed (${feature})`, e);
     throw new AppError("AI_FAILED", FAILED_MESSAGE);
   }
 }

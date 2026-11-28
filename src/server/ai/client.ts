@@ -4,7 +4,8 @@ import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import type { z } from "zod";
 import { AppError } from "@/server/errors";
 
-export type AiFeature = "expand" | "organize" | "reduce" | "summarize" | "document" | "recheck";
+export type AiFeature =
+  | "expand" | "organize" | "reduce" | "summarize" | "document" | "recheck" | "meeting_interim" | "meeting_final";
 export type AiEffort = "low" | "medium" | "high";
 
 /** Token usage of one model call; `model` is the model that actually served it. */

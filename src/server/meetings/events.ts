@@ -27,6 +27,10 @@ export type MeetingEvent =
       deviceConnected?: boolean;
       /** e.g. "녹음 파일을 합치지 못했어요 — 다시 시도하는 중" while audio assembly is being retried. */
       error?: string;
+      /** The meeting mind map (meeting.mapId); null until it is created (or when it could not be). */
+      mapId: string | null;
+      /** A passing notice that does not change the status, e.g. AI_SPENT_NOTE when an interim report was skipped. */
+      note?: string;
     }
   | { type: "warn"; remainingSec: number }
   | { type: "interim"; report: MeetingReport };

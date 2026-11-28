@@ -190,7 +190,7 @@ export async function completeUpload(db: DB, u: SessionUser, id: string): Promis
       .returning({ id: meeting.id });
     if (!done.length) throw notTakingParts();
     await clearUpload(id).catch((e) => console.warn(`[meeting-upload] ${id} parts not removed`, (e as Error).message));
-    publish(id, { type: "status", status: "queued", progress: 0, sttLive: false });
+    publish(id, { type: "status", status: "queued", progress: 0, sttLive: false, mapId: m.mapId });
     getRuntime().onRecordingFinished?.(id);
     return { durationMs };
   } finally {

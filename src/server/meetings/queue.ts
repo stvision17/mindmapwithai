@@ -106,8 +106,8 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
     else kicked = true;
   }
 
-  function pub(m: Pick<Meeting, "id" | "sttLiveAvailable">, status: MeetingStatus, progress: number, error?: string | null) {
-    const e: MeetingEvent = { type: "status", status, progress, sttLive: m.sttLiveAvailable };
+  function pub(m: Pick<Meeting, "id" | "sttLiveAvailable" | "mapId">, status: MeetingStatus, progress: number, error?: string | null) {
+    const e: MeetingEvent = { type: "status", status, progress, sttLive: m.sttLiveAvailable, mapId: m.mapId };
     if (error) e.error = error;
     publish(m.id, e);
   }
@@ -174,14 +174,17 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
     for (const m of rows) pub(m, "queued", m.progress);
   }
 
-  /** Conditional status write: only while this job owns the meeting (processing, not deleted). */
+  /**
+   * Conditional status write: only while this job owns the meeting (processing, not deleted). The event carries
+   * the row's current mapId (the final report may have just created the meeting map).
+   */
   async function setOwned(m: Meeting, set: { status: MeetingStatus; progress?: number; error?: string | null }) {
     const r = await db
       .update(meeting)
       .set(set)
       .where(and(eq(meeting.id, m.id), inArray(meeting.status, [...PROCESSING]), isNull(meeting.deletedAt)))
-      .returning({ id: meeting.id });
-    if (r.length) pub(m, set.status, set.progress ?? 0, set.error);
+      .returning({ id: meeting.id, mapId: meeting.mapId });
+    if (r.length) pub({ ...m, mapId: r[0].mapId }, set.status, set.progress ?? 0, set.error);
     return r.length > 0;
   }
 
@@ -365,9 +368,9 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
           .update(meeting)
           .set({ status: "queued", progress: 0, error: null })
           .where(and(eq(meeting.id, m.id), inArray(meeting.status, ["done", "failed"]), isNull(meeting.deletedAt)))
-          .returning({ id: meeting.id })
+          .returning({ id: meeting.id, mapId: meeting.mapId })
           .catch((e) => (console.error(`[meeting-queue] ${m.id} rerun requeue failed`, rawText(e)), []));
-        if (r.length) pub(m, "queued", 0);
+        if (r.length) pub({ ...m, mapId: r[0].mapId }, "queued", 0);
       }
     }
   }
