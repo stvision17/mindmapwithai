@@ -28,7 +28,7 @@
 2. Map open in nobody's browser while MCP edits it → the edit is stored and visible on next open. Test in Task 4.
 3. Branch with an own layout under a parent with a different layout, deeply nested and collapsed → no overlapping boxes. Property test in Task 6.
 4. User's last token deleted → that token's snapshots are gone and the token gets 401 at once (no cache). Test in Task 3.
-5. Long node edited by a peer while the split preview is open → the title is not overwritten (only if the node still has the text the AI saw). Test in Task 8.
+5. Long node edited by a peer while the split preview is open → the title is not overwritten (only if the node still has the text the AI saw). Test in Task 9.
 
 ---
 
@@ -114,7 +114,7 @@
 - `map_changes` returns `{ firstRead: true, nodes }` on first call, else `{ added, updated, moved, deleted }` (moved = only the moved node, not its descendants) and replaces the snapshot. Snapshot shape `Record<id, { text, note, parentId, order }>`.
 - `delete_branch` first inserts a version labelled `Claude 삭제 전`, then deletes the subtree.
 
-- [ ] **Step 1: Failing tests** — unit: `diffSnapshots(prev, next)` added/updated/moved/deleted, moved subtree reports only its top; outline parse of 3 levels; 501 branches → error. Service (real HTTP server on a random port with the MCP SDK client): no/invalid bearer → 401; request with a foreign `Origin` header → 403; viewer token → `add_branches` refused; editor token adds branches and they carry `editedKind = "ai"`; 61st request in a minute → rate-limited error; `delete_branch` creates the version; `create_map("personal")` creates a map whose root layout is `right`.
+- [ ] **Step 1: Failing tests** — unit: `diffSnapshots(prev, next)` added/updated/moved/deleted, moved subtree reports only its top; outline parse of 3 levels; 501 branches → error. Service (real HTTP server on a random port with the MCP SDK client): no/invalid bearer → 401; request with a foreign `Origin` header → 403; viewer token → `add_branches` refused; editor token adds branches and they carry `editedKind = "ai"`; 61st request in a minute → rate-limited error; `delete_branch` creates the version; `create_map("personal")` creates a map whose root layout is `right` and whose outline branches carry `editedKind = "ai"` (create the map, then fill it through `collab.editMap`).
 - [ ] **Step 2: Run** — FAIL.
 - [ ] **Step 3: Implement.** Stateless Streamable HTTP (no session id), a fresh server + transport per request (check the SDK's current API with ctx7). Map errors to tool errors with Korean messages; never leak stack traces.
 - [ ] **Step 4: Run** tests, typecheck, and a manual smoke: `claude mcp add` against the e2e server then `read_map` on a seed map — record output in the report.
@@ -133,7 +133,7 @@
 
 - [ ] **Step 1: Failing tests** — profile accepts the three values and rejects `kids`; migration maps `kids`→`white` (PGlite); e2e: each theme renders `html[data-theme=…]`, dark canvas background is dark, mix sidebar background is light (computed style luminance check).
 - [ ] **Step 2: Run** — FAIL.
-- [ ] **Step 3: Implement**; every node colour token (`branch-1…6`, presence) must keep contrast on dark.
+- [ ] **Step 3: Implement.** drizzle-kit will not generate the `UPDATE` for a text enum: hand-write it in the migration SQL. Every node colour token (`branch-1…6`, presence) must keep contrast on dark.
 - [ ] **Step 4: Run** tests + `npx playwright test tests/e2e/screens.spec.ts` — PASS. Send screenshots of the three themes to the user.
 - [ ] **Step 5: Commit** `feat(theme): white, dark and mix themes`
 
@@ -145,16 +145,18 @@
 - Test: `tests/unit/layouts.test.ts`
 
 **Interfaces:**
-- Produces: `effectiveLayout(node: TreeNode, inherited: LayoutKind, isRoot: boolean): LayoutKind` — own value if valid for its position (`both`/`radial` only on root), else inherited; root default `both`.
-- Produces: `layoutMap(tree: TreeNode, opts: LayoutOpts): { positions: Record<string, { x: number; y: number; w: number; h: number }>; edges: EdgeSpec[] }` — `x,y` = top-left; root top-left at (0,0) is not required, but the root box is at a stable place.
+- Produces: `effectiveLayout(node: TreeNode, isRoot: boolean): LayoutKind | null` — the node's own value if valid for its position (`both`/`radial` only on root), else null; the root with null counts as `both`.
+- **Regions:** a region = an owner node (the root, or a node with a valid own layout) plus its descendants down to, not including, the next node with its own valid layout. The owner's kind lays out the **whole region** (shapes are multi-level: e.g. `flow` puts the owner's children on a spine and grandchildren in arrow rows), and each nested region is placed as an opaque box (its owner node is a member of the outer region; its subtree box comes from laying out the nested region first). Each shape is `layoutRegion(owner: TreeNode, ctx): RegionBox` in its own file.
+- Produces: `layoutMap(tree: TreeNode, opts: LayoutOpts): { positions: Record<string, { x: number; y: number; w: number; h: number }>; edges: EdgeSpec[] }` — `x,y` = top-left; the root box is at (0,0).
 - `EdgeSpec = { from: string; to: string; style: "curve" | "elbow" | "straight" | "arrow"; fromSide: Side; toSide: Side }`, `Side = "left" | "right" | "top" | "bottom"`.
-- Algorithm: post-order — each node lays out its visible children with its effective kind, getting a bounding box per child subtree; the parent's kind places those boxes. Collapsed nodes have no visible children.
+- Algorithm: post-order over regions — inner regions first, giving a bounding box per nested region; the outer owner's kind places members and those boxes. Collapsed nodes have no visible children.
 - Shapes: `right` children stacked vertically to the right; `org` children in a row below; `fishbone` a horizontal spine to the right with children alternating above/below; `flow` (root/branch left; level-1 under it stacked down a vertical spine; each level-1's children in a left→right row with `arrow` edges between consecutive steps; deeper levels as vertical lists under each step); `both` old alternate right/left; `radial` children around the root by angle with subtrees pushed outward until no overlap.
 
 - [ ] **Step 1: Failing tests**
   - `both reproduces the old layoutTree positions` for 3 fixed trees (compare against the old function kept in the test file).
   - `no two node boxes overlap` — for every kind as root kind, 50 seeded random trees (up to 120 nodes, depth 5, random own layouts on non-root nodes, random collapsed) → pairwise box intersection is empty (gap ≥ 0).
   - `a branch's own layout applies to it and below; a deeper own layout wins`.
+  - `a depth-1 node inheriting flow lays its children out in one row` (region rule, not per-node kind).
   - `both/radial on a non-root node are ignored (inherit)`.
   - `flow: steps of a level-1 item are in one row left→right in sibling order, with arrow edges between neighbours`.
 - [ ] **Step 2: Run** `npx vitest run tests/unit/layouts.test.ts` — FAIL.
@@ -162,25 +164,41 @@
 - [ ] **Step 4: Run** — PASS; also time a 1000-node tree (< 50 ms on this PC) and record it.
 - [ ] **Step 5: Commit** `feat(layout): per-branch layout engine with six shapes`
 
-### Task 7: Layouts in the editor
+### Task 7: Swap the editor onto the layout engine (all maps still `both`)
 
 **Files:**
-- Modify: `src/components/mindmap/MapEditor.tsx`, `flowNodes.ts`, `MindNode.tsx` (handles per side), `NodeMenu.tsx`, `NodeToolbar.tsx`, `ExportMenu.tsx` if needed; edge component(s) for the four edge styles
-- Modify: `src/server/services/maps.ts` / `src/lib/mindmap/templates.ts` (new maps `layout: "right"`)
-- Modify: `src/lib/mindmap/doc.ts` `reorderSibling` comment/±2 rule (only under `both`)
-- Test: `tests/unit/flowNodes.test.ts`, `tests/e2e/editor.spec.ts`, `tests/e2e/export.spec.ts`
+- Modify: `src/components/mindmap/MapEditor.tsx`, `flowNodes.ts`, `MindNode.tsx` (handles per side), edge component(s) for the four edge styles; `src/lib/mindmap/layout.ts` (remove `layoutTree` once unused)
+- Modify: `src/lib/mindmap/doc.ts` `reorderSibling` comment; the editor passes ±2 only when the parent's region kind is `both`
+- Test: `tests/unit/flowNodes.test.ts`, existing e2e suite
 
 **Interfaces:**
-- Consumes: `layoutMap`, `effectiveLayout` (Task 6).
-- Produces: node menu 「디자인 적용 방식」 with 양쪽 펼침, 오른쪽 트리, 생선 가시, 위→아래 조직도, 방사형, 업무 흐름 (양쪽 펼침·방사형 shown only on the root) and 「위 디자인 따르기」 on a non-root node that has its own layout. Writes the node's `layout` key (unstamped).
+- Consumes: `layoutMap` (Task 6).
+- Behaviour unchanged for every existing map: keyboard arrow navigation, drag-and-drop drop targets and Alt+↑/↓ reorder follow box geometry instead of `side`.
 
-- [ ] **Step 1: Failing tests** — e2e: new map root shows children to the right (all children x > root x); choose 업무 흐름 on root → level-2 nodes of the first item share a y and increase in x; set 조직도 on a level-2 branch → only its descendants go below it; 「위 디자인 따르기」 restores; old seed map (no layout) still alternates sides; PNG export of a flow map succeeds and its size covers all nodes; Alt+↑/↓ reorder keeps working in `right`.
+- [ ] **Step 1: Failing test** — `flowNodes` builds nodes from `{x,y,w,h}` positions and edges from `EdgeSpec`.
 - [ ] **Step 2: Run** — FAIL.
-- [ ] **Step 3: Implement**; drag-and-drop drop targets and keyboard arrow navigation follow geometry, not the old `side`.
-- [ ] **Step 4: Run** `npm test`, `npx playwright test` (whole e2e suite) — PASS. Send the user screenshots of all six shapes on one sample map.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** `npm test`, `npm run typecheck`, `npx playwright test` (whole suite) — all PASS with no e2e test changed.
+- [ ] **Step 5: Commit** `refactor(editor): draw maps with the region layout engine`
+
+### Task 8: Choose a layout per branch; new maps default to 오른쪽 트리
+
+**Files:**
+- Modify: `NodeMenu.tsx`, `NodeToolbar.tsx`, `MapEditor.tsx`, `ExportMenu.tsx` if needed
+- Modify: `src/server/services/maps.ts`, `src/lib/mindmap/templates.ts` (new maps `initDoc(..., { layout: "right" })`)
+- Test: `tests/e2e/editor.spec.ts`, `tests/e2e/export.spec.ts`, e2e seed
+
+**Interfaces:**
+- Produces: node menu 「디자인 적용 방식」 with 양쪽 펼침, 오른쪽 트리, 생선 가시, 위→아래 조직도, 방사형, 업무 흐름 (양쪽 펼침·방사형 shown only on the root) and 「위 디자인 따르기」 on a non-root node that has its own layout. Writes the node's `layout` key (unstamped).
+- Authoritative: new maps are `right`. Existing e2e tests that assume alternating sides either use a seed map with no layout value or are updated to `right` expectations — say which in the report.
+
+- [ ] **Step 1: Failing tests** — e2e: new map root shows children to the right (all children x > root x); choose 업무 흐름 on root → level-2 nodes of the first item share a y and increase in x; set 조직도 on a level-2 branch → only its descendants go below it; 「위 디자인 따르기」 restores; old seed map (no layout) still alternates sides; PNG export of a flow map succeeds and its size covers all nodes.
+- [ ] **Step 2: Run** — FAIL.
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** `npm test`, `npx playwright test` (whole suite) — PASS. Send the user screenshots of all six shapes on one sample map.
 - [ ] **Step 5: Commit** `feat(editor): choose a map layout per branch`
 
-### Task 8: Long text → branches (AI 정리하기)
+### Task 9: Long text → branches (AI 정리하기)
 
 **Files:**
 - Modify: `src/server/ai/branch.ts` (split prompt + schema), `src/server/ai/service.ts`, `src/server/ai/fake.ts`
@@ -199,7 +217,7 @@
 - [ ] **Step 4: Run** `npm test`, `npx playwright test tests/e2e/ai.spec.ts` — PASS.
 - [ ] **Step 5: Commit** `feat(ai): long text becomes branches in 정리하기`
 
-### Task 9: Shared design map content and seed script
+### Task 10: Shared design map content and seed script
 
 **Files:**
 - Create: `docs/design-map/outline.md` (the map's starting content: 기능 → 상태(완료/진행/예정) → 세부, from `docs/spec.md`, the 2A plan and this plan)
@@ -208,7 +226,7 @@
 
 **Interfaces:**
 - Consumes: `createMap`, `ensurePersonalProject`, map-member invite service, `fromOutline`/`parseOutline`, `initDoc(..., { layout: "right" })`.
-- Produces: `seedDesignMap(db, { ownerUsername, botUsername = "claude", title = "StvisionMindmap 설계", outlinePath })` — creates the map in the owner's personal space if no map with that title exists there (idempotent), adds the bot as map editor, fills it from the outline. Prints the map URL.
+- Produces: `seedDesignMap(db, { ownerUsername, botUsername = "claude", title = "StvisionMindmap 설계", outlinePath })` — creates the map in the owner's personal space if no map with that title exists there (idempotent), adds the bot as map editor, fills it from the outline directly (unstamped, so the map does not start all purple). Prints the map URL.
 
 - [ ] **Step 1: Failing tests** — creates once, second run is a no-op; bot can edit (getMapAccess edit); outline levels become branches.
 - [ ] **Step 2: Run** — FAIL.
