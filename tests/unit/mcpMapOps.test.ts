@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { addChild, getTree, initDoc } from "@/lib/mindmap/doc";
+import { addChild, addChildWithOrder, getTree, initDoc } from "@/lib/mindmap/doc";
 import {
   MAX_BRANCHES,
+  MAX_MAP_NODES,
   addOutline,
   applyDelete,
   applyMove,
@@ -171,5 +172,43 @@ describe("doc operations", () => {
     (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(orphan)!.set("parentId", "ghost");
     expect(snapshotOf(doc)[orphan]).toBeUndefined();
     expect(() => applyUpdate(doc, orphan, { text: "x" })).toThrow(/가지를 찾을 수 없/);
+  });
+});
+
+describe("map size cap and expectedText", () => {
+  it(`addOutline refuses to grow a map beyond ${MAX_MAP_NODES} nodes without writing`, () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "root");
+    doc.transact(() => {
+      for (let i = 1; i < MAX_MAP_NODES - 2; i++) addChildWithOrder(doc, root, `n${i}`, i);
+    }); // MAX_MAP_NODES - 2 nodes including the root
+    const before = Y.encodeStateVector(doc);
+    expect(() => addOutline(doc, root, parseBranchOutline("- a\n- b\n- c"))).toThrow(/5000/);
+    expect(Y.encodeStateVector(doc)).toEqual(before);
+    addOutline(doc, root, parseBranchOutline("- a\n- b"));
+    expect((doc.getMap("nodes") as Y.Map<unknown>).size).toBe(MAX_MAP_NODES);
+  });
+
+  it("applyUpdate refuses when expectedText no longer matches", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "root");
+    const a = addChild(doc, root, "사람이 고친 글");
+    expect(() => applyUpdate(doc, a, { text: "새 글", expectedText: "예전 글" })).toThrow(/바뀌었/);
+    expect(snapshotOf(doc)[a].text).toBe("사람이 고친 글");
+    applyUpdate(doc, a, { text: "새 글", expectedText: "사람이 고친 글" });
+    expect(snapshotOf(doc)[a].text).toBe("새 글");
+  });
+});
+
+describe("addOutline ordering", () => {
+  it("appends after the parent's existing children and keeps outline order below", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "root");
+    addChild(doc, root, "A");
+    addChild(doc, root, "B");
+    addOutline(doc, root, parseBranchOutline(["- C", "  - C1", "  - C2", "- D"].join(String.fromCharCode(10))));
+    const tree = getTree(doc);
+    expect(tree.children.map((c) => c.text)).toEqual(["A", "B", "C", "D"]);
+    expect(tree.children[2].children.map((c) => c.text)).toEqual(["C1", "C2"]);
   });
 });

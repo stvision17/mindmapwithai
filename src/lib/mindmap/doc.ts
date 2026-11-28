@@ -190,6 +190,17 @@ export function addChild(doc: Y.Doc, parentId: string, text = ""): string {
   return id;
 }
 
+/**
+ * Adds a child with a caller-chosen order, without scanning the siblings. For bulk inserts
+ * that track order themselves (addChild re-indexes the whole map on every call). The parent
+ * is not checked: callers validate first.
+ */
+export function addChildWithOrder(doc: Y.Doc, parentId: string, text: string, order: number): string {
+  const id = newId();
+  nodesMap(doc).set(id, createNodeMap({ id, parentId, text, order }));
+  return id;
+}
+
 export function addSibling(doc: Y.Doc, nodeId: string, text = ""): string {
   const node = readNode(nodeId, requireNode(doc, nodeId));
   if (node.parentId === null) throw new AppError("ROOT_NODE", "root has no siblings");
