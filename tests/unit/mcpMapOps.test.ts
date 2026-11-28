@@ -212,3 +212,24 @@ describe("addOutline ordering", () => {
     expect(tree.children[2].children.map((c) => c.text)).toEqual(["C1", "C2"]);
   });
 });
+
+describe("addOutline depth cap", () => {
+  const chain = (n: number) => Array.from({ length: n }, (_, i) => ({ depth: i, text: `d${i}` }));
+
+  it("refuses an outline whose deepest new node would exceed depth 200", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "r");
+    const before = doc.getMap("nodes").size;
+    expect(() => addOutline(doc, root, chain(201))).toThrow(/200/);
+    expect(doc.getMap("nodes").size).toBe(before);
+    expect(() => addOutline(doc, root, chain(200))).not.toThrow();
+  });
+
+  it("counts the depth of the live parent", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "r");
+    const deep = addOutline(doc, root, chain(150)).at(-1)!; // depth 150
+    expect(() => addOutline(doc, deep.id, chain(51))).toThrow(/200/);
+    expect(() => addOutline(doc, deep.id, chain(50))).not.toThrow();
+  });
+});
