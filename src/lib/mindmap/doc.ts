@@ -14,11 +14,34 @@ export type NodeData = {
   link: string | null;
   imageUrl: string | null;
   checked: boolean | null;
+  /** Last editor (server-written stamp; see src/server/collab/stamps.ts). */
+  editedBy: string | null;
+  editedKind: EditKind | null;
+  /** Server clock, ms epoch. */
+  editedAt: number | null;
+  /** Map shape for this branch; null = inherit (on the root: "both"). */
+  layout: LayoutKind | null;
 };
+
+export type EditKind = "human" | "ai";
+export type LayoutKind = "both" | "right" | "fishbone" | "org" | "radial" | "flow";
+export const LAYOUT_KINDS: readonly LayoutKind[] = ["both", "right", "fishbone", "org", "radial", "flow"];
+
+/** Stamp keys, written only by the server. */
+export const STAMP_KEYS = ["editedBy", "editedKind", "editedAt"] as const;
+/** Node keys whose change (or the node's creation) gets a new stamp. */
+export const STAMPED_KEYS = ["text", "note", "parentId", "order"] as const;
+/**
+ * Transient node key: set in the same transaction by a client's AI apply; the server stamps
+ * the node kind "ai" and deletes the key.
+ */
+export const AI_MARK = "aiMark";
 
 export type TreeNode = NodeData & { children: TreeNode[] };
 
-const NODE_KEYS: (keyof NodeData)[] = [
+/** Keys a new node is created with. Stamps and layout are left unset (read as null). */
+type CreatedNode = Omit<NodeData, (typeof STAMP_KEYS)[number] | "layout">;
+const NODE_KEYS: (keyof CreatedNode)[] = [
   "id",
   "parentId",
   "text",
@@ -66,7 +89,7 @@ function requireNode(doc: Y.Doc, id: string): Y.Map<unknown> {
 
 function createNodeMap(data: Pick<NodeData, "id" | "parentId" | "text" | "order">): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
-  const full: NodeData = {
+  const full: CreatedNode = {
     collapsed: false,
     color: null,
     emoji: null,
@@ -92,6 +115,9 @@ function strOrNull(v: unknown): string | null {
 function readNode(key: string, m: Y.Map<unknown>): NodeData {
   const order = m.get("order");
   const checked = m.get("checked");
+  const editedKind = m.get("editedKind");
+  const editedAt = m.get("editedAt");
+  const layout = m.get("layout");
   return {
     id: key,
     parentId: strOrNull(m.get("parentId")),
@@ -105,6 +131,10 @@ function readNode(key: string, m: Y.Map<unknown>): NodeData {
     link: strOrNull(m.get("link")),
     imageUrl: strOrNull(m.get("imageUrl")),
     checked: typeof checked === "boolean" ? checked : null,
+    editedBy: strOrNull(m.get("editedBy")),
+    editedKind: editedKind === "human" || editedKind === "ai" ? editedKind : null,
+    editedAt: typeof editedAt === "number" && Number.isFinite(editedAt) ? editedAt : null,
+    layout: LAYOUT_KINDS.includes(layout as LayoutKind) ? (layout as LayoutKind) : null,
   };
 }
 
@@ -138,10 +168,12 @@ function orderBetween(prev: number | undefined, next: number | undefined): numbe
   return (prev + next) / 2;
 }
 
-export function initDoc(doc: Y.Doc, rootText: string): string {
+export function initDoc(doc: Y.Doc, rootText: string, opts?: { layout?: LayoutKind }): string {
   const id = newId();
   doc.transact(() => {
-    nodesMap(doc).set(id, createNodeMap({ id, parentId: null, text: rootText, order: 0 }));
+    const root = createNodeMap({ id, parentId: null, text: rootText, order: 0 });
+    if (opts?.layout) root.set("layout", opts.layout);
+    nodesMap(doc).set(id, root);
     doc.getMap("meta").set("rootId", id);
   });
   return id;
@@ -172,15 +204,21 @@ export function addSibling(doc: Y.Doc, nodeId: string, text = ""): string {
   return id;
 }
 
+/** Marks a node as written by an AI apply (see AI_MARK). A missing node is ignored. */
+export function markAi(doc: Y.Doc, id: string): void {
+  nodesMap(doc).get(id)?.set(AI_MARK, true);
+}
+
 export function updateNode(
   doc: Y.Doc,
   id: string,
-  patch: Partial<Omit<NodeData, "id" | "parentId">>,
+  patch: Partial<Omit<NodeData, "id" | "parentId" | (typeof STAMP_KEYS)[number]>>,
 ): void {
   const m = requireNode(doc, id);
   doc.transact(() => {
     for (const [k, v] of Object.entries(patch)) {
       if (k === "id" || k === "parentId" || v === undefined) continue;
+      if ((STAMP_KEYS as readonly string[]).includes(k)) continue;
       m.set(k, v);
     }
   });

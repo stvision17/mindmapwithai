@@ -271,3 +271,48 @@ describe("AI apply helpers", () => {
     });
   });
 });
+
+describe("AI apply marks the nodes it writes (aiMark)", () => {
+  const marked = (doc: Y.Doc) =>
+    new Set(
+      [...(doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).entries()].filter(([, m]) => m.get("aiMark") === true).map(([id]) => id),
+    );
+  const at = (doc: Y.Doc, ...path: number[]) => path.reduce<TreeNode>((n, i) => n.children[i], getTree(doc));
+
+  it("applyExpand marks each new node, not the parent", () => {
+    const doc = docOf("- r\n  - p");
+    const p = at(doc, 0).id;
+    const ids = applyExpand(doc, p, ["a", "b"]);
+    expect(marked(doc)).toEqual(new Set(ids));
+  });
+
+  it("applyOrganize marks placed and new nodes, not the branch or skipped/unseen ones", () => {
+    const doc = docOf("- r\n  - b\n    - x\n    - y\n    - z");
+    const b = at(doc, 0);
+    const [x, y, z] = b.children.map((c) => c.id);
+    applyOrganize(doc, b.id, [
+      { depth: 0, text: "group" },
+      { depth: 1, text: "x", id: x },
+      { depth: 1, text: "y", id: y },
+      { depth: 0, text: "gone", id: "missing" },
+    ]);
+    const group = at(doc, 0).children.find((c) => c.text === "group")!.id;
+    const m = marked(doc);
+    expect(m).toEqual(new Set([group, x, y]));
+    expect(m.has(z)).toBe(false);
+    expect(m.has(b.id)).toBe(false);
+  });
+
+  it("applyReduce marks survivors and moved children, not the branch", () => {
+    const doc = docOf("- r\n  - b\n    - 가\n      - 가1\n    - 나\n      - 나1\n    - 다");
+    const b = at(doc, 0);
+    const [ga, na, da] = b.children.map((c) => c.id);
+    const na1 = at(doc, 0, 1, 0).id;
+    applyReduce(doc, b.id, [{ depth: 0, text: "가나", ids: [ga, na], from: ["가", "나"] }]);
+    const m = marked(doc);
+    expect(m.has(ga)).toBe(true);
+    expect(m.has(na1)).toBe(true);
+    expect(m.has(b.id)).toBe(false);
+    expect(m.has(da)).toBe(false);
+  });
+});

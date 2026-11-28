@@ -19,6 +19,10 @@ function nodeData(i: number, text = `node ${i}`): NodeData {
     link: null,
     imageUrl: null,
     checked: null,
+    editedBy: null,
+    editedKind: null,
+    editedAt: null,
+    layout: null,
   };
 }
 

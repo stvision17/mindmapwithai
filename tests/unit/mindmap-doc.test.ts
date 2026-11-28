@@ -9,6 +9,8 @@ import {
   moveNode,
   updateNode,
   getTree,
+  markAi,
+  AI_MARK,
 } from "@/lib/mindmap/doc";
 import { toOutline } from "@/lib/mindmap/outline";
 
@@ -204,5 +206,55 @@ describe("mindmap doc", () => {
     expect(ta.children.every((c) => c.order === 0)).toBe(true);
     expect(ta.children.find((c) => c.id === y)!.text).toBe("");
     expect(() => toOutline(a)).not.toThrow();
+  });
+});
+
+describe("edit stamps and layout fields", () => {
+  const rawNode = (doc: Y.Doc, id: string) => (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(id)!;
+
+  it("new nodes carry no stamp or layout keys; readNode reads them as null", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "R");
+    const c = addChild(doc, root, "c");
+    for (const k of ["editedBy", "editedKind", "editedAt", "layout", AI_MARK]) expect(rawNode(doc, c).has(k)).toBe(false);
+    expect(rawNode(doc, root).has("layout")).toBe(false);
+    expect(getTree(doc).children[0]).toMatchObject({ editedBy: null, editedKind: null, editedAt: null, layout: null });
+  });
+
+  it("initDoc writes the root layout when asked", () => {
+    const doc = new Y.Doc();
+    initDoc(doc, "R", { layout: "right" });
+    expect(getTree(doc).layout).toBe("right");
+  });
+
+  it("readNode tolerates bad stamp/layout values", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "R");
+    const c = addChild(doc, root, "c");
+    const good = addChild(doc, root, "g");
+    const m = rawNode(doc, c);
+    m.set("editedBy", 42);
+    m.set("editedKind", "robot");
+    m.set("editedAt", "yesterday");
+    m.set("layout", "spiral");
+    const g = rawNode(doc, good);
+    g.set("editedBy", "u1");
+    g.set("editedKind", "ai");
+    g.set("editedAt", 1234);
+    g.set("layout", "fishbone");
+    const nan = addChild(doc, root, "n");
+    rawNode(doc, nan).set("editedAt", Number.NaN);
+    const [bad, ok, n] = getTree(doc).children;
+    expect(bad).toMatchObject({ editedBy: null, editedKind: null, editedAt: null, layout: null });
+    expect(ok).toMatchObject({ editedBy: "u1", editedKind: "ai", editedAt: 1234, layout: "fishbone" });
+    expect(n.editedAt).toBeNull();
+  });
+
+  it("markAi sets the transient mark and ignores a missing node", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "R");
+    markAi(doc, root);
+    expect(rawNode(doc, root).get(AI_MARK)).toBe(true);
+    expect(() => markAi(doc, "missing")).not.toThrow();
   });
 });

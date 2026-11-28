@@ -3,7 +3,7 @@ import type { Duplex } from "node:stream";
 import { eq } from "drizzle-orm";
 import * as Y from "yjs";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { Hocuspocus, type Connection, type Document, type WebSocketLike } from "@hocuspocus/server";
+import { Hocuspocus, isTransactionOrigin, type Connection, type Document, type WebSocketLike } from "@hocuspocus/server";
 import type { DB } from "@/server/db/client";
 import { map } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
@@ -13,6 +13,7 @@ import { onAccessChanged, onUserBanned, onUserRevoked } from "@/server/events";
 import { recordMapEdited } from "@/server/services/maps";
 import { AUTO_VERSION_LABEL, insertVersion } from "@/server/services/versions";
 import { authenticateCollab, parseDocumentName } from "./auth";
+import { installStamper, type EditActor } from "./stamps";
 
 export interface CollabServerDeps {
   db: DB;
@@ -33,6 +34,8 @@ interface CollabContext {
   nickname?: string;
   /** Revocation counter value when authentication started. */
   authSeq?: number;
+  /** Server-side editor of a direct connection (editMap); its writes are stamped with it. */
+  actor?: { userId: string; kind: "ai" };
 }
 
 interface DocState {
@@ -85,6 +88,27 @@ function cloneY(v: unknown): unknown {
     return t;
   }
   return v;
+}
+
+/**
+ * Who made a transaction, for edit stamps. Hocuspocus 4 applies a client's sync/update
+ * messages with origin `{ source: "connection", connection }` and DirectConnection.transact
+ * with `{ source: "local", context }`; a document load applies its state with no origin.
+ * Only a client connection's user and a direct connection's `actor` are stamped.
+ */
+function identifyEditor(origin: unknown): EditActor | null {
+  if (!isTransactionOrigin(origin)) return null;
+  if (origin.source === "connection") {
+    const userId = (origin.connection.context as CollabContext | undefined)?.userId;
+    return typeof userId === "string" && userId ? { userId, kind: "human" } : null;
+  }
+  if (origin.source === "local") {
+    const actor = (origin.context as CollabContext | undefined)?.actor;
+    return actor && typeof actor.userId === "string" && actor.userId && actor.kind === "ai"
+      ? { userId: actor.userId, kind: "ai" }
+      : null;
+  }
+  return null;
 }
 
 export function createCollabServer(deps: CollabServerDeps): CollabHandle {
@@ -163,6 +187,12 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
       const [m] = await db.select({ ydoc: map.ydoc }).from(map).where(eq(map.id, mapId)).limit(1);
       if (!m) throw new Error("map not found");
       return m.ydoc ? new Uint8Array(m.ydoc) : undefined;
+    },
+
+    async afterLoadDocument({ document }) {
+      // installed after the load, so the loaded state itself is never stamped
+      const detach = installStamper(document, identifyEditor);
+      document.once("destroy", detach);
     },
 
     async onChange({ documentName, context, connection }) {
@@ -259,6 +289,19 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
     }
   }
 
+  async function editMap(mapId: string, actor: { userId: string; kind: "ai" }, fn: (doc: Y.Doc) => void): Promise<void> {
+    const name = docName(mapId);
+    const direct = await hocuspocus.openDirectConnection(name, { actor });
+    try {
+      await direct.transact((doc) => fn(doc));
+      // the stamper wrote its stamps synchronously after the transaction; persist both now
+      const document = direct.document as Document;
+      await document.saveMutex.runExclusive(() => store(name, document));
+    } finally {
+      await direct.disconnect();
+    }
+  }
+
   function getLiveState(mapId: string): Uint8Array | null {
     const d = hocuspocus.documents.get(docName(mapId));
     return d && !d.isLoading ? Y.encodeStateAsUpdate(d) : null;
@@ -277,5 +320,5 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
     await new Promise<void>((r) => wss.close(() => r()));
   }
 
-  return { hocuspocus, handleUpgrade, disconnectUser, replaceDocument, getLiveState, destroy };
+  return { hocuspocus, handleUpgrade, disconnectUser, replaceDocument, editMap, getLiveState, destroy };
 }

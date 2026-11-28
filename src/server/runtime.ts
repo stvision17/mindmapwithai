@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import type { Hocuspocus } from "@hocuspocus/server";
+import type * as Y from "yjs";
 import { createDb, type DB } from "@/server/db/client";
 import type { AiRuntime } from "@/server/ai/runtime";
 // type-only: the socket server and STT client (which use `ws`) are created by server.ts, never by routes
@@ -17,6 +18,12 @@ export interface CollabHandle {
   disconnectUser(userId: string, scope?: { mapId?: string; projectId?: string }): void;
   /** Replaces the map's content for every connected client and persists it. */
   replaceDocument(mapId: string, snapshot: Uint8Array): Promise<void>;
+  /**
+   * Edits the map as a server-side actor (e.g. the Claude bot over MCP): runs `fn` in one
+   * transaction on a direct connection, so every node it writes is stamped with the actor
+   * (kind "ai"), persists, and works when nobody has the map open.
+   */
+  editMap(mapId: string, actor: { userId: string; kind: "ai" }, fn: (doc: Y.Doc) => void): Promise<void>;
   /** Current in-memory state of a loaded map document, or null when nobody has it open. */
   getLiveState(mapId: string): Uint8Array | null;
   /** Unsubscribes from runtime events, closes sockets and flushes pending stores. */
