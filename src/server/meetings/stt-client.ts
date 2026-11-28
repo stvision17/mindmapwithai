@@ -32,6 +32,16 @@ export interface SttClient {
   getJob(id: string): Promise<SttJobStatus>;
 }
 
+/** A non-2xx answer from the STT service; `status` 404 on `/jobs/{id}` means the job is gone (service restarted). */
+export class SttHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, p: string) {
+    super(`STT ${p} → ${status}`);
+    this.status = status;
+    this.name = "SttHttpError";
+  }
+}
+
 export const DEFAULT_STT_URL = "http://127.0.0.1:9095";
 const HEALTH_TIMEOUT_MS = 2_000;
 const OPEN_TIMEOUT_MS = 5_000;
@@ -87,7 +97,7 @@ export function createSttClient(baseUrl: string = DEFAULT_STT_URL, opts: { key?:
       headers: { ...(init?.headers as Record<string, string> | undefined), ...keyHeaders() },
       signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
     });
-    if (!res.ok) throw new Error(`STT ${p} → ${res.status}`);
+    if (!res.ok) throw new SttHttpError(res.status, p);
     return (await res.json()) as T;
   }
 
@@ -249,7 +259,7 @@ export function createFakeSttClient(opts: FakeSttOptions = {}): SttClient {
       return id;
     },
     async getJob(id) {
-      if (!jobs.has(id)) throw new Error("job not found");
+      if (!jobs.has(id)) throw new SttHttpError(404, `/jobs/${id}`);
       return {
         state: "done",
         progress: 100,

@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { and, count, eq, isNull, max, ne, or } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, lt, max, ne, or } from "drizzle-orm";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
@@ -8,7 +8,7 @@ import { meeting, meetingAttendee, meetingSegment, user } from "@/server/db/sche
 import { AppError } from "@/server/errors";
 import { getMeetingAccess, meetingSettings, monthlyMinutesUsed, type Meeting, type MeetingStatus } from "./service";
 import { ASSEMBLY_RETRY_ERROR, acceptsAudio, liveLimits, verifyMeetingToken, type LiveLimits } from "./audio-auth";
-import { BYTES_PER_SEC, assembleWav, storeChunk, storedSeqs } from "./files";
+import { BYTES_PER_SEC, assembleWav, audioStale, storeChunk, storedSeqs } from "./files";
 import { normalizeTheme } from "@/lib/theme";
 import { publish, type MeetingEvent, type SegmentDto } from "./events";
 import type { LiveStt, SttClient, SttSegment } from "./stt-client";
@@ -27,6 +27,8 @@ export interface MeetingAudioDeps {
   tickMs?: number;
   /** Tests: replaces `assembleWav` (e.g. to fail once). */
   assemble?: typeof assembleWav;
+  /** First delay (ms) before retrying restart recovery when the DB is not reachable yet (doubles up to 30 s; default 2 s). */
+  dbRetryMs?: number;
 }
 
 export interface MeetingAudioHandle {
@@ -49,7 +51,9 @@ export interface MeetingAudioHandle {
  *   - `{type:"ack",seq}` only once that seq is on disk (or already was). The client deletes a chunk
  *     only on its own ack.
  *   - `{type:"drop",seq,reason}` for a frame that will never be stored: `out_of_range` (seq > hardCapSec + 60),
- *     `empty` (no PCM), `too_large` (PCM > 2 s), `finished` (reserved: meeting no longer takes audio).
+ *     `empty` (no PCM), `too_large` (PCM > 2 s), `finished` (reserved: meeting no longer takes audio),
+ *     `conflict` (that seq is already stored with different bytes — e.g. another device reused it; the
+ *     client keeps its chunk).
  *   - `{type:"limit",remainingSec}`, `{type:"stop",reason:"limit"}`.
  *   - `{type:"stop",reason:"ended",lastSeq,missing}`: the finish was processed; `missing` lists seqs <= lastSeq
  *     not stored. It is not a licence to delete un-acked chunks: send those (they fill `missing`).
@@ -57,7 +61,7 @@ export interface MeetingAudioHandle {
  * - After a finish, chunks are still accepted up to the bound: holes and a tail beyond lastSeq
  *   (which raises lastSeq) are stored, re-assembled and requeued.
  */
-export type DropReason = "out_of_range" | "finished" | "empty" | "too_large";
+export type DropReason = "out_of_range" | "finished" | "empty" | "too_large" | "conflict";
 
 /** Close codes sent to the browser recorder. */
 export const CLOSE = {
@@ -369,17 +373,30 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
    * socket close. The first failure writes ASSEMBLY_RETRY_ERROR to the meeting; after FAIL_AFTER in a row
    * the meeting becomes `failed` (no longer counts as a live recording). A later success requeues and
    * clears the error.
+   * A meeting the final pass is working on (transcribing / diarizing / reporting) keeps its status: only the
+   * audio fields change, and onRecordingFinished asks the queue to run it once more after the current job
+   * (the job reads its own copy of audio.wav). A `done` meeting is requeued: new audio must be transcribed.
    */
   async function assembleAndQueue(s: State) {
     if (s.mode !== "finished" || !s.lateDirty) return;
     s.lateDirty = false;
+    let requeued: boolean;
     try {
       const wav = await assemble(s.id, s.lastSeq);
-      const hasGaps = s.lostTail || wav.missing.length > 0;
-      await db
+      const audio = { durationMs: wav.durationMs, lastSeq: s.lastSeq, hasGaps: s.lostTail || wav.missing.length > 0 };
+      const r = await db
         .update(meeting)
-        .set({ status: "queued", progress: 0, error: null, durationMs: wav.durationMs, lastSeq: s.lastSeq, hasGaps })
-        .where(eq(meeting.id, s.id));
+        .set({ status: "queued", progress: 0, error: null, ...audio })
+        .where(and(
+          eq(meeting.id, s.id),
+          or(
+            inArray(meeting.status, ["recording", "queued", "done"]),
+            and(eq(meeting.status, "failed"), eq(meeting.error, ASSEMBLY_RETRY_ERROR)),
+          ),
+        ))
+        .returning({ id: meeting.id });
+      requeued = r.length > 0;
+      if (!requeued) await db.update(meeting).set(audio).where(eq(meeting.id, s.id));
     } catch (e) {
       s.lateDirty = true;
       s.failures += 1;
@@ -395,8 +412,16 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     s.failures = 0;
     s.retryAt = null;
     s.retryDelay = RETRY_FIRST_MS;
-    publishStatus(s, "queued");
+    if (requeued) publishStatus(s, "queued");
     onFinished(s.id);
+  }
+
+  /** Raises the stored lastSeq of a finished meeting (never lowers it). */
+  async function persistLastSeq(s: State, seq: number) {
+    await db
+      .update(meeting)
+      .set({ lastSeq: seq })
+      .where(and(eq(meeting.id, s.id), or(isNull(meeting.lastSeq), lt(meeting.lastSeq, seq))));
   }
 
   /**
@@ -424,10 +449,21 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     if (r) publishStatus(s, r.status, r.progress, ASSEMBLY_RETRY_ERROR);
   }
 
-  /** `stop: ended` with the meeting's lastSeq and the seqs <= lastSeq that are not stored. */
+  /**
+   * `stop: ended` with the meeting's lastSeq and the seqs <= lastSeq that are not stored. Never throws: a busy
+   * chunk folder (EBUSY / EPERM) only skips this `ended` (the recorder resends `finish`); it must not keep
+   * `finish` from assembling.
+   */
   async function sendEnded(s: State, ws: WebSocket | null) {
     if (!ws || ws.readyState !== ws.OPEN) return;
-    const have = new Set(await storedSeqs(s.id));
+    let stored: number[];
+    try {
+      stored = await storedSeqs(s.id);
+    } catch (e) {
+      console.warn(`[meeting-audio] ${s.id} ended not sent (chunk folder unreadable)`, (e as Error).message);
+      return;
+    }
+    const have = new Set(stored);
     const missing: number[] = [];
     for (let q = 0; q <= s.lastSeq; q++) if (!have.has(q)) missing.push(q);
     send(ws, { type: "stop", reason: "ended", lastSeq: s.lastSeq, missing });
@@ -448,20 +484,26 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     if (pcm.length > MAX_CHUNK_BYTES) return drop("too_large");
     if (s.mode === "finished") {
       // late chunk: a hole in 0..lastSeq, or a tail the browser recorded after a lost-device finish
-      if (await storeChunk(s.id, seq, pcm)) {
+      const r = await storeChunk(s.id, seq, pcm);
+      if (r === "conflict") return drop("conflict");
+      if (r === "stored") {
         s.lateDirty = true;
         s.highestStored = Math.max(s.highestStored, seq);
-        if (seq > s.lastSeq) {
-          s.lastSeq = seq;
-          s.lostTail = false;
-        }
+      }
+      if (seq > s.lastSeq) {
+        // persisted before the ack: after a restart, recovery assembles up to it (I-2); a failed write is not acked
+        await persistLastSeq(s, seq);
+        s.lastSeq = seq;
+        s.lostTail = false;
+        s.lateDirty = true;
       }
       send(ws, { type: "ack", seq });
       return;
     }
-    const fresh = await storeChunk(s.id, seq, pcm);
+    const r = await storeChunk(s.id, seq, pcm);
+    if (r === "conflict") return drop("conflict");
     send(ws, { type: "ack", seq });
-    if (fresh) {
+    if (r === "stored") {
       s.highestStored = Math.max(s.highestStored, seq);
       if (seq > s.lastForwarded) {
         s.lastForwarded = seq;
@@ -479,6 +521,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     if (s.mode === "recording") return finish(s, n ?? s.highestStored, false);
     if (n !== null && n > s.lastSeq && n <= maxSeq(s)) {
       // the client recorded further than the server knew (lost-device finish): extend; holes become gaps
+      await persistLastSeq(s, n);
       s.lastSeq = n;
       s.lostTail = false;
       s.lateDirty = true;
@@ -545,6 +588,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       if (known) return known;
       if (m.status === "ready") return startMeeting(m, u.id);
       const [fresh] = await db.select().from(meeting).where(eq(meeting.id, m.id)).limit(1);
+      if (isEndedRow(fresh)) return adoptEnded(fresh, true);
       const s = await newState(fresh, fresh.status === "recording" ? "recording" : "finished");
       states.set(m.id, s);
       return s;
@@ -661,14 +705,89 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   }, PING_MS);
   pinger.unref?.();
 
-  // Meetings left `recording` by an earlier process: their lost-device clock starts now.
-  void withLock(async () => {
+  /**
+   * Restart recovery. Meetings left `recording` with no endedAt: their lost-device clock starts now. Meetings
+   * whose finish was stored (endedAt + lastSeq) but not assembled, and `failed` ones whose assembly kept failing:
+   * re-assembled from disk with the **stored** lastSeq (chunks past it are not part of the recording) and
+   * queued, through the same per-meeting queue and retry backoff as a live finish. An ended recording with no
+   * chunks on disk becomes `failed` (ASSEMBLY_RETRY_ERROR, so it frees its slot and still takes late chunks).
+   */
+  /** finish() was stored (endedAt + lastSeq) or assembly kept failing: the recording is over, whatever the status says. */
+  const isEndedRow = (m: Meeting) =>
+    (m.status === "recording" && m.endedAt !== null && m.lastSeq !== null) ||
+    (m.status === "failed" && m.error === ASSEMBLY_RETRY_ERROR);
+
+  /** Finished state with the stored lastSeq; `assemble` queues a re-assembly on the per-meeting queue. */
+  async function adoptEnded(m: Meeting, assembleIt: boolean): Promise<State> {
+    const s = await newState(m, "finished");
+    s.lostTail = m.hasGaps;
+    states.set(m.id, s);
+    if (assembleIt && s.highestStored >= 0) {
+      s.lateDirty = true;
+      void run(s, () => assembleAndQueue(s));
+    }
+    return s;
+  }
+
+  async function recover() {
     const rows = await db
       .select()
       .from(meeting)
-      .where(and(eq(meeting.status, "recording"), eq(meeting.source, "live"), isNull(meeting.deletedAt)));
-    for (const m of rows) if (!states.has(m.id)) states.set(m.id, await newState(m, "recording"));
-  }).catch((e) => console.error("[meeting-audio] recovery failed", e));
+      .where(and(
+        eq(meeting.source, "live"),
+        isNull(meeting.deletedAt),
+        or(eq(meeting.status, "recording"), and(eq(meeting.status, "failed"), eq(meeting.error, ASSEMBLY_RETRY_ERROR))),
+      ));
+    for (const m of rows) {
+      if (states.has(m.id)) continue;
+      if (!isEndedRow(m)) {
+        states.set(m.id, await newState(m, "recording"));
+        continue;
+      }
+      const s = await adoptEnded(m, false);
+      if (s.highestStored < 0) {
+        console.warn(`[meeting-audio] ${m.id} ended recording has no chunks on disk`);
+        const r = await db
+          .update(meeting)
+          .set({ status: "failed", error: ASSEMBLY_RETRY_ERROR })
+          .where(and(eq(meeting.id, m.id), eq(meeting.status, "recording")))
+          .returning({ id: meeting.id });
+        if (r.length) publishStatus(s, "failed", 0, ASSEMBLY_RETRY_ERROR);
+        continue;
+      }
+      s.lateDirty = true;
+      void run(s, () => assembleAndQueue(s));
+    }
+
+    // I-2: finished live meetings whose chunks changed after audio.wav was written (a late chunk acked, then a
+    // crash before the re-assembly) — signal: chunk folder newer than audio.wav, or the stored lastSeq past it
+    const later = await db
+      .select()
+      .from(meeting)
+      .where(and(
+        eq(meeting.source, "live"),
+        isNull(meeting.deletedAt),
+        inArray(meeting.status, ["queued", "transcribing", "diarizing", "reporting", "done"]),
+      ));
+    for (const m of later) {
+      if (states.has(m.id) || !(await audioStale(m.id, m.lastSeq, m.durationMs))) continue;
+      console.log(`[meeting-audio] ${m.id} chunks changed after the last assembly: re-assembling`);
+      await adoptEnded(m, true);
+    }
+  }
+
+  // The DB may not be up yet at boot (ECONNREFUSED): retry with backoff until it works or we shut down.
+  void (async () => {
+    for (let delay = deps.dbRetryMs ?? 2_000; !destroyed; delay = Math.min(delay * 2, 30_000)) {
+      try {
+        await withLock(recover);
+        return;
+      } catch (e) {
+        console.error(`[meeting-audio] recovery failed; retry in ${delay / 1000}s`, (e as Error).message ?? e);
+        await new Promise<void>((r) => setTimeout(r, delay).unref?.());
+      }
+    }
+  })();
 
   // ── public ──────────────────────────────────────────────────────────────────────────────
 

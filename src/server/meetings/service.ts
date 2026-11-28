@@ -6,10 +6,22 @@ import { canCreateMapInProject } from "@/server/authz/permissions";
 import { AppError } from "@/server/errors";
 import { getActiveProject, getProjectRole, type ProjectRole } from "@/server/services/projects";
 import { getSetting } from "@/server/services/settings";
+import { getRuntime } from "@/server/runtime";
+import { publish } from "./events";
+import { hasAssembledAudio, removeMeetingFiles } from "./files";
 
 export type MeetingStatus =
   | "ready" | "recording" | "uploading" | "queued" | "transcribing" | "diarizing" | "reporting" | "done" | "failed";
 export type MeetingAccess = "manage" | "view";
+
+/**
+ * The only texts the final pass writes to `meeting.error` / status events (raw STT / AI errors go to the log only).
+ * STT_DOWN_MESSAGE on a `queued` meeting: "대기 중 — 음성 인식 PC가 꺼져 있어요".
+ */
+export const STT_DOWN_MESSAGE = "음성 인식 PC가 꺼져 있어요";
+export const JOB_FAILED_MESSAGE = "받아쓰기에 실패했어요";
+export const REPORT_FAILED_MESSAGE = "보고서를 만들지 못했어요";
+export const AUDIO_MISSING_MESSAGE = "녹음 파일을 찾을 수 없어요";
 export type Meeting = typeof meeting.$inferSelect;
 export type MeetingAttendee = typeof meetingAttendee.$inferSelect;
 export type MeetingListItem = Omit<Meeting, "speakerMap" | "deletedAt">;
@@ -213,6 +225,31 @@ export async function deleteMeeting(db: DB, u: SessionUser, meetingId: string): 
   const m = await requireManage(db, u, meetingId);
   if (m.status === "recording") throw new AppError("CONFLICT", "녹음 중인 회의는 지울 수 없어요");
   await db.update(meeting).set({ deletedAt: new Date() }).where(eq(meeting.id, meetingId));
+  // a file still held open (an STT job, ffmpeg) keeps the folder: the queue's maintenance sweep retries it
+  await removeMeetingFiles(meetingId).catch((e) =>
+    console.warn(`[meetings] ${meetingId} files not removed yet`, (e as Error).message),
+  );
+}
+
+/**
+ * 「받아쓰기 요청」: queues the full pass again for a `done` or `failed` meeting (manage access). A `queued`
+ * meeting (e.g. waiting for the STT PC) is only nudged. Needs the assembled audio: an assembly-failed meeting
+ * keeps its state (it still takes late chunks). Live segments are kept; the final ones are replaced when the job is done.
+ */
+export async function requestTranscription(db: DB, u: SessionUser, meetingId: string): Promise<void> {
+  const m = await requireManage(db, u, meetingId);
+  if (m.status !== "queued") {
+    if (m.status !== "done" && m.status !== "failed") throw new AppError("CONFLICT", "지금은 받아쓰기를 요청할 수 없어요");
+    if (!(await hasAssembledAudio(meetingId))) throw new AppError("VALIDATION", AUDIO_MISSING_MESSAGE);
+    const r = await db
+      .update(meeting)
+      .set({ status: "queued", progress: 0, error: null })
+      .where(and(eq(meeting.id, meetingId), inArray(meeting.status, ["done", "failed"]), isNull(meeting.deletedAt)))
+      .returning({ id: meeting.id });
+    if (!r.length) throw new AppError("CONFLICT", "지금은 받아쓰기를 요청할 수 없어요");
+    publish(meetingId, { type: "status", status: "queued", progress: 0, sttLive: m.sttLiveAvailable });
+  }
+  getRuntime().onRecordingFinished?.(meetingId);
 }
 
 /** System-side status update (workers/queue); no user check. */
@@ -228,14 +265,61 @@ export async function setStatus(
   await db.update(meeting).set(set).where(eq(meeting.id, id));
 }
 
-/** Replaces a meeting's final transcript atomically; a new diarization renumbers speakers, so the speaker map is cleared. */
+type Span = { startMs: number; endMs: number; speaker?: number | null };
+
+/** Share of a new speaker's talk time (inside the old audio span) that must overlap one old speaker to inherit its name. */
+export const SPEAKER_CARRY_SHARE = 0.5;
+
+/**
+ * R16a: a new diarization renumbers speakers, so names are carried by time overlap. For each new speaker the
+ * old speaker it overlaps most (ms) gives its name, but only when that overlap is ≥ SPEAKER_CARRY_SHARE of the
+ * new speaker's talk time inside the old segments' span; otherwise it stays unnamed. Many-to-one is allowed.
+ */
+export function carrySpeakerNames(old: Span[], oldMap: Record<string, string>, next: Span[]): Record<string, string> {
+  if (!old.length || !Object.keys(oldMap).length) return {};
+  const spanStart = Math.min(...old.map((o) => o.startMs));
+  const spanEnd = Math.max(...old.map((o) => o.endMs));
+  const named = old.filter((o) => Number.isInteger(o.speaker) && oldMap[String(o.speaker)]);
+  const out: Record<string, string> = {};
+  const speakers = new Set(next.map((g) => g.speaker).filter((x): x is number => Number.isInteger(x)));
+  for (const sp of speakers) {
+    const mine = next.filter((g) => g.speaker === sp);
+    let talk = 0;
+    for (const g of mine) talk += Math.max(0, Math.min(g.endMs, spanEnd) - Math.max(g.startMs, spanStart));
+    if (talk <= 0) continue;
+    const overlap = new Map<number, number>();
+    for (const g of mine) {
+      for (const o of named) {
+        const x = Math.min(g.endMs, o.endMs) - Math.max(g.startMs, o.startMs);
+        if (x > 0) overlap.set(o.speaker!, (overlap.get(o.speaker!) ?? 0) + x);
+      }
+    }
+    let best: number | null = null;
+    let bestMs = 0;
+    for (const [o, ms] of overlap) if (ms > bestMs) [best, bestMs] = [o, ms];
+    if (best !== null && bestMs >= SPEAKER_CARRY_SHARE * talk) out[String(sp)] = oldMap[String(best)];
+  }
+  return out;
+}
+
+/**
+ * Replaces a meeting's final transcript atomically. A new diarization renumbers speakers, so the speaker map is
+ * rebuilt in the same transaction from the old one by time overlap (carrySpeakerNames).
+ */
 export async function replaceFinalSegments(
   db: DB,
   meetingId: string,
   segments: { startMs: number; endMs: number; text: string; speaker?: number | null }[],
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    await tx.delete(meetingSegment).where(and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, "final")));
+    const finalOf = and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, "final"));
+    const old = await tx
+      .select({ startMs: meetingSegment.startMs, endMs: meetingSegment.endMs, speaker: meetingSegment.speaker })
+      .from(meetingSegment)
+      .where(finalOf);
+    const [cur] = await tx.select({ speakerMap: meeting.speakerMap }).from(meeting).where(eq(meeting.id, meetingId));
+    const speakerMap = carrySpeakerNames(old, cur?.speakerMap ?? {}, segments);
+    await tx.delete(meetingSegment).where(finalOf);
     if (segments.length) {
       await tx.insert(meetingSegment).values(
         segments.map((g, seq) => ({
@@ -244,7 +328,7 @@ export async function replaceFinalSegments(
         })),
       );
     }
-    await tx.update(meeting).set({ speakerMap: {} }).where(eq(meeting.id, meetingId));
+    await tx.update(meeting).set({ speakerMap }).where(eq(meeting.id, meetingId));
   });
 }
 

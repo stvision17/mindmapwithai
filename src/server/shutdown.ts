@@ -9,6 +9,8 @@ export interface ShutdownDeps {
   getCollab: () => { destroy(): Promise<void> } | null | undefined;
   /** The meeting audio socket, if started; `destroy` closes sockets and waits for chunk writes. */
   getMeetingAudio?: () => { destroy(): Promise<void> } | null | undefined;
+  /** The meeting final-pass queue, if started; `stop` ends polling and timers (a running job is requeued at next start). */
+  getMeetingQueue?: () => { stop(): Promise<void> } | null | undefined;
   /** Ends the DB pool (after the collab flush, which still writes). */
   closeDb: () => Promise<void>;
   exit?: (code: number) => void;
@@ -45,6 +47,10 @@ export function createGracefulShutdown(deps: ShutdownDeps): (signal: string) => 
       try {
         const closed = new Promise<void>((resolve) => deps.server.close(() => resolve()));
         deps.server.closeIdleConnections?.();
+        // started first (no new jobs or status writes), awaited after the flushes so it never delays them
+        const queueStopped = Promise.resolve()
+          .then(() => deps.getMeetingQueue?.()?.stop())
+          .then(() => true, (e: unknown) => (console.error("[shutdown] meeting queue stop failed", e), false));
         try {
           await deps.getCollab()?.destroy();
         } catch (e) {
@@ -57,6 +63,7 @@ export function createGracefulShutdown(deps: ShutdownDeps): (signal: string) => 
           code = 1;
           console.error("[shutdown] meeting audio close failed", e);
         }
+        if (!(await queueStopped)) code = 1;
         deps.server.closeAllConnections?.();
         // Upgraded sockets the realtime server does not own (e.g. dev HMR, a stray upgrade)
         // keep `close` pending; exiting destroys them, so wait only briefly.
