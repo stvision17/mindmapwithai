@@ -26,6 +26,9 @@ async function main() {
       const counts: Record<string, number> = {};
       for (const t of r.blockTypes) counts[t] = (counts[t] ?? 0) + 1;
       console.log(`  [round ${r.round}] stop_reason=${r.stopReason} blocks=${JSON.stringify(counts)}`);
+      console.log(`  [round ${r.round}] answer text:
+${r.text ?? ""}
+  [end answer]`);
     },
   });
   const rounds: AiUsage[] = [];
@@ -35,6 +38,7 @@ async function main() {
     search: async (req) => {
       const r = await real.search!({ ...req, onUsage: (u) => rounds.push(u) });
       urls = r.resultUrls;
+      console.log(`  parsed ideas (before filtering): ${JSON.stringify(r.output)}`);
       return r;
     },
   };

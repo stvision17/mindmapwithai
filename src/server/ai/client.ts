@@ -55,7 +55,12 @@ export interface AiClient {
 export const SEARCH_REFUSED_MESSAGE = "검색은 API 크레딧이 있을 때만 쓸 수 있어요";
 /** Requests per search call, pause_turn continuations included. */
 export const MAX_SEARCH_ROUNDS = 3;
-export const WEB_SEARCH_TOOL = "web_search_20260209";
+/**
+ * Basic web search (no dynamic filtering): with `web_search_20260209` the results were
+ * filtered inside code execution and the model answered with no ideas (live smoke,
+ * 2026-11-28); the basic tool puts the results, with their URLs, straight into context.
+ */
+export const WEB_SEARCH_TOOL = "web_search_20250305";
 
 export const REFUSAL_MESSAGE = "AI가 이 요청을 처리하지 못했습니다";
 
@@ -164,7 +169,7 @@ function usageOf(res: ParsedMessage, requested: string): AiUsage {
 }
 
 /** One search request's outcome, for diagnostics (scripts/smoke-search.mts). */
-export type SearchRoundInfo = { round: number; stopReason: string | null; blockTypes: string[] };
+export type SearchRoundInfo = { /** The answer text of this round (diagnostics). */ text?: string; round: number; stopReason: string | null; blockTypes: string[] };
 
 export function createAnthropicAiClient(
   apiKey: string,
@@ -206,7 +211,7 @@ export function createAnthropicAiClient(
     },
 
     /**
-     * Web search with `web_search_20260209`. The answer is JSON in text, validated with the
+     * Web search with `web_search_20250305` (basic). The answer is JSON in text, validated with the
      * request's zod schema: structured outputs are documented as incompatible with
      * citations, which web search answers carry. Plain `messages.create` with no server-side
      * fallback and `maxRetries: 0`: a retry or a re-run on another model could bill the
@@ -215,7 +220,7 @@ export function createAnthropicAiClient(
      * is reported after every request, so a later failure still logs what was billed.
      */
     async search<T>(req: AiSearchRequest<T>): Promise<AiSearchResult<T>> {
-      const tools: Anthropic.Messages.WebSearchTool20260209[] = [
+      const tools: Anthropic.Messages.WebSearchTool20250305[] = [
         { type: WEB_SEARCH_TOOL, name: "web_search", max_uses: req.maxSearches },
       ];
       const messages: Anthropic.Messages.MessageParam[] = [{ role: "user", content: req.prompt }];
@@ -231,7 +236,7 @@ export function createAnthropicAiClient(
           output_config: { effort: req.effort },
         } satisfies Anthropic.Messages.MessageCreateParamsNonStreaming;
         const res = (await sdk.messages.create(params, { maxRetries: 0, timeout: 180_000 })) as SearchMessage;
-        o.onSearchRound?.({ round, stopReason: res.stop_reason ?? null, blockTypes: (res.content ?? []).map((b) => String(b?.type)) });
+        o.onSearchRound?.({ round, stopReason: res.stop_reason ?? null, blockTypes: (res.content ?? []).map((b) => String(b?.type)), text: finalText(res.content) });
         const n = res.usage?.server_tool_use?.web_search_requests ?? 0;
         searches += n;
         req.onUsage?.({ ...usageOf(res, req.model), webSearches: n });

@@ -81,7 +81,7 @@ function fakeSdk(responses: Record<string, unknown>[]) {
 }
 
 describe("Anthropic client search", () => {
-  it("sends web_search_20260209 with max_uses, no retries, no fallbacks, no structured output", async () => {
+  it("sends web_search_20250305 with max_uses, no retries, no fallbacks, no structured output", async () => {
     const f = fakeSdk([
       {
         stop_reason: "end_turn",
@@ -93,7 +93,7 @@ describe("Anthropic client search", () => {
     const out = await createAnthropicAiClient("k", { sdk: f.sdk as never }).search!({ ...base, onUsage });
     expect(out).toEqual({ output: { ideas: [{ text: "A", url: "https://a.example/1" }] }, resultUrls: ["https://a.example/1"], searches: 2 });
     const { params, options } = f.seen[0];
-    expect(params.tools).toEqual([{ type: "web_search_20260209", name: "web_search", max_uses: 5 }]);
+    expect(params.tools).toEqual([{ type: "web_search_20250305", name: "web_search", max_uses: 5 }]);
     expect(params).not.toHaveProperty("fallbacks");
     expect(params).not.toHaveProperty("betas");
     expect(params).not.toHaveProperty("tool_choice");
@@ -201,14 +201,14 @@ describe("searchExpandBranch", () => {
     ]);
   });
 
-  it("uses Sonnet 5.5 with max 5 searches and today's KST date", async () => {
+  it("uses Sonnet 5.5 with max 3 searches and today's KST date", async () => {
     const ai = searchAi([{ text: "x", url: null }], []);
     // 2026-11-28 16:00 UTC is already 2026-11-29 in Seoul.
     const now = new Date("2026-11-28T16:00:00Z");
     await searchExpandBranch(ai.client, { nodePath: ["a 검색"], siblings: [], children: [], now });
     const req = ai.calls[0];
     expect(req.model).toBe("claude-sonnet-5-5");
-    expect(req.maxSearches).toBe(5);
+    expect(req.maxSearches).toBe(3);
     expect(req.feature).toBe("expand");
     expect(kstDate(now)).toBe("2026-11-29");
     expect(req.system).toBe(searchSystemPrompt(now));

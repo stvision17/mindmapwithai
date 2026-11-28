@@ -33,7 +33,7 @@ export const EFFORT: Record<BranchFeature, AiEffort> = {
  */
 export const SEARCH_MODELS = ["claude-sonnet-5-5", "claude-opus-5-5"];
 /** `max_uses` of the web_search tool per request. */
-export const MAX_SEARCHES = 5;
+export const MAX_SEARCHES = 3;
 /** 가지 늘리기 searches the web when the selected node's text asks for it. */
 export const wantsSearch = (nodeText: string) => nodeText.includes("검색");
 
@@ -72,6 +72,7 @@ export const SYSTEM_PROMPTS: Record<BranchFeature, string> = {
     "You research one node of a mind map on the web and suggest new child ideas for it, each backed by a web source.",
     "Accuracy comes first. Use the web_search tool and prefer the most recent reliable sources (official sites, primary sources, reputable news). Never state anything the search results do not support; if the node asks about recent events, prefer the newest sources and check their dates against today's date.",
     "Each idea is one short node label (a few words up to one short sentence, no numbering, no trailing punctuation) with one fact from one source, plus that source's URL exactly as it appeared in the search results. One idea per source fact; do not repeat the node's existing children or each other.",
+    "Always return the requested number of ideas: when the sources are thin, use the best-supported facts you found. Return an empty list only if every search failed.",
     'When you are done, reply with only this JSON object and nothing else: {"ideas":[{"text":"...","url":"https://..."}]}',
     DATA_RULE,
   ].join("\n"),
