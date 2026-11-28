@@ -296,3 +296,86 @@ def test_end_after_reconnect_backlog_uses_bounded_holds():
     asyncio.run(main())
     assert max(lengths) <= MAX_DECODE_S * SR
     assert finals[-1]["endMs"] >= 95000  # the whole backlog was transcribed
+
+
+def test_batch_never_hangs_under_busy_live_threads():  # regression: _batch_due set while the lock was free
+    trials, worst = 30, 0.0  # the pre-fix lock hung within the first few trials
+    for trial in range(trials):
+        lock = PriorityGpuLock(batch_starve_s=0.01)
+        stop = threading.Event()
+
+        def live_worker():
+            while not stop.is_set():
+                with lock.hold("live"):
+                    pass  # no sleep inside the hold: maximum contention
+
+        lives = [threading.Thread(target=live_worker, daemon=True) for _ in range(5)]
+        for t in lives:
+            t.start()
+        got = threading.Event()
+
+        def batch():
+            for _ in range(3):
+                with lock.hold("batch"):
+                    pass
+            got.set()
+
+        t0 = time.monotonic()
+        tb = threading.Thread(target=batch, daemon=True)
+        tb.start()
+        ok = got.wait(2.0)
+        worst = max(worst, time.monotonic() - t0)
+        stop.set()
+        for t in lives:
+            t.join(2.0)
+        assert ok, f"trial {trial}: batch did not get the lock within 2 s"
+        assert not any(t.is_alive() for t in lives), f"trial {trial}: live threads hung"
+    assert worst < 2.0
+
+
+def test_successful_load_clears_last_load_error():
+    from stt_service.gpu import Engine
+
+    eng = Engine()
+    eng.models = ModelHolder(loader=lambda n: n)
+    eng._free_vram_mb = lambda: 3000
+    eng.prepare("large-v3")
+    assert eng.last_load_error
+    eng._free_vram_mb = lambda: 9000
+    eng.prepare("large-v3")
+    assert eng.last_load_error is None
+
+
+def test_flush_resets_backlog_flag():
+    from stt_service.live import MAX_DECODE_S
+
+    s = LiveSession(lambda a: [])
+    s.add_pcm(pcm(MAX_DECODE_S + 5))
+    s.take()
+    s.flush()
+    assert s._truncated is False
+
+
+def test_decode_failure_during_end_backlog_is_reported():
+    from stt_service.live import MAX_DECODE_S
+
+    errors = []
+
+    def tr(audio):
+        raise RuntimeError("CUDA error")
+
+    async def on_error(e):
+        errors.append(e)
+
+    async def send(m):
+        pass
+
+    async def main():
+        r = LiveRunner(LiveSession(tr), PriorityGpuLock(), send, step=1.0, on_error=on_error)
+        r._last = time.monotonic()  # throttled: no decode before "end"
+        await r.feed(pcm(MAX_DECODE_S + 10))
+        await r.end()
+        return r
+
+    r = asyncio.run(main())
+    assert isinstance(r.error, RuntimeError) and len(errors) == 1

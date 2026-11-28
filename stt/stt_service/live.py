@@ -115,6 +115,7 @@ class LiveSession:
         with self._mutex:
             audio = self._buf
             self._new = 0
+            self._truncated = False
         segs = self._transcribe(audio) if len(audio) >= SR * 0.1 else []
         msg = self._final([s for s in segs if s[2].strip()])
         self._cut(len(audio) / SR)
@@ -194,7 +195,13 @@ class LiveRunner:
         if self.error is not None:
             return
         while self.session.backlogged():  # bounded holds for a backlog, then the tail
-            msgs, _, _ = await asyncio.to_thread(self._decode_locked)
+            try:
+                msgs, _, _ = await asyncio.to_thread(self._decode_locked)
+            except Exception as e:  # noqa: BLE001 — same handling as a failed live decode
+                self.error = e
+                if self.on_error is not None:
+                    await self.on_error(e)
+                return
             for m in msgs:
                 await self.send(m)
         for m in await asyncio.to_thread(self._locked, self.session.flush):
