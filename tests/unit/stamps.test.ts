@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { addChild, FLAG_KEY, initDoc, updateNode } from "@/lib/mindmap/doc";
 import { installStamper, type EditActor } from "@/server/collab/stamps";
-import { MEETING_AI_USER_ID } from "@/server/meetings/map";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 
 /** Origins standing in for connections: each maps to an actor through `identify`. */
 const HUMAN = { who: "alice" };

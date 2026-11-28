@@ -2,7 +2,7 @@ import * as Y from "yjs";
 import { z } from "zod";
 import { addChild, FLAG_KEY, SPAN_KEY, updateNode } from "@/lib/mindmap/doc";
 import { MAX_MAP_NODES, MAX_NOTE, validText } from "@/server/mcp/mapOps";
-import { MEETING_AI_USER_ID } from "./map";
+import { MEETING_AI_USER_ID } from "./system-user";
 import type { DeltaDropReason, DeltaResult } from "./types";
 
 const Lines = z.tuple([z.number(), z.number()]);
@@ -78,6 +78,9 @@ type Span = { startMs: number; endMs: number };
  * Choices beyond the brief: the root is also never rewritten or flagged (`root`); a remove
  * whose subtree holds the parent of an accepted add, a repeated target, or a flag on a node
  * removed in this delta is `invalid`; adds whose parent ref was dropped are `unknown-id`.
+ * Flags carried on adds count against `caps.flags` first; past the cap the add stays and its
+ * flag is dropped (`{ op: "flag", reason: "cap" }`). An add's flag reason is cut to 200
+ * characters, and an empty one means no flag.
  */
 export function applyMeetingDelta(
   doc: Y.Doc,
@@ -156,6 +159,7 @@ export function applyMeetingDelta(
   const addParents = new Set<string>(); // existing nodes that receive an accepted add
   const seenRefs = new Set<string>();
   let nodeCount = nodes.size;
+  let flagSlots = 0; // flags written by this delta (add flags first), against caps.flags
   for (const a of delta.add ?? []) {
     const ref = a?.ref;
     const dup = typeof ref !== "string" || !ref || seenRefs.has(ref) || nodes.has(ref);
@@ -175,7 +179,7 @@ export function applyMeetingDelta(
     }
     const text = cleanText(a.text);
     const span = spanOf(a.lines);
-    if (dup || !text || !span || !okNote(a.note) || (a.flag !== undefined && !okReason(a.flag)) || depth > MAX_ADD_DEPTH) {
+    if (dup || !text || !span || !okNote(a.note) || depth > MAX_ADD_DEPTH) {
       drop("add", ref, "invalid");
       continue;
     }
@@ -188,7 +192,15 @@ export function applyMeetingDelta(
       continue;
     }
     nodeCount++;
-    adds.push({ ref, parent, text, note: a.note, span, flag: a.flag?.trim() });
+    // A bad flag reason never costs the add (ruling 2): too long is cut, empty means no flag.
+    // Over the shared flags cap (ruling 1) the add stays and only its flag is dropped.
+    let flag = typeof a.flag === "string" ? a.flag.trim().slice(0, MAX_FLAG_REASON).trim() : "";
+    if (flag && flagSlots >= caps.flags) {
+      drop("flag", ref, "cap");
+      flag = "";
+    }
+    if (flag) flagSlots++;
+    adds.push({ ref, parent, text, note: a.note, span, flag: flag || undefined });
     refDepth.set(ref, depth);
     if ("id" in parent) addParents.add(parent.id);
   }
@@ -197,6 +209,7 @@ export function applyMeetingDelta(
   type PlannedRewrite = { m: Y.Map<unknown>; patch: { text?: string; note?: string }; span: Span | null };
   const rewrites: PlannedRewrite[] = [];
   const rewritten = new Set<string>();
+  const textRewritten = new Set<string>(); // accepted rewrites that change the text
   for (const r of delta.rewrite ?? []) {
     const t = target(r?.id, r?.seen ?? null);
     if (typeof t === "string") {
@@ -219,6 +232,7 @@ export function applyMeetingDelta(
       continue;
     }
     rewrites.push({ m: t.m, patch, span });
+    if (patch.text !== undefined) textRewritten.add(r.id);
   }
 
   // ---- plan: removes ----------------------------------------------------------------
@@ -275,16 +289,19 @@ export function applyMeetingDelta(
       continue;
     }
     flagged.add(id);
-    if ("m" in tgt) {
+    // An accepted text rewrite makes the stamper clear the flag unless this delta writes it
+    // again, so a re-flag with the same reason is not a no-op then (F1).
+    if ("m" in tgt && !textRewritten.has(id)) {
       // unchanged (clearing an absent flag, or the same reason again): write nothing, no cap slot
       const cur = tgt.m.get(FLAG_KEY) as { reason?: unknown } | undefined;
       const curReason = cur && typeof cur === "object" && typeof cur.reason === "string" ? cur.reason : null;
       if (reason === null ? !tgt.m.has(FLAG_KEY) : curReason === reason.trim()) continue;
     }
-    if (flags.length >= caps.flags) {
+    if (flagSlots >= caps.flags) {
       drop("flag", id, "cap");
       continue;
     }
+    flagSlots++;
     flags.push({ target: tgt, reason: reason === null ? null : reason.trim() });
   }
 

@@ -8,7 +8,7 @@ import { createAuth, type Auth } from "@/server/auth/auth";
 import { getMapAccess } from "@/server/authz/permissions";
 import { signUp } from "@/server/services/accounts";
 import { onAccessChanged } from "@/server/events";
-import { MEETING_AI_USER_ID } from "@/server/meetings/map";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import { getProjectRole } from "@/server/services/projects";
 import {
   consumeSignupInvite,

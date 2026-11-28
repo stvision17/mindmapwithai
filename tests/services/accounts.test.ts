@@ -14,7 +14,7 @@ import {
   setBanned,
   signUp,
 } from "@/server/services/accounts";
-import { MEETING_AI_USER_ID } from "@/server/meetings/map";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 
 let db: DB;
 let auth: Auth;
