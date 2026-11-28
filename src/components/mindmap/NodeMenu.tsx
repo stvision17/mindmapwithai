@@ -24,6 +24,7 @@ export function NodeMenu({
   y,
   isRoot,
   hasChildren = false,
+  canOrganize = hasChildren,
   editable = true,
   onAction,
   onClose,
@@ -32,6 +33,8 @@ export function NodeMenu({
   y: number;
   isRoot: boolean;
   hasChildren?: boolean;
+  /** 정리하기 also works on a childless node with long text (it splits the text). */
+  canOrganize?: boolean;
   /** Viewers only get 댓글 (AI items are hidden for them). */
   editable?: boolean;
   onAction: (a: NodeMenuAction) => void;
@@ -73,7 +76,7 @@ export function NodeMenu({
   }, [onClose]);
 
   const disabled = (k: NodeMenuAction) =>
-    k !== "comment" && (!editable || (isRoot && (k === "addSibling" || k === "delete")) || ((k === "aiOrganize" || k === "aiReduce") && !hasChildren));
+    k !== "comment" && (!editable || (isRoot && (k === "addSibling" || k === "delete")) || (k === "aiOrganize" && !canOrganize) || (k === "aiReduce" && !hasChildren));
   const items = editable ? ITEMS : ITEMS.filter((i) => !i.key.startsWith("ai"));
 
   return (

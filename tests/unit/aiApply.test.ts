@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { findInTree, fromOutline, parseOutline, toOutline } from "@/lib/mindmap/outline";
 import { addChild, deleteSubtree, getTree, moveNode, updateNode, type TreeNode } from "@/lib/mindmap/doc";
-import { applyExpand, applyOrganize, applyReduce, withOriginal } from "@/lib/mindmap/aiApply";
+import { applyExpand, applyOrganize, applyReduce, applySplit, withOriginal } from "@/lib/mindmap/aiApply";
 
 function docOf(outline: string) {
   const doc = new Y.Doc();
@@ -312,5 +312,56 @@ describe("AI apply marks the nodes it writes (aiMark)", () => {
     ]);
     expect(marked(doc)).toEqual(new Set([ga]));
     expect(getTree(doc).children[0].children.find((c) => c.id === ga)!.children.map((c) => c.id)).toContain(na1);
+  });
+});
+
+describe("applySplit (long text → branches)", () => {
+  const marked = (doc: Y.Doc) =>
+    new Set(
+      [...(doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).entries()].filter(([, m]) => m.get("aiMark") === true).map(([id]) => id),
+    );
+  const LONG = "회의에서 예산을 정했다.\n일정은 다음 주로 미뤘다.";
+  const RESULT = {
+    title: "회의 결정",
+    from: LONG,
+    items: [
+      { depth: 0, text: "예산" },
+      { depth: 1, text: "예산 확정" },
+      { depth: 0, text: "일정 연기" },
+    ],
+  };
+
+  it("adds the items as children in pre-order, writes the title and keeps the text as 원문 in the note", () => {
+    const doc = docOf("- r\n  - x");
+    const x = getTree(doc).children[0].id;
+    updateNode(doc, x, { text: LONG, note: "메모" });
+    const ids = applySplit(doc, x, RESULT);
+    expect(ids).toHaveLength(3);
+    expect(toOutline(doc)).toBe("- r\n  - 회의 결정\n    - 예산\n      - 예산 확정\n    - 일정 연기");
+    const node = getTree(doc).children[0];
+    expect(node.note).toBe(`메모\n원문: ${LONG}`);
+    expect(marked(doc)).toEqual(new Set([x, ...ids]));
+  });
+
+  it("keeps the text (and leaves the node unmarked) when a peer changed it, but still adds the children", () => {
+    const doc = docOf("- r\n  - 사람이 고친 글");
+    const x = getTree(doc).children[0].id;
+    const ids = applySplit(doc, x, RESULT);
+    const node = getTree(doc).children[0];
+    expect(node.text).toBe("사람이 고친 글");
+    expect(node.note).toBe("");
+    expect(node.children.map((c) => c.text)).toEqual(["예산", "일정 연기"]);
+    expect(marked(doc)).toEqual(new Set(ids));
+  });
+
+  it("appends after existing children, opens a collapsed node, and does nothing for a vanished node", () => {
+    const doc = docOf("- r\n  - x\n    - 있던 것");
+    const x = getTree(doc).children[0].id;
+    updateNode(doc, x, { text: LONG, collapsed: true });
+    applySplit(doc, x, RESULT);
+    const node = getTree(doc).children[0];
+    expect(node.children.map((c) => c.text)).toEqual(["있던 것", "예산", "일정 연기"]);
+    expect(node.collapsed).toBe(false);
+    expect(applySplit(doc, "missing", RESULT)).toEqual([]);
   });
 });

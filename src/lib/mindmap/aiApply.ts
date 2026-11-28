@@ -213,3 +213,48 @@ export function applyReduce(doc: Y.Doc, branchId: string, items: ReduceItem[]): 
   for (const [gone, sid] of survivorOf) moves.set(sid, [...(moves.get(sid) ?? []), gone]);
   return [...moves].map(([to, from]) => ({ to, from }));
 }
+
+/** One sub-branch of a 긴 글 나누기 result, in pre-order; depth 0 = a direct child of the node. */
+export type SplitItem = { depth: number; text: string };
+
+/** A 긴 글 나누기 result: the node's new short `title`, its new children, and the text the AI saw. */
+export type SplitResult = { title: string; items: SplitItem[]; from: string };
+
+/**
+ * 긴 글 나누기 (AI 정리하기 on long text): adds `items` as new children of `nodeId` in
+ * pre-order, after any existing children. The node's text becomes `title` and its old text
+ * goes to the note as `원문: …` only if the text is still exactly what the AI saw (`from`); a
+ * peer's edit since then is kept, but the children are still added. Marks the new children,
+ * and the node only when its text and note were written. A vanished node changes nothing
+ * (returns []), so a combined apply never stops half-way. Call inside one transaction.
+ */
+export function applySplit(doc: Y.Doc, nodeId: string, r: SplitResult): string[] {
+  const found = findInTree(getTree(doc), nodeId);
+  if (!found) return [];
+  const live = found.node;
+  const ids: string[] = [];
+  doc.transact(() => {
+    const stack: string[] = [nodeId];
+    for (const item of r.items) {
+      const d = Number.isFinite(item.depth) ? Math.floor(item.depth) : 0;
+      const depth = Math.max(0, Math.min(d, stack.length - 1));
+      stack.length = depth + 1;
+      const text = norm(item.text);
+      if (!text) {
+        stack.push(stack[depth]); // an empty item: its children attach to its parent
+        continue;
+      }
+      const id = addChild(doc, stack[depth], text);
+      markAi(doc, id);
+      ids.push(id);
+      stack.push(id);
+    }
+    const title = norm(r.title);
+    if (title && live.text === r.from) {
+      updateNode(doc, nodeId, { text: title, note: withOriginal(live.note, live.text) });
+      markAi(doc, nodeId);
+    }
+    updateNode(doc, nodeId, { collapsed: false });
+  });
+  return ids;
+}

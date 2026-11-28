@@ -56,7 +56,8 @@ import {
 } from "@/lib/mindmap/doc";
 import { effectiveLayout, layoutMap, shownLayout, type MapLayout, type Side } from "@/lib/mindmap/layouts";
 import { resolveKey, type EditorCommand } from "@/lib/mindmap/keyboard";
-import { endEditAction } from "@/lib/mindmap/editRules";
+import { endEditAction, isLongText } from "@/lib/mindmap/editRules";
+import { findInTree } from "@/lib/mindmap/outline";
 import { NO_SELECTION, selectionReducer } from "@/lib/mindmap/selection";
 import { useCollabDoc, type CollabDoc, type CollabStatus } from "./useCollabDoc";
 import { MindNode, type MindFlowNode } from "./MindNode";
@@ -71,9 +72,9 @@ import { VersionsPanel } from "./VersionsPanel";
 import { ExportMenu } from "./ExportMenu";
 import { buildFlowEdges, buildFlowNodes, remoteMarks, type NodeCache } from "./flowNodes";
 import { EDGE_TYPES as EDGE_COMPONENTS } from "./MindEdges";
-import { AiPreviewDialog, type AiApply, type AiKind } from "./AiPreviewDialog";
+import { AiPreviewDialog, MAX_BATCH, type AiApply, type AiKind, type AiTarget, type OrganizeApply } from "./AiPreviewDialog";
 import { ShortcutHelp } from "./ShortcutHelp";
-import { applyExpand, applyOrganize, applyReduce, type CommentMove } from "@/lib/mindmap/aiApply";
+import { applyExpand, applyOrganize, applyReduce, applySplit, type CommentMove } from "@/lib/mindmap/aiApply";
 
 /** Transaction origin of this user's edits; the undo manager tracks only these. */
 const LOCAL = "mindmap-local-edit";
@@ -266,7 +267,15 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   const [pointerKind, setPointerKind] = useState<"mouse" | "touch">("mouse");
   // AI preview dialog (editors only); while it is open the canvas shortcuts are off.
   // `ready`: opened by a key, so it waits for Enter / 「실행」 before calling (no credit spent).
-  const [ai, setAi] = useState<{ kind: AiKind; nodeId?: string; ready?: boolean } | null>(null);
+  // `targets` (W on several nodes): one 정리하기 call per node, one combined preview.
+  const [ai, setAi] = useState<{
+    kind: AiKind;
+    nodeId?: string;
+    ready?: boolean;
+    targets?: AiTarget[];
+    skipped?: number;
+    over?: number;
+  } | null>(null);
   const [help, setHelp] = useState(false);
   const [toast, setToast] = useState<{ text: string; n: number } | null>(null);
   const showToast = useCallback((text: string) => setToast((t) => ({ text, n: (t?.n ?? 0) + 1 })), []);
@@ -579,13 +588,37 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       if (!live.current.editable) return showToast("보기 전용 맵에서는 AI를 쓸 수 없어요");
       const info = live.current.index.get(id);
       if (!info) return;
-      if (kind !== "expand" && info.node.children.length === 0) return showToast(NEEDS_CHILDREN);
+      // 정리하기 on long text splits it into sub-branches, so it needs no children (spec 2.6).
+      const canRun = kind === "expand" || info.node.children.length > 0 || (kind === "organize" && isLongText(info.node.text));
+      if (!canRun) return showToast(NEEDS_CHILDREN);
       setSelectedId(id);
       setMenu(null);
       setAi({ kind, nodeId: id, ready: true });
     },
     [showToast],
   );
+
+  /**
+   * W with several nodes selected: every selected node that 정리하기 can work on (long text, or
+   * children) gets its own call, one after another (at most MAX_BATCH), in one preview. Short
+   * childless nodes are skipped and the dialog says how many. The selection stays as it is.
+   */
+  const openOrganizeMany = useCallback(() => {
+    const { index: idx, selIds: ids, editable: canEdit } = live.current;
+    if (!canEdit) return showToast("보기 전용 맵에서는 AI를 쓸 수 없어요");
+    const all = [...ids].flatMap((id) => {
+      const n = idx.get(id)?.node;
+      return n ? [n] : [];
+    });
+    const usable = all.filter((n) => n.children.length > 0 || isLongText(n.text));
+    if (!usable.length) return showToast(NEEDS_CHILDREN);
+    const skipped = all.length - usable.length;
+    const over = Math.max(0, usable.length - MAX_BATCH);
+    const picked = usable.slice(0, MAX_BATCH);
+    setMenu(null);
+    if (picked.length === 1 && !skipped && !over) return setAi({ kind: "organize", nodeId: picked[0].id, ready: true });
+    setAi({ kind: "organize", ready: true, targets: picked.map((n) => ({ id: n.id, label: n.text })), skipped, over });
+  }, [showToast]);
 
   /**
    * Alt+up/down. Under a `both` root the children alternate right/left, so they swap within
@@ -615,6 +648,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
         case "aiExpand":
           return openAiReady("expand", target);
         case "aiOrganize":
+          if (live.current.selIds.size > 1) return openOrganizeMany();
           return openAiReady("organize", target);
         case "aiReduce":
           return openAiReady("reduce", target);
@@ -663,7 +697,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           return;
       }
     },
-    [addChildTo, addSiblingOf, doc, moveAmongSiblings, navigate, openAiReady, openComments, patchNode, redo, removeNode, removeSelected, run, startEdit, undo],
+    [addChildTo, addSiblingOf, doc, moveAmongSiblings, navigate, openAiReady, openComments, openOrganizeMany, patchNode, redo, removeNode, removeSelected, run, startEdit, undo],
   );
 
   // ---- keyboard (select mode; the node text field handles edit mode itself)
@@ -1110,6 +1144,12 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     }
   };
 
+  /** One node's 정리하기 result: tidied children, or long text split into branches. */
+  const applyOrganizePart = (nodeId: string, a: OrganizeApply) => {
+    if (a.kind === "split") applySplit(doc, nodeId, a);
+    else applyOrganize(doc, nodeId, a.items);
+  };
+
   /** Applies a confirmed AI result as one undoable edit of this user. */
   const applyAi = (nodeId: string, a: AiApply) => {
     let moves: CommentMove[] = [];
@@ -1117,14 +1157,21 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       if (a.kind === "expand") {
         if (live.current.index.get(nodeId)?.node.collapsed) updateNode(doc, nodeId, { collapsed: false });
         applyExpand(doc, nodeId, a.ideas);
-      } else if (a.kind === "organize") {
-        applyOrganize(doc, nodeId, a.items);
+      } else if (a.kind === "organize" || a.kind === "split") {
+        applyOrganizePart(nodeId, a);
+      } else if (a.kind === "batch") {
+        // Several nodes, one transaction (one undo step). A node a peer deleted meanwhile is
+        // skipped; the others still apply.
+        for (const part of a.parts) {
+          if (!findInTree(getTree(doc), part.nodeId)) continue;
+          applyOrganizePart(part.nodeId, part.apply);
+        }
       } else {
         moves = applyReduce(doc, nodeId, a.items);
       }
     });
     live.current.um.stopCapturing();
-    if (ok) setSelectedId(nodeId);
+    if (ok && a.kind !== "batch") setSelectedId(nodeId); // a batch keeps the multi-selection
     // 가지 줄이기: the merged-away nodes' comments follow their survivor. Not undone by Ctrl+Z
     // (comments live on the server, the undo stack only covers the map).
     if (ok && moves.length) {
@@ -1329,6 +1376,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
                   onDelete={() => removeNode(sel)}
                   onAi={(kind) => setAi({ kind, nodeId: sel, ready: paidSearch(kind, sel) })}
                   hasChildren={selInfo.node.children.length > 0}
+                  canOrganize={selInfo.node.children.length > 0 || isLongText(selInfo.node.text)}
                   layout={selShape}
                 />
               </Panel>
@@ -1365,6 +1413,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           y={menuFor.y}
           isRoot={menuFor.id === rootId}
           hasChildren={(index.get(menuFor.id)?.node.children.length ?? 0) > 0}
+          canOrganize={(index.get(menuFor.id)?.node.children.length ?? 0) > 0 || isLongText(index.get(menuFor.id)?.node.text ?? "")}
           editable={editable}
           onAction={onMenuAction}
           onClose={() => setMenu(null)}
@@ -1398,8 +1447,11 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           nodeLabel={ai.nodeId ? (index.get(ai.nodeId)?.node.text ?? "") : undefined}
           mapTitle={title}
           ready={ai.ready}
+          targets={ai.targets}
+          skipped={ai.skipped}
+          over={ai.over}
           onApply={(a) => {
-            const nodeId = ai.nodeId;
+            const nodeId = ai.nodeId ?? (a.kind === "batch" ? a.parts[0]?.nodeId : undefined);
             setAi(null);
             if (nodeId) applyAi(nodeId, a);
             focusCanvas();
