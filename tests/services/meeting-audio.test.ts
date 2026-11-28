@@ -247,20 +247,120 @@ describe("meeting audio socket", () => {
     expect((await row(id)).status).toBe("recording");
   });
 
-  it("seq and finish:<n> are bounded by the elapsed time", async () => {
-    await start();
+  it("out-of-range and empty frames get drop, never ack", async () => {
+    await start({ limitsOverride: limits({ limitSec: 10, warnSec: 1, hardCapSec: 15 }) }); // bound 15 + 60 = 75
+    const id = await newMeeting();
+    const c = await connect(id);
+    c.chunk(70); // ahead of the server clock but inside the bound: kept
+    await c.waitMsg(ackOf(70));
+    c.chunk(76);
+    const empty = Buffer.alloc(4);
+    empty.writeUInt32BE(1, 0);
+    c.ws.send(empty);
+    const big = Buffer.alloc(4 + 2 * SEC + 2, 1);
+    big.writeUInt32BE(2, 0);
+    c.ws.send(big);
+    await c.waitMsg((m) => m.type === "drop" && m.seq === 76 && m.reason === "out_of_range", "drop out_of_range");
+    await c.waitMsg((m) => m.type === "drop" && m.seq === 1 && m.reason === "empty", "drop empty");
+    await c.waitMsg((m) => m.type === "drop" && m.seq === 2 && m.reason === "too_large", "drop too_large");
+    expect(c.msgs.filter((m) => m.type === "ack").map((m) => m.seq)).toEqual([70]);
+    c.ws.send("finish:9000000");
+    await c.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    await waitFor(() => finished.length === 1, 8000, "queued");
+    expect(await fs.readdir(path.join(meetingDir(id), "chunks"))).toEqual(["70.pcm"]);
+    const m = await row(id);
+    expect(m.lastSeq).toBe(75);
+    expect(m.durationMs).toBe(76_000);
+    expect(m.hasGaps).toBe(true);
+  });
+
+  it("offline device recording to its limit is not finished early and all chunks end up in audio.wav", async () => {
+    await start({ limitsOverride: limits({ limitSec: 10, warnSec: 1, lostDeviceSec: 5 }) });
+    const id = await newMeeting();
+    const a = await connect(id);
+    a.chunk(0, 10);
+    a.chunk(1, 11);
+    await a.waitMsg(ackOf(1));
+    clock += 1000;
+    a.ws.close();
+    await a.closed;
+    await new Promise((r) => setTimeout(r, 100));
+    clock += 11_000; // 12 s: past disconnect + 5 s, but not past limit (10 s) + 5 s
+    await new Promise((r) => setTimeout(r, 150));
+    expect((await row(id)).status).toBe("recording");
+    expect(finished).toEqual([]);
+
+    const b = await connect(id);
+    for (let seq = 2; seq <= 9; seq++) b.chunk(seq, 10 + seq);
+    await b.waitMsg(ackOf(9));
+    expect(b.msgs.some((m) => m.type === "drop")).toBe(false);
+    b.ws.send("finish:9");
+    await b.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    await waitFor(() => finished.length === 1, 8000, "queued");
+    const m = await row(id);
+    expect(m.status).toBe("queued");
+    expect(m.hasGaps).toBe(false);
+    expect(m.durationMs).toBe(10_000);
+    const wav = await fs.readFile(path.join(meetingDir(id), "audio.wav"));
+    expect(wav.length).toBe(44 + 10 * SEC);
+    for (let seq = 0; seq <= 9; seq++) expect(wav[44 + seq * SEC]).toBe(10 + seq);
+  });
+
+  it("tail after lost-device finish raises lastSeq and requeues", async () => {
+    await start({ limitsOverride: limits({ limitSec: 3, warnSec: 1, lostDeviceSec: 5 }) });
+    const id = await newMeeting();
+    const a = await connect(id);
+    a.chunk(0);
+    a.chunk(1);
+    await a.waitMsg(ackOf(1));
+    a.ws.close();
+    await a.closed;
+    await new Promise((r) => setTimeout(r, 100));
+    clock += 9000;
+    await waitFor(async () => (await row(id)).status === "queued", 8000, "lost device finish");
+    expect((await row(id)).lastSeq).toBe(1);
+    expect((await row(id)).hasGaps).toBe(true);
+    expect(finished).toEqual([id]);
+
+    const b = await connect(id);
+    await b.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    b.chunk(2);
+    b.chunk(3);
+    await b.waitMsg(ackOf(3));
+    expect(b.msgs.some((m) => m.type === "drop")).toBe(false);
+    b.ws.send("finish:3");
+    await waitFor(() => finished.length === 2, 8000, "requeued");
+    const m = await row(id);
+    expect(m.lastSeq).toBe(3);
+    expect(m.hasGaps).toBe(false);
+    expect(m.durationMs).toBe(4000);
+    expect(m.status).toBe("queued");
+  });
+
+  it("failed re-assembly is retried and then requeues", async () => {
+    let calls = 0;
+    await start({
+      assemble: async (id, last) => {
+        if (++calls === 1) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+        return assembleWav(id, last);
+      },
+    });
     const id = await newMeeting();
     const c = await connect(id);
     c.chunk(0);
-    c.chunk(5000); // 5000 s into a recording that started just now: acked, not stored
-    await c.waitMsg(ackOf(5000));
-    c.ws.send("finish:9000000");
+    await c.waitMsg(ackOf(0));
+    c.ws.send("finish:0");
     await c.waitMsg((m) => m.type === "stop" && m.reason === "ended");
-    expect(await fs.readdir(path.join(meetingDir(id), "chunks"))).toEqual(["0.pcm"]);
+    await waitFor(() => calls === 1, 8000, "first assembly");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(finished).toEqual([]);
+    expect((await row(id)).status).not.toBe("queued");
+    clock += 5000; // first retry backoff
+    await waitFor(() => finished.length === 1, 8000, "retried");
+    expect(calls).toBe(2);
     const m = await row(id);
-    expect(m.lastSeq).toBe(60);
-    expect(m.durationMs).toBe(61_000);
-    expect(m.hasGaps).toBe(true);
+    expect(m.status).toBe("queued");
+    expect(m.durationMs).toBe(1000);
   });
 
   it("stops at the limit and queues the final pass", async () => {
@@ -338,20 +438,21 @@ describe("meeting audio socket", () => {
     const b = await connect(id);
     await b.waitMsg((m) => m.type === "stop" && m.reason === "ended", "told the meeting ended");
     b.chunk(1);
-    b.chunk(7); // beyond lastSeq: acked, dropped
+    b.chunk(3); // tail beyond lastSeq: kept, raises lastSeq
     await b.waitMsg(ackOf(1));
-    await b.waitMsg(ackOf(7));
-    b.ws.send("finish:2");
+    await b.waitMsg(ackOf(3));
+    b.ws.send("finish:3");
     await waitFor(() => finished.length === 2, 8000, "requeued");
     const m = await row(id);
     expect(m.hasGaps).toBe(false);
     expect(m.status).toBe("queued");
-    expect(m.durationMs).toBe(3000);
-    expect((await fs.readdir(path.join(meetingDir(id), "chunks"))).sort()).toEqual(["0.pcm", "1.pcm", "2.pcm"]);
+    expect(m.lastSeq).toBe(3);
+    expect(m.durationMs).toBe(4000);
+    expect((await fs.readdir(path.join(meetingDir(id), "chunks"))).sort()).toEqual(["0.pcm", "1.pcm", "2.pcm", "3.pcm"]);
   });
 
   it("lost device finishes after lostDeviceSec with hasGaps", async () => {
-    await start({ limitsOverride: limits({ lostDeviceSec: 5 }) });
+    await start({ limitsOverride: limits({ limitSec: 3, warnSec: 1, lostDeviceSec: 5 }) });
     const id = await newMeeting();
     const a = await connect(id);
     a.chunk(0);
@@ -360,7 +461,7 @@ describe("meeting audio socket", () => {
     a.ws.close();
     await a.closed;
     await new Promise((r) => setTimeout(r, 100));
-    clock += 4000;
+    clock += 7000; // limit (3 s) + lostDeviceSec (5 s) not yet over
     await new Promise((r) => setTimeout(r, 100));
     expect((await row(id)).status).toBe("recording");
     clock += 2000;

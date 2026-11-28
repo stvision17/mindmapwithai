@@ -8,7 +8,7 @@ import { meeting, meetingAttendee, meetingSegment, user } from "@/server/db/sche
 import { AppError } from "@/server/errors";
 import { getMeetingAccess, meetingSettings, monthlyMinutesUsed, type Meeting, type MeetingStatus } from "./service";
 import { liveLimits, verifyMeetingToken, type LiveLimits } from "./audio-auth";
-import { assembleWav, storeChunk, storedSeqs } from "./files";
+import { BYTES_PER_SEC, assembleWav, storeChunk, storedSeqs } from "./files";
 import { publish, type MeetingEvent, type SegmentDto } from "./events";
 import type { LiveStt, SttClient, SttSegment } from "./stt-client";
 
@@ -22,8 +22,10 @@ export interface MeetingAudioDeps {
   limitsOverride?: LiveLimits;
   /** HMAC secret for the audio tokens (default BETTER_AUTH_SECRET). */
   secret?: string;
-  /** Limit / lost-device check interval (default 1 s). */
+  /** Limit / lost-device / re-assembly retry check interval (default 1 s). */
   tickMs?: number;
+  /** Tests: replaces `assembleWav` (e.g. to fail once). */
+  assemble?: typeof assembleWav;
 }
 
 export interface MeetingAudioHandle {
@@ -35,6 +37,18 @@ export interface MeetingAudioHandle {
   /** Closes sockets, waits for pending chunk writes; recordings stay `recording`. */
   destroy(): Promise<void>;
 }
+
+/**
+ * `/meeting-audio?token=...[&meetingId=...]`
+ * - client -> server binary: 4-byte big-endian seq + PCM16LE 16 kHz mono (normally 1 s); text `finish` / `finish:<lastSeq>`.
+ * - server -> client: `{type:"ack",seq}` only once the chunk is on disk (or already was);
+ *   `{type:"drop",seq,reason}` for a frame that will never be stored - reason `out_of_range`
+ *   (seq > hardCapSec + 60), `empty` (no PCM), `too_large` (PCM > 2 s), `finished` (reserved: meeting no longer takes audio);
+ *   `{type:"limit",remainingSec}`, `{type:"stop",reason:"limit"|"ended"}` (`ended`: finish processed, chunks are safe).
+ * - After a finish, chunks are still accepted up to the bound: holes and a tail beyond lastSeq
+ *   (which raises lastSeq) are stored, re-assembled and requeued.
+ */
+export type DropReason = "out_of_range" | "finished" | "empty" | "too_large";
 
 /** Close codes sent to the browser recorder. */
 export const CLOSE = {
@@ -52,6 +66,9 @@ const DESTROY_WAIT_MS = 3_000;
 const MS_PER_SEQ = 1000;
 /** Chunks may run ahead of the server's clock by this much (browser buffering, clock skew). */
 const SEQ_SLACK = 60;
+const MAX_CHUNK_BYTES = 2 * BYTES_PER_SEC;
+const RETRY_FIRST_MS = 5_000;
+const RETRY_MAX_MS = 5 * 60_000;
 
 interface State {
   id: string;
@@ -75,7 +92,13 @@ interface State {
   liveOpening: boolean;
   sttLive: boolean;
   liveSeq: number;
+  /** Chunks changed since the last successful assembly (or it failed): assemble + requeue pending. */
   lateDirty: boolean;
+  /** Finished as a lost device and no tail chunk has arrived since: hasGaps stays true. */
+  lostTail: boolean;
+  /** After a failed assembly: retry at this time (ms); the delay doubles up to 5 min. */
+  retryAt: number | null;
+  retryDelay: number;
   ending: boolean;
   /** Frames, finish and late re-assembly run one at a time per meeting. */
   queue: Promise<void>;
@@ -106,6 +129,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   const now = deps.now ?? (() => new Date());
   const ms = () => now().getTime();
   const onFinished = deps.onRecordingFinished ?? (() => {});
+  const assemble = deps.assemble ?? assembleWav;
   const secret = () => deps.secret ?? process.env.BETTER_AUTH_SECRET ?? "";
   const states = new Map<string, State>();
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
@@ -129,12 +153,12 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   }
 
   /**
-   * Highest seq a recording can have: one chunk per second, so never more than the elapsed time
-   * (and the hard cap) plus slack. Keeps a stray seq or `finish:<huge>` from writing gigabytes of silence.
+   * Highest seq a recording can have: one chunk per second up to the hard cap, plus slack. Independent of
+   * the server clock (the browser numbers chunks from its own start and may buffer before connecting).
+   * Keeps a stray seq or `finish:<huge>` from writing gigabytes of silence.
    */
   function maxSeq(s: State): number {
-    const elapsed = Math.ceil(Math.max(0, ms() - s.startedAt) / 1000);
-    return Math.min(elapsed, Math.ceil(s.limits.hardCapSec)) + SEQ_SLACK;
+    return Math.ceil(s.limits.hardCapSec) + SEQ_SLACK;
   }
 
   function remainingSec(s: State): number {
@@ -174,6 +198,9 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       sttLive: m.sttLiveAvailable,
       liveSeq: (top ?? -1) + 1,
       lateDirty: false,
+      lostTail: false,
+      retryAt: null,
+      retryDelay: RETRY_FIRST_MS,
       ending: false,
       queue: Promise.resolve(),
       segWrites: Promise.resolve(),
@@ -285,42 +312,42 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     if (live) await withTimeout(live.end().catch(() => {}), LIVE_END_TIMEOUT_MS);
     await s.segWrites;
     const last = Math.min(Math.max(clientLastSeq, s.highestStored), maxSeq(s));
-    const at = now();
-    try {
-      const wav = await assembleWav(s.id, last);
-      const hasGaps = lostDevice || wav.missing.length > 0;
-      await db
-        .update(meeting)
-        .set({ status: "queued", progress: 0, error: null, endedAt: at, durationMs: wav.durationMs, lastSeq: last, hasGaps })
-        .where(eq(meeting.id, s.id));
-    } catch (e) {
-      console.error(`[meeting-audio] ${s.id} assemble failed`, e);
-      await db
-        .update(meeting)
-        .set({ status: "failed", error: "녹음 파일을 만들지 못했습니다", endedAt: at, lastSeq: last })
-        .where(eq(meeting.id, s.id));
-      s.mode = "finished";
-      s.lastSeq = last;
-      publishStatus(s, "failed");
-      return;
-    }
+    await db.update(meeting).set({ endedAt: now(), lastSeq: last }).where(eq(meeting.id, s.id));
     s.mode = "finished";
     s.lastSeq = last;
     s.stopAt = null;
     s.ending = false;
-    publishStatus(s, "queued");
+    s.lostTail = lostDevice;
+    s.lateDirty = true;
+    // the chunks are on disk: the browser may clear its copy even if assembly has to be retried
     send(s.socket, { type: "stop", reason: "ended" });
-    onFinished(s.id);
+    await assembleAndQueue(s);
   }
 
-  /** Late chunks filled some of 0..lastSeq: re-assemble and queue the final pass again. */
-  async function reassembleLate(s: State) {
+  /**
+   * Builds audio.wav from 0..lastSeq, then `queued` + onRecordingFinished. A failure stays dirty and is
+   * retried by the ticker (with backoff) and on the next finish / socket close.
+   */
+  async function assembleAndQueue(s: State) {
     if (s.mode !== "finished" || !s.lateDirty) return;
     s.lateDirty = false;
-    const wav = await assembleWav(s.id, s.lastSeq);
-    const set: Partial<typeof meeting.$inferInsert> = { status: "queued", progress: 0, error: null, durationMs: wav.durationMs };
-    if (!wav.missing.length) set.hasGaps = false;
-    await db.update(meeting).set(set).where(eq(meeting.id, s.id));
+    let wav: Awaited<ReturnType<typeof assembleWav>>;
+    try {
+      wav = await assemble(s.id, s.lastSeq);
+    } catch (e) {
+      s.lateDirty = true;
+      s.retryAt = ms() + s.retryDelay;
+      console.error(`[meeting-audio] ${s.id} assemble failed; retry in ${s.retryDelay / 1000}s`, e);
+      s.retryDelay = Math.min(s.retryDelay * 2, RETRY_MAX_MS);
+      return;
+    }
+    s.retryAt = null;
+    s.retryDelay = RETRY_FIRST_MS;
+    const hasGaps = s.lostTail || wav.missing.length > 0;
+    await db
+      .update(meeting)
+      .set({ status: "queued", progress: 0, error: null, durationMs: wav.durationMs, lastSeq: s.lastSeq, hasGaps })
+      .where(eq(meeting.id, s.id));
     publishStatus(s, "queued");
     onFinished(s.id);
   }
@@ -331,14 +358,23 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     if (buf.length < 4) return;
     const seq = buf.readUInt32BE(0);
     const pcm = buf.subarray(4);
+    const drop = (reason: DropReason) => {
+      console.warn(`[meeting-audio] ${s.id} dropped seq ${seq}: ${reason}`);
+      send(ws, { type: "drop", seq, reason });
+    };
+    if (seq > maxSeq(s)) return drop("out_of_range");
+    if (!pcm.length) return drop("empty");
+    if (pcm.length > MAX_CHUNK_BYTES) return drop("too_large");
     if (s.mode === "finished") {
-      // late chunk: keep it only when it fills a hole in 0..lastSeq
-      if (seq <= s.lastSeq && (await storeChunk(s.id, seq, pcm))) s.lateDirty = true;
-      send(ws, { type: "ack", seq });
-      return;
-    }
-    if (seq > maxSeq(s)) {
-      console.warn(`[meeting-audio] ${s.id} dropped out-of-range seq ${seq}`);
+      // late chunk: a hole in 0..lastSeq, or a tail the browser recorded after a lost-device finish
+      if (await storeChunk(s.id, seq, pcm)) {
+        s.lateDirty = true;
+        s.highestStored = Math.max(s.highestStored, seq);
+        if (seq > s.lastSeq) {
+          s.lastSeq = seq;
+          s.lostTail = false;
+        }
+      }
       send(ws, { type: "ack", seq });
       return;
     }
@@ -359,7 +395,13 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
 
   async function onFinishText(s: State, ws: WebSocket, n: number | null) {
     if (s.mode === "recording") return finish(s, n ?? s.highestStored, false);
-    await reassembleLate(s);
+    if (n !== null && n > s.lastSeq && n <= maxSeq(s)) {
+      // the client recorded further than the server knew (lost-device finish): extend; holes become gaps
+      s.lastSeq = n;
+      s.lostTail = false;
+      s.lateDirty = true;
+    }
+    await assembleAndQueue(s);
     send(ws, { type: "stop", reason: "ended" });
   }
 
@@ -448,7 +490,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       s.socket = null;
       s.disconnectedAt = ms();
       if (s.mode === "recording") publishStatus(s, "recording");
-      else if (s.lateDirty) void run(s, () => reassembleLate(s));
+      else if (s.lateDirty) void run(s, () => assembleAndQueue(s));
     });
 
     if (s.mode === "finished") {
@@ -485,10 +527,19 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   const ticker = setInterval(() => {
     const t = ms();
     for (const s of states.values()) {
-      if (s.mode !== "recording" || s.ending) continue;
+      if (s.mode === "finished") {
+        if (s.lateDirty && s.retryAt !== null && t >= s.retryAt) {
+          s.retryAt = null; // set again by a failure
+          void run(s, () => assembleAndQueue(s));
+        }
+        continue;
+      }
+      if (s.ending) continue;
       if (s.socket) checkLimit(s);
       const grace = s.limits.lostDeviceSec * 1000;
-      const lost = !s.socket && s.disconnectedAt !== null && t - s.disconnectedAt >= grace;
+      // an offline browser keeps recording up to its limit, so the lost-device clock starts no earlier than that
+      const lostFrom = Math.max(s.disconnectedAt ?? 0, s.startedAt + s.limitSec * 1000);
+      const lost = !s.socket && s.disconnectedAt !== null && t - lostFrom >= grace;
       const noFinish = s.stopAt !== null && t - s.stopAt >= grace;
       if (lost || noFinish) {
         s.ending = true; // keep the next tick from queueing it again
