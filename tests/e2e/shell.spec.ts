@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
 import { E2E_USERS } from "./seed";
 
 const unique = (p: string) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -45,21 +45,56 @@ test("dashboard shows project cards with 개인 first", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "다가오는 일정" })).toBeVisible();
 });
 
-test("theme switch to kids sets data-theme=kids and persists after reload", async ({ page, browser }) => {
+test("theme switch sets data-theme for white, dark and mix and persists after reload", async ({ page, browser }) => {
   const u = await freshUser(browser);
   await login(page, u.username, u.password);
   const html = page.locator("html");
-  const kids = page.getByRole("radio", { name: "키즈" });
-  await expect(html).toHaveAttribute("data-theme", "default");
-  await kids.click();
-  await expect(html).toHaveAttribute("data-theme", "kids");
-  await expect(kids).toBeChecked();
-  await expect
-    .poll(async () => (await (await page.request.get("/api/account/profile")).json()).profile.theme)
-    .toBe("kids");
-  await page.reload();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "kids");
-  await expect(page.getByRole("radio", { name: "키즈" })).toBeChecked();
+  await expect(html).toHaveAttribute("data-theme", "white");
+  for (const [theme, name] of [["dark", "다크"], ["mix", "믹스"], ["white", "화이트"]] as const) {
+    const radio = page.getByRole("radio", { name });
+    await radio.click();
+    await expect(html).toHaveAttribute("data-theme", theme);
+    await expect(radio).toBeChecked();
+    await expect
+      .poll(async () => (await (await page.request.get("/api/account/profile")).json()).profile.theme)
+      .toBe(theme);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(page.getByRole("radio", { name })).toBeChecked();
+  }
+});
+
+/** Relative luminance (0 black .. 1 white) of an element's computed background. */
+const bgLuminance = (loc: Locator) =>
+  loc.evaluate((el) => {
+    const m = getComputedStyle(el).backgroundColor.match(/[\d.]+/g)!.map(Number);
+    const [r, g, b] = m.slice(0, 3).map((v) => {
+      const c = v / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  });
+
+test("dark canvas is dark; mix keeps a dark canvas with a light sidebar", async ({ page, browser }, info) => {
+  test.skip(info.project.name === "tablet-portrait", "sidebar is a drawer on tablet-portrait");
+  const u = await freshUser(browser);
+  await login(page, u.username, u.password);
+  const body = page.locator("body");
+  const nav = page.getByRole("navigation", { name: "주 메뉴" });
+  const sidebar = nav.locator("xpath=ancestor-or-self::*[contains(@class,'bg-sidebar')][1]");
+
+  expect(await bgLuminance(body)).toBeGreaterThan(0.8); // white
+  expect(await bgLuminance(sidebar)).toBeGreaterThan(0.8);
+
+  await page.getByRole("radio", { name: "다크" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  expect(await bgLuminance(body)).toBeLessThan(0.05);
+  expect(await bgLuminance(sidebar)).toBeLessThan(0.05);
+
+  await page.getByRole("radio", { name: "믹스" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "mix");
+  expect(await bgLuminance(body)).toBeLessThan(0.05);
+  expect(await bgLuminance(sidebar)).toBeGreaterThan(0.6); // light sky
 });
 
 test("tablet-portrait: sidebar collapses to menu button", async ({ page }, info) => {

@@ -298,7 +298,7 @@ export async function setBanned(
 
 // ---------------------------------------------------------------- own profile
 
-export type Theme = "default" | "kids";
+export type Theme = "white" | "dark" | "mix";
 export interface ProfileInput {
   theme?: Theme;
   nickname?: string;
@@ -328,7 +328,7 @@ export async function getProfile(db: DB, userId: string): Promise<Profile> {
 export async function updateProfile(db: DB, userId: string, input: ProfileInput): Promise<void> {
   const set: Partial<typeof user.$inferInsert> = {};
   if (input.theme !== undefined) {
-    if (input.theme !== "default" && input.theme !== "kids") throw new AppError("VALIDATION", "잘못된 테마입니다");
+    if (input.theme !== "white" && input.theme !== "dark" && input.theme !== "mix") throw new AppError("VALIDATION", "잘못된 테마입니다");
     set.theme = input.theme;
   }
   if (input.nickname !== undefined) set.name = validNickname(input.nickname);

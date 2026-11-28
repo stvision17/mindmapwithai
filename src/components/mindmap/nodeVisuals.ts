@@ -51,7 +51,7 @@ export const safeImage = (url: string | null): string | null => (url && UPLOAD_U
 
 // ---------------------------------------------------------------- sizing
 
-/** Base metrics in CSS px at a 16px root; scaled by the theme's root font size (kids is larger). */
+/** Base metrics in CSS px at a 16px root; scaled by the root font size (1 at the default 16px). */
 export const BASE = {
   height: 44,
   rootHeight: 58,

@@ -7,7 +7,7 @@ export interface SessionUser {
   nickname: string;
   role: "user" | "admin";
   mustChangePassword: boolean;
-  theme: "default" | "kids";
+  theme: "white" | "dark" | "mix";
 }
 
 export async function getSessionUserWith(auth: Auth, headers: Headers): Promise<SessionUser | null> {
@@ -28,7 +28,7 @@ export async function getSessionUserWith(auth: Auth, headers: Headers): Promise<
     nickname: u.name,
     role: u.role === "admin" ? "admin" : "user",
     mustChangePassword: !!u.mustChangePassword,
-    theme: u.theme === "kids" ? "kids" : "default",
+    theme: u.theme === "dark" || u.theme === "mix" ? u.theme : "white",
   };
 }
 
