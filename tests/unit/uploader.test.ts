@@ -37,6 +37,13 @@ describe("uploadRecording", () => {
     expect(param(puts[0].url, "total")).toBe("3");
     expect(param(puts[0].url, "name")).toBe("회의.m4a");
     expect(prog).toEqual([10, 20, 25]);
+    // every request carries the file identity, so the server never mixes parts of two files
+    for (const c of s.calls.filter((c) => c.method !== "POST")) {
+      expect(param(c.url, "size")).toBe("25");
+      expect(param(c.url, "lastModified")).not.toBeNull();
+      expect(param(c.url, "name")).toBe("회의.m4a");
+      expect(param(c.url, "total")).toBe("3");
+    }
     expect(s.calls.at(-1)).toMatchObject({ method: "POST" });
     expect(s.calls.at(-1)!.url).toContain("/upload/complete");
   });

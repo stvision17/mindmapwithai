@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { expect, test, type Page } from "@playwright/test";
 import { E2E_USERS } from "./seed";
 
@@ -8,6 +9,16 @@ async function login(page: Page, u: { username: string; password: string }) {
   await page.getByLabel("비밀번호").fill(u.password);
   await page.getByRole("button", { name: "로그인" }).click();
   await expect(page.getByTestId("whoami")).toBeVisible();
+}
+
+/** The server converts with FFMPEG_PATH or `ffmpeg` on PATH; without it this spec cannot run. */
+function ffmpegRuns(): boolean {
+  try {
+    execFileSync(process.env.FFMPEG_PATH || "ffmpeg", ["-version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** PCM16 mono WAV, `sec` seconds of a 440 Hz tone at 48 kHz (5.76 MB per minute: more than one 5 MB part). */
@@ -35,6 +46,9 @@ function wav(sec: number): Buffer {
 // (the proxy buffers up to 10 MB), resume lists it, and complete converts the file and queues the meeting.
 test("recording upload: parts over HTTP, resume, complete", async ({ page }) => {
   test.skip(test.info().project.name !== "desktop", "one project is enough");
+  const ffmpeg = ffmpegRuns();
+  if (!ffmpeg) console.warn("[meeting-upload.e2e] no runnable ffmpeg (FFMPEG_PATH or PATH): SKIPPED");
+  test.skip(!ffmpeg, "ffmpeg not available");
   await login(page, E2E_USERS.alice);
   const proj = await (await page.request.post("/api/projects", { data: { name: `업로드${Date.now()}` } })).json();
   const projectId = (proj.project ?? proj).id as string;
@@ -48,17 +62,22 @@ test("recording upload: parts over HTTP, resume, complete", async ({ page }) => 
   const file = wav(60); // 5.76 MB → 2 parts of 5 MiB
   const cut = 5 * 1024 * 1024;
   const parts = [file.subarray(0, cut), file.subarray(cut)];
-  const q = (i: number) => `${base}?index=${i}&total=2&name=${encodeURIComponent("회의.wav")}`;
+  const ident = `total=2&name=${encodeURIComponent("회의.wav")}&size=${file.length}&lastModified=1700000000000`;
+  const q = (i: number) => `${base}?index=${i}&${ident}`;
+  const list = `${base}?${ident}`;
 
-  const wrong = await page.request.put(`${base}?index=0&total=1&name=a.exe`, { data: Buffer.from("x"), headers: { "content-type": "application/octet-stream" } });
+  const wrong = await page.request.put(`${base}?index=0&total=1&name=a.exe&size=1&lastModified=1`, { data: Buffer.from("x"), headers: { "content-type": "application/octet-stream" } });
   expect(wrong.status()).toBe(400);
+
+  const noIndex = await page.request.put(`${base}?${ident}`, { data: parts[1], headers: { "content-type": "application/octet-stream" } });
+  expect(noIndex.status()).toBe(400);
 
   const p1 = await page.request.put(q(1), { data: parts[1], headers: { "content-type": "application/octet-stream" } });
   expect(p1.status()).toBe(200);
-  expect((await (await page.request.get(base)).json()).received).toEqual([1]);
+  expect((await (await page.request.get(list)).json()).received).toEqual([1]);
   const p0 = await page.request.put(q(0), { data: parts[0], headers: { "content-type": "application/octet-stream" } });
   expect(p0.status()).toBe(200);
-  expect((await (await page.request.get(base)).json()).received).toEqual([0, 1]);
+  expect((await (await page.request.get(list)).json()).received).toEqual([0, 1]);
 
   const done = await page.request.post(`${base}/complete`);
   expect(done.status()).toBe(200);
