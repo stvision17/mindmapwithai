@@ -1,4 +1,3 @@
-import json
 import os
 
 import numpy as np
@@ -65,14 +64,58 @@ MEETING = r"E:\webServer\StvisionSTT\meeting"
 @pytest.mark.local
 @pytest.mark.gpu
 def test_real_meeting_estimates_three():
-    npy = os.path.join(MEETING, "audio16k.npy")
-    js = os.path.join(MEETING, "large-v3-turbo_offline.json")
-    if not (os.path.isfile(npy) and os.path.isfile(js)):
-        pytest.skip("real meeting data not on this PC")
-    from stt_service.diarize import EcapaEmbedder
+    """The service's own path (VAD windows → turbo → filter → ECAPA → estimate) on the real 3-person meeting.
 
-    audio = np.load(npy)
-    segs = json.load(open(js, encoding="utf-8"))
-    clips = [audio[int(s["start"] * 16000): int(s["end"] * 16000)] for s in segs if s["end"] - s["start"] >= 1.0]
-    X = EcapaEmbedder().embed(clips)
-    assert estimate_speakers(X) == 3
+    Nothing is written to the repo; the audio is read from the .npy in place of an ffmpeg decode.
+    """
+    npy = os.path.join(MEETING, "audio16k.npy")
+    if not os.path.isfile(npy):
+        pytest.skip("real meeting data not on this PC")
+    import time
+
+    from stt_service.batch import run_job
+    from stt_service.gpu import WINDOW_MAX_S, Engine
+
+    eng = Engine()
+    eng.load_audio = np.load
+    holds = []
+    real = eng.transcribe
+
+    def timed(*a, **k):
+        t = time.monotonic()
+        try:
+            return real(*a, **k)
+        finally:
+            holds.append(time.monotonic() - t)
+
+    eng.transcribe = timed
+    windows = eng.split(np.load(npy))
+    out = run_job(eng, {"audioPath": npy, "maxSpeakers": None, "hotwords": [], "model": "large-v3-turbo"})
+    print(f"\nreal meeting: windows={len(windows)} longest={max(b - a for a, b in windows) / 16000:.2f}s "
+          f"segments={len(out['segments'])} speakers={out['speakers']} "
+          f"lock hold max={max(holds):.2f}s p90={np.percentile(holds, 90):.2f}s")
+    assert max(b - a for a, b in windows) <= WINDOW_MAX_S * 16000
+    assert out["speakers"] == 3
+
+
+def test_tiny_outlier_group_is_not_a_speaker():  # 3 voices + 3 odd clips (< 2% of segments) → 3 speakers
+    from stt_service.diarize import speaker_labels
+
+    rng = np.random.default_rng(6)
+    c = centers(4, rng)
+    X = np.vstack([group(c[0], 60, rng), group(c[1], 60, rng), group(c[2], 60, rng), group(c[3], 3, rng)])
+    assert estimate_speakers(X) == 4  # the eigengap alone counts the odd clips as a speaker
+    lab = speaker_labels(X)
+    assert len(set(lab)) == 3 and len(lab) == len(X)
+    assert len(set(lab[:60])) == 1 and len(set(lab[60:120])) == 1 and len(set(lab[120:180])) == 1
+    assert len({lab[0], lab[60], lab[120]}) == 3
+
+
+def test_small_meeting_keeps_a_rare_speaker():  # 2% of 20 segments is < 1: nothing is dropped
+    from stt_service.diarize import speaker_labels
+
+    rng = np.random.default_rng(7)
+    c = centers(2, rng)
+    # real ECAPA voices are far less self-similar than TTS (mean cosine ~0.3-0.4): noise=0.3 gives ~0.4
+    X = np.vstack([group(c[0], 17, rng, noise=0.3), group(c[1], 3, rng, noise=0.3)])
+    assert len(set(speaker_labels(X))) == 2

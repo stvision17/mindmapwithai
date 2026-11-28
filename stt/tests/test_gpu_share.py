@@ -170,3 +170,16 @@ def test_short_segment_takes_nearest_neighbour_speaker():
     segs = [{"startMs": 0, "endMs": 3000, "speaker": 0}, {"startMs": 3100, "endMs": 3500, "speaker": None},
             {"startMs": 9000, "endMs": 12000, "speaker": 1}]
     assert [s["speaker"] for s in fill_short(segs)] == [0, 0, 1]
+
+
+def test_batch_windows_are_at_most_20_s():
+    from stt_service.gpu import WINDOW_MAX_S, group_chunks
+
+    assert WINDOW_MAX_S == 20.0
+    sr = 16000
+    chunks = [{"start": 0, "end": 8 * sr}, {"start": 9 * sr, "end": 18 * sr},  # 18 s together: one window
+              {"start": 19 * sr, "end": 25 * sr},  # would make 25 s: starts a new window
+              {"start": 30 * sr, "end": 75 * sr}]  # one 45 s speech run: hard cuts at 20 s
+    w = group_chunks(chunks, int(WINDOW_MAX_S * sr))
+    assert w == [(0, 18 * sr), (19 * sr, 25 * sr), (30 * sr, 50 * sr), (50 * sr, 70 * sr), (70 * sr, 75 * sr)]
+    assert max(e - s for s, e in w) <= WINDOW_MAX_S * sr

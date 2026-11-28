@@ -15,7 +15,7 @@ SR = 16000
 LIVE_MODEL = "large-v3-turbo"
 MODELS = ("large-v3-turbo", "large-v3")
 IDLE_UNLOAD_S = 600.0
-WINDOW_MAX_S = 60.0
+WINDOW_MAX_S = 20.0  # batch window: one lock hold; ~2-3 s of GPU with turbo beam 5, so live waits <= that
 STT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ECAPA_DIR = os.path.join(STT_DIR, "models", "ecapa")
 
@@ -140,16 +140,13 @@ def decode_file(path):
     return np.frombuffer(raw.stdout, dtype=np.int16).astype(np.float32) / 32768.0
 
 
-def split_windows(audio, max_s=WINDOW_MAX_S):
-    """Sample ranges of <= max_s seconds, cut in VAD silences (hard cut inside speech longer than max_s)."""
-    from faster_whisper.vad import VadOptions, get_speech_timestamps
-
-    max_n = int(max_s * SR)
-    chunks = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=500, max_speech_duration_s=max_s - 1))
+def group_chunks(chunks, max_n):
+    """Merge VAD speech chunks ({start, end} samples) into windows of <= max_n samples, cutting in the
+    silences between chunks; a single speech run longer than max_n is hard-cut every max_n samples."""
     windows, start, end = [], None, None
     for c in chunks:
         s, e = int(c["start"]), int(c["end"])
-        while e - s > max_n:  # VAD should already cap this; belt and braces
+        while e - s > max_n:
             if start is not None:
                 windows.append((start, end))
                 start = None
@@ -165,6 +162,14 @@ def split_windows(audio, max_s=WINDOW_MAX_S):
     if start is not None:
         windows.append((start, end))
     return windows
+
+
+def split_windows(audio, max_s=WINDOW_MAX_S):
+    """Sample ranges of <= max_s seconds, cut in VAD silences (hard cut inside speech longer than max_s)."""
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    chunks = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=500, max_speech_duration_s=max_s - 1))
+    return group_chunks(chunks, int(max_s * SR))
 
 
 class Engine:

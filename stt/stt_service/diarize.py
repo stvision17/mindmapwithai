@@ -9,6 +9,10 @@ MAX_SPEAKERS = 6
 # Mean pairwise cosine at or above this → one speaker. Calibrated 2026-11-28 (task-1 report):
 # sample_ko.wav (one TTS voice) 0.725; the 3-person meeting 0.286. Midpoint, rounded.
 SINGLE_SPEAKER_COS = 0.5
+# A cluster holding fewer than this share of the embedded segments is an outlier group (odd clips:
+# coughs, very short low-level replies), not a speaker; its segments join the nearest real speaker.
+# Found on the 2026-11-28 meeting with 20 s windows: a 3-segment group (0.4%) made the eigengap say 4.
+MIN_CLUSTER_FRAC = 0.02
 
 
 def _normalize(X):
@@ -60,6 +64,27 @@ def estimate_speakers(X, max_speakers=None):
     return max(gaps, key=gaps.get)
 
 
+def speaker_labels(X, max_speakers=None):
+    """Estimate N, cluster, then fold outlier groups (< MIN_CLUSTER_FRAC of segments) into real speakers."""
+    X = _normalize(X)
+    n = estimate_speakers(X, max_speakers)
+    labels = np.asarray(cluster(X, n))
+    if n <= 1:
+        return labels
+    sizes = np.bincount(labels, minlength=n)
+    tiny = [k for k in range(n) if sizes[k] < MIN_CLUSTER_FRAC * len(X)]
+    n2 = n - len(tiny)
+    if not tiny or n2 < 1:
+        return labels
+    keep = ~np.isin(labels, tiny)
+    lk = np.asarray(cluster(X[keep], n2))
+    cent = _normalize(np.array([X[keep][lk == k].mean(axis=0) for k in range(n2)]))
+    out = np.empty(len(X), dtype=int)
+    out[keep] = lk
+    out[~keep] = np.argmax(X[~keep] @ cent.T, axis=1)
+    return out
+
+
 def fill_short(segments):
     """Segments without a speaker take the speaker of the nearest (in time) segment that has one."""
     labelled = [s for s in segments if s.get("speaker") is not None]
@@ -85,8 +110,7 @@ def assign_speakers(segments, embeddings, embedded_idx, max_speakers=None):
     X = np.asarray(embeddings)
     if len(X) == 0:
         return [{**s, "speaker": 0} for s in segments], 1
-    n = estimate_speakers(X, max_speakers)
-    labels = cluster(X, n)
+    labels = speaker_labels(X, max_speakers)
     # number speakers by first appearance so the transcript reads 0, 1, 2, ...
     order = {}
     for lab in labels:

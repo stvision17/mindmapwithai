@@ -1,6 +1,6 @@
 """Full pass over a recording: transcribe (per VAD window) + speaker split, with progress.
 
-The GPU lock is taken once per window (<= 60 s of audio), never for the whole file, so a live update
+The GPU lock is taken once per window (<= gpu.WINDOW_MAX_S = 20 s of audio, about 2 s of GPU), never for the whole file, so a live update
 waits for at most one window.
 """
 import os
