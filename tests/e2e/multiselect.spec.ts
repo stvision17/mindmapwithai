@@ -100,6 +100,24 @@ test.describe("desktop", () => {
     await page.keyboard.press("Delete");
     await expect(node(page, "가")).toHaveCount(0);
     await expect(nodes(page)).toHaveCount(2);
+    // The single delete moved the selection to the next sibling, as usual.
+    await expect(selected(page)).toHaveCount(1);
+    await expect(node(page, "나")).toHaveAttribute("data-primary", "true");
+  });
+
+  test("redo after the primary vanished brings it back unselected (no ghost primary)", async ({ page }) => {
+    await node(page, "가").click();
+    await node(page, "다").click({ modifiers: ["ControlOrMeta"] });
+    await page.keyboard.press("ControlOrMeta+z"); // takes back 다's creation
+    await expect(node(page, "다")).toHaveCount(0);
+    await page.keyboard.press("ControlOrMeta+y");
+    await expect(node(page, "다")).toBeVisible();
+    await expect(node(page, "다")).toHaveAttribute("data-selected", "false");
+    await expect(selected(page)).toHaveCount(1);
+    await expect(node(page, "가")).toHaveAttribute("data-primary", "true");
+    await page.keyboard.press("Delete");
+    await expect(node(page, "가")).toHaveCount(0);
+    await expect(node(page, "나")).toHaveAttribute("data-primary", "true");
   });
 
   test("the root is never deleted; a plain click goes back to one node; Esc clears", async ({ page }) => {

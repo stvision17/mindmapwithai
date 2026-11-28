@@ -54,6 +54,7 @@ import {
 import { layoutTree, type Position as LayoutPosition } from "@/lib/mindmap/layout";
 import { resolveKey, type EditorCommand } from "@/lib/mindmap/keyboard";
 import { endEditAction } from "@/lib/mindmap/editRules";
+import { NO_SELECTION, selectionReducer } from "@/lib/mindmap/selection";
 import { useCollabDoc, type CollabDoc, type CollabStatus } from "./useCollabDoc";
 import { MindNode, type MindFlowNode } from "./MindNode";
 import { NodeToolbar } from "./NodeToolbar";
@@ -207,44 +208,6 @@ type BoxState = {
   oy: number;
 };
 
-/** `primary` is the last clicked node (keyboard, AI, toolbar); `ids` always holds it when set. */
-type Selection = { primary: string | null; ids: ReadonlySet<string> };
-const NO_SELECTION: Selection = { primary: null, ids: new Set() };
-const single = (id: string | null): Selection => (id ? { primary: id, ids: new Set([id]) } : NO_SELECTION);
-
-type SelectionAction =
-  | string
-  | null
-  /** Updater on the primary: returning it unchanged keeps a multi-selection as it is. */
-  | ((primary: string | null) => string | null)
-  /** Ctrl+click / 선택 모드 tap: add or remove one node (the primary follows the last added). */
-  | { toggle: string }
-  /** Selection box: these nodes (`add` keeps the current ones too). */
-  | { many: string[]; add: boolean };
-
-function selectionReducer(prev: Selection, a: SelectionAction): Selection {
-  if (typeof a === "function") {
-    const next = a(prev.primary);
-    return next === prev.primary ? prev : single(next);
-  }
-  if (a === null || typeof a === "string") return prev.primary === a && prev.ids.size === (a ? 1 : 0) ? prev : single(a);
-  if ("toggle" in a) {
-    const ids = new Set(prev.ids);
-    if (ids.has(a.toggle)) {
-      ids.delete(a.toggle);
-      const primary = prev.primary === a.toggle ? ([...ids].pop() ?? null) : prev.primary;
-      return primary ? { primary, ids } : NO_SELECTION;
-    }
-    ids.add(a.toggle);
-    return { primary: a.toggle, ids };
-  }
-  const ids = new Set(a.add ? prev.ids : []);
-  for (const id of a.many) ids.add(id);
-  if (!ids.size) return NO_SELECTION;
-  const primary = prev.primary && ids.has(prev.primary) ? prev.primary : (a.many[a.many.length - 1] ?? [...ids].pop()!);
-  return { primary, ids };
-}
-
 // ---------------------------------------------------------------- editor
 
 function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }: MapEditorProps & { collab: CollabDoc }) {
@@ -309,7 +272,11 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     return out;
   }, [selection.ids, positions]);
   // If the primary disappears (undo, a peer's delete) while others stay selected, the last
-  // remaining one takes over, so the selection is never outlined without a primary.
+  // remaining one takes over, so the selection is never outlined without a primary. The
+  // effect makes the stored selection match, so updaters and a redo never see a ghost id.
+  useEffect(() => {
+    if (tree) setSelectedId({ keep: positions });
+  }, [tree, positions]);
   const sel =
     selection.primary && positions[selection.primary] ? selection.primary : ([...selIds].pop() ?? null);
   const multi = selIds.size > 1;
@@ -825,7 +792,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       setBox(b);
     };
     const down = (e: PointerEvent) => {
-      if (e.pointerType !== "mouse" || e.button !== 0 || !e.shiftKey) return;
+      if (e.pointerType !== "mouse" || e.button !== 0 || !e.shiftKey || !live.current.editable) return;
       const t = e.target as HTMLElement | null;
       if (!t?.closest(".react-flow__pane")) return;
       if (t.closest(".react-flow__node, .react-flow__panel, .react-flow__node-toolbar, button, a, input, textarea")) return;
