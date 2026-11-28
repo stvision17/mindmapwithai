@@ -64,6 +64,20 @@ describe("reorderSibling", () => {
     expect(reorderSibling(doc, second, -1)).toBe(true);
     expect(childTexts(doc)).toEqual([before[1], before[0], before[2], before[3]]);
   });
+  it("a step of 1 writes the order of the moved node only", () => {
+    const { doc, a, b } = map();
+    const written: string[] = [];
+    const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+    const spy = (events: Y.YEvent<Y.AbstractType<unknown>>[]) => {
+      for (const e of events) if (e.path.length === 1) written.push(e.path[0] as string);
+    };
+    nodes.observeDeep(spy);
+    expect(reorderSibling(doc, b, 1)).toBe(true);
+    expect(reorderSibling(doc, a, 1)).toBe(true);
+    nodes.unobserveDeep(spy);
+    expect(written).toEqual([b, a]);
+    expect(childTexts(doc)).toEqual(["c", "a", "b", "d"]);
+  });
   it("is a no-op on the root", () => {
     const { doc, root } = map();
     expect(reorderSibling(doc, root, 1)).toBe(false);

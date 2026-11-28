@@ -308,6 +308,7 @@ export function moveNode(doc: Y.Doc, id: string, newParentId: string, index: num
 
 /**
  * Swaps a node with the sibling `offset` places away in sibling order (−1 = the one above).
+ * A step of ±1 writes only the moved node's order unless sibling orders tie.
  * The root's children alternate right/left in the layout, so the editor passes ±2 there to
  * stay on the same side. Returns false (and writes nothing) when there is no such sibling.
  */
@@ -318,6 +319,18 @@ export function reorderSibling(doc: Y.Doc, id: string, offset: number): boolean 
   const i = kids.findIndex((k) => k.id === id);
   const j = i + offset;
   if (i < 0 || j < 0 || j >= kids.length) return false;
+  if (Math.abs(offset) === 1) {
+    // One step: place the node between its new neighbours, writing only its own order (so
+    // only it gets a new edit stamp). Equal neighbour orders fall through to a renumber.
+    const prev = offset > 0 ? kids[j] : kids[j - 1];
+    const next = offset > 0 ? kids[j + 1] : kids[j];
+    const order = orderBetween(prev?.order, next?.order);
+    if ((!prev || order > prev.order) && (!next || order < next.order)) {
+      nodesMap(doc).get(id)!.set("order", order);
+      return true;
+    }
+  }
+  // A longer stride (±2 keeps root children on their side) is a true swap of two nodes.
   doc.transact(() => {
     const nodes = nodesMap(doc);
     let orders = kids.map((k) => k.order);
