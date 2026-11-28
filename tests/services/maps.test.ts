@@ -8,6 +8,7 @@ import {
   createFolder,
   createMap,
   listMapActivity,
+  clearPeopleCache,
   listMapPeople,
   listMaps,
   listTrash,
@@ -299,5 +300,19 @@ describe("listMapPeople", () => {
     const bot = await mk("bot");
     const out = await listMapPeople(db, { getLiveState: () => stampedDoc(bot.id) }, owner.id, m.id);
     expect(out.map((x) => x.id)).toContain(bot.id);
+  });
+
+  it("caches per map for a while", async () => {
+    clearPeopleCache();
+    const owner = await mk("o");
+    const m = await createMap(db, owner.id, { title: "m", templateKey: "blank" });
+    const bot = await mk("bot");
+    let live: Uint8Array | null = null;
+    const collab = { getLiveState: () => live };
+    expect((await listMapPeople(db, collab, owner.id, m.id)).map((x) => x.id)).not.toContain(bot.id);
+    live = stampedDoc(bot.id);
+    expect((await listMapPeople(db, collab, owner.id, m.id)).map((x) => x.id)).not.toContain(bot.id);
+    clearPeopleCache();
+    expect((await listMapPeople(db, collab, owner.id, m.id)).map((x) => x.id)).toContain(bot.id);
   });
 });
