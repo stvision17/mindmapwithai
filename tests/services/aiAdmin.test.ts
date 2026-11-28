@@ -79,7 +79,7 @@ describe("admin AI routes", () => {
     expect(await getSetting(db, AI_KEYS.cliUser, null)).toBeNull();
     expect((await aiPUT(req(adminCookie, "PUT", { models: { expand: "claude-x" } }))).status).toBe(400);
     expect((await aiPUT(req(adminCookie, "PUT", { models: { nope: "claude-haiku-5-5" } }))).status).toBe(400);
-    // Web search runs only on the models documented for web_search_20260209.
+    // Web search (web_search_20250305) runs only on SEARCH_MODELS (Haiku is excluded on purpose).
     expect((await aiPUT(req(adminCookie, "PUT", { models: { search: "claude-haiku-5-5" } }))).status).toBe(400);
 
     const ok = await aiPUT(req(adminCookie, "PUT", { cliFallbackUserId: adminId, budgetUsd: 50, models: { summarize: "claude-sonnet-5-5" } }));

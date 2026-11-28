@@ -91,7 +91,17 @@ describe("Anthropic client search", () => {
     ]);
     const onUsage = vi.fn();
     const out = await createAnthropicAiClient("k", { sdk: f.sdk as never }).search!({ ...base, onUsage });
-    expect(out).toEqual({ output: { ideas: [{ text: "A", url: "https://a.example/1" }] }, resultUrls: ["https://a.example/1"], searches: 2 });
+    expect(out).toEqual({
+      output: { ideas: [{ text: "A", url: "https://a.example/1" }] },
+      resultUrls: ["https://a.example/1"],
+      searches: 2,
+      diag: {
+        stopReason: "end_turn",
+        blockTypes: ["server_tool_use", "web_search_tool_result", "text"],
+        searches: 2,
+        text: '{"ideas":[{"text":"A","url":"https://a.example/1"}]}',
+      },
+    });
     const { params, options } = f.seen[0];
     expect(params.tools).toEqual([{ type: "web_search_20250305", name: "web_search", max_uses: 5 }]);
     expect(params).not.toHaveProperty("fallbacks");
@@ -124,6 +134,9 @@ describe("Anthropic client search", () => {
     const onUsage = vi.fn();
     const out = await createAnthropicAiClient("k", { sdk: f.sdk as never }).search!({ ...base, onUsage });
     expect(f.seen).toHaveLength(2);
+    // The continuation gets only what is left of the call's search budget (5 - 1).
+    expect(f.seen[0].params.tools).toEqual([{ type: "web_search_20250305", name: "web_search", max_uses: 5 }]);
+    expect(f.seen[1].params.tools).toEqual([{ type: "web_search_20250305", name: "web_search", max_uses: 4 }]);
     expect(f.seen[1].params.messages).toEqual([
       { role: "user", content: "P" },
       { role: "assistant", content: paused },
@@ -144,6 +157,52 @@ describe("Anthropic client search", () => {
     expect(onUsage).toHaveBeenCalledTimes(3);
   });
 
+  it("a pause_turn after the whole search budget is spent stops without another request", async () => {
+    const f = fakeSdk([
+      { stop_reason: "pause_turn", usage: usage(2), content: [toolUse, results("https://a.example/1")] },
+      { stop_reason: "pause_turn", usage: usage(1), content: [toolUse, results("https://a.example/2")] },
+      { stop_reason: "end_turn", usage: usage(0), content: [{ type: "text", text: '{"ideas":[]}' }] },
+    ]);
+    const onUsage = vi.fn();
+    const err = await createAnthropicAiClient("k", { sdk: f.sdk as never }).search!({ ...base, maxSearches: 3, onUsage }).catch((e) => e);
+    expect(err).toBeInstanceOf(AppError);
+    expect(err.message).toBe("검색이 너무 오래 걸려서 멈췄어요. 다시 시도해 주세요");
+    expect(f.seen).toHaveLength(2);
+    expect(f.seen.map((s) => (s.params.tools as { max_uses: number }[])[0].max_uses)).toEqual([3, 1]);
+    // Both billed rounds are still logged.
+    expect(onUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it("logs one server warning (stop_reason, block counts, searches, answer start; no prompt) for an unusable answer", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const long = "못 찾았어요 ".repeat(200);
+      const req = { ...base, system: "SECRET-SYSTEM", prompt: "SECRET-PROMPT" };
+      for (const [r, why] of [
+        [{ stop_reason: "end_turn", usage: usage(2), content: [toolUse, results("https://a.example/1"), { type: "text", text: long }] }, "unparsable answer"],
+        [{ stop_reason: "max_tokens", usage: usage(1), content: [{ type: "text", text: '{"ideas":[' }] }, "stopped"],
+        [{ stop_reason: "refusal", usage: usage(0), content: [] }, "stopped"],
+      ] as const) {
+        warn.mockClear();
+        const f = fakeSdk([r as never]);
+        await expect(createAnthropicAiClient("SECRET-KEY", { sdk: f.sdk as never }).search!(req)).rejects.toMatchObject({ message: "AI가 이 요청을 처리하지 못했습니다" });
+        expect(warn).toHaveBeenCalledTimes(1);
+        const line = String(warn.mock.calls[0][0]);
+        expect(line).toContain(why);
+        expect(line).toContain(`stop_reason=${r.stop_reason}`);
+        expect(line).not.toMatch(/SECRET/);
+        if (why === "unparsable answer") {
+          expect(line).toContain('blocks={"server_tool_use":1,"web_search_tool_result":1,"text":1}');
+          expect(line).toContain("searches=2");
+          expect(line).toContain(JSON.stringify(long.slice(0, 500)));
+          expect(line).not.toContain(JSON.stringify(long.slice(0, 501)));
+        }
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("an answer without valid JSON, a refusal or max_tokens is rejected", async () => {
     for (const r of [
       { stop_reason: "end_turn", usage: usage(1), content: [{ type: "text", text: "검색해 봤지만 못 찾았어요" }] },
@@ -160,6 +219,25 @@ describe("Anthropic client search", () => {
     expect(extractJson('앞말 {"a":1} 뒷말')).toEqual({ a: 1 });
     expect(extractJson('```json\n{"a":2}\n```')).toEqual({ a: 2 });
     expect(extractJson("없음")).toBeUndefined();
+  });
+
+  it("extractJson skips stray braces in the surrounding prose", () => {
+    const ideas = { ideas: [{ text: "A {괄호}", url: "https://a.example/1" }] };
+    const j = JSON.stringify(ideas);
+    // A non-JSON {note} before, braces after.
+    expect(extractJson(`참고 {note} 결과: ${j} 끝 {x}`)).toEqual(ideas);
+    // An unbalanced { in the prose before.
+    expect(extractJson(`a { b ${j}`)).toEqual(ideas);
+    // Braces and escaped quotes inside strings.
+    const tricky = { ideas: [{ text: 'say "}" \\ {', url: null }] };
+    expect(extractJson(`앞 ${JSON.stringify(tricky)} 뒤 }`)).toEqual(tricky);
+    // Two objects: the one with `ideas` wins.
+    expect(extractJson(`{"a":1} 그리고 ${j}`)).toEqual(ideas);
+    // Without an `ideas` object the first object is returned.
+    expect(extractJson('{"a":1} {"b":2}')).toEqual({ a: 1 });
+    // A fence with prose braces around it, and a fence without an object falls back to the text.
+    expect(extractJson("{x} ```json\n" + j + "\n``` {y}")).toEqual(ideas);
+    expect(extractJson("```\n없음\n``` " + j)).toEqual(ideas);
   });
 });
 
@@ -214,6 +292,33 @@ describe("searchExpandBranch", () => {
     expect(req.system).toBe(searchSystemPrompt(now));
     expect(req.system).toContain("2026-11-29");
     expect(req.system).toMatch(/most recent reliable sources/);
+  });
+
+  it("no usable ideas: one server warning from the final answer, user message unchanged", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const client: AiClient = {
+        generate: async () => ({}) as never,
+        async search<T>(req: AiSearchRequest<T>): Promise<AiSearchResult<T>> {
+          return {
+            output: req.schema.parse({ ideas: [{ text: "  " }, { text: "기존" }] }),
+            resultUrls: [],
+            searches: 1,
+            diag: { stopReason: "end_turn", blockTypes: ["text"], searches: 1, text: '{"ideas":[]}' },
+          };
+        },
+      };
+      await expect(searchExpandBranch(client, { nodePath: ["SECRET 검색"], siblings: [], children: ["기존"] })).rejects.toMatchObject({
+        message: "AI가 새 아이디어를 찾지 못했습니다",
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      const line = String(warn.mock.calls[0][0]);
+      expect(line).toContain("no usable ideas");
+      expect(line).toContain("searches=1");
+      expect(line).not.toContain("SECRET");
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("refuses on a client without search (the CLI)", async () => {

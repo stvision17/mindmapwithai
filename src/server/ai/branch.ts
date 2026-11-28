@@ -2,7 +2,7 @@ import { z } from "zod";
 import { AppError } from "@/server/errors";
 import type { ExpandIdea, OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
 import { safeLink } from "@/lib/mindmap/links";
-import { SEARCH_REFUSED_MESSAGE, type AiClient, type AiEffort } from "./client";
+import { SEARCH_REFUSED_MESSAGE, warnSearchAnswer, type AiClient, type AiEffort } from "./client";
 import { assertRefsCoverExactly, refOf, stripRefEcho, type BranchRefs } from "./refs";
 
 /** `search` = 가지 늘리기 with web search (logged as `expand`; its own model setting). */
@@ -28,11 +28,12 @@ export const EFFORT: Record<BranchFeature, AiEffort> = {
 };
 
 /**
- * Models allowed for `ai.model.search`: the ones the claude-api docs list for
- * `web_search_20260209` with dynamic filtering (Haiku 5.5 is not on that list).
+ * Models allowed for `ai.model.search` (basic `web_search_20250305`). Haiku is left out on
+ * purpose: a search costs far more than its tokens, so the answer quality of the larger
+ * models is worth it.
  */
 export const SEARCH_MODELS = ["claude-sonnet-5-5", "claude-opus-5-5"];
-/** `max_uses` of the web_search tool per request. */
+/** Web searches per 가지 늘리기 call, pause_turn continuations included. */
 export const MAX_SEARCHES = 3;
 /** 가지 늘리기 searches the web when the selected node's text asks for it. */
 export const wantsSearch = (nodeText: string) => nodeText.includes("검색");
@@ -171,7 +172,10 @@ export async function searchExpandBranch(
     ideas.push(link && found.has(link) ? { text: t, link } : { text: t });
     if (ideas.length === count) break;
   }
-  if (!ideas.length) throw new AppError("VALIDATION", "AI가 새 아이디어를 찾지 못했습니다");
+  if (!ideas.length) {
+    if (res.diag) warnSearchAnswer("no usable ideas", res.diag);
+    throw new AppError("VALIDATION", "AI가 새 아이디어를 찾지 못했습니다");
+  }
   return ideas;
 }
 

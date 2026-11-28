@@ -34,7 +34,7 @@ export interface AiRequest<T> {
 
 /** A request that may use Anthropic's server-side web search (API only, never the CLI). */
 export interface AiSearchRequest<T> extends AiRequest<T> {
-  /** `max_uses` of the web_search tool for one request. */
+  /** Web searches allowed over the whole call (pause_turn continuations included). */
   maxSearches: number;
 }
 
@@ -44,6 +44,25 @@ export interface AiSearchResult<T> {
   resultUrls: string[];
   /** Web searches billed over all rounds. */
   searches: number;
+  /** The final response, for a server-side warning when its ideas turn out unusable. */
+  diag?: SearchDiag;
+}
+
+/** What a failed search answer looked like (no prompt, no key). */
+export interface SearchDiag {
+  stopReason: string | null;
+  blockTypes: string[];
+  searches: number;
+  text: string;
+}
+
+/** One console.warn line describing an unusable search answer. */
+export function warnSearchAnswer(why: string, d: SearchDiag): void {
+  const counts: Record<string, number> = {};
+  for (const t of d.blockTypes) counts[t] = (counts[t] ?? 0) + 1;
+  console.warn(
+    `[ai search] ${why}: stop_reason=${d.stopReason} blocks=${JSON.stringify(counts)} searches=${d.searches} text=${JSON.stringify(d.text.slice(0, 500))}`,
+  );
 }
 
 export interface AiClient {
@@ -109,19 +128,53 @@ type Block = { type?: string; text?: unknown; content?: unknown };
 type SearchMessage = ParsedMessage & { content?: Block[] };
 
 /**
- * The JSON object in a text answer: a ```json fence or the outermost {...}. Undefined when
- * there is none or it does not parse.
+ * End index (exclusive) of the balanced {...} starting at `start`, aware of JSON strings;
+ * -1 when it never closes.
+ */
+function balancedEnd(text: string, start: number): number {
+  let depth = 0;
+  let inStr = false;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) {
+      if (c === "\\") i++;
+      else if (c === '"') inStr = false;
+    } else if (c === '"') inStr = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i + 1;
+  }
+  return -1;
+}
+
+/** Every JSON object in `text`, in order (a parsed object's inner objects are skipped). */
+function jsonObjects(text: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (let i = text.indexOf("{"); i >= 0; i = text.indexOf("{", i + 1)) {
+    const end = balancedEnd(text, i);
+    if (end < 0) continue;
+    try {
+      const v: unknown = JSON.parse(text.slice(i, end));
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        out.push(v as Record<string, unknown>);
+        i = end - 1;
+      }
+    } catch {}
+  }
+  return out;
+}
+
+/**
+ * The JSON object in a text answer: from a ```json fence first, else anywhere in the text.
+ * Stray braces in the surrounding prose are skipped; an object with an `ideas` key wins
+ * over other objects. Undefined when there is none.
  */
 export function extractJson(text: string): unknown {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(text)?.[1];
   for (const candidate of [fenced, text]) {
     if (!candidate) continue;
-    const a = candidate.indexOf("{");
-    const b = candidate.lastIndexOf("}");
-    if (a < 0 || b <= a) continue;
-    try {
-      return JSON.parse(candidate.slice(a, b + 1));
-    } catch {}
+    const objs = jsonObjects(candidate);
+    const best = objs.find((o) => "ideas" in o) ?? objs[0];
+    if (best) return best;
   }
   return undefined;
 }
@@ -220,13 +273,15 @@ export function createAnthropicAiClient(
      * is reported after every request, so a later failure still logs what was billed.
      */
     async search<T>(req: AiSearchRequest<T>): Promise<AiSearchResult<T>> {
-      const tools: Anthropic.Messages.WebSearchTool20250305[] = [
-        { type: WEB_SEARCH_TOOL, name: "web_search", max_uses: req.maxSearches },
-      ];
       const messages: Anthropic.Messages.MessageParam[] = [{ role: "user", content: req.prompt }];
       const urls = new Set<string>();
       let searches = 0;
       for (let round = 1; ; round++) {
+        // `max_uses` may count per request, so a continuation gets only what is left of the
+        // call's budget (the API needs max_uses >= 1; a spent budget stops before this).
+        const tools: Anthropic.Messages.WebSearchTool20250305[] = [
+          { type: WEB_SEARCH_TOOL, name: "web_search", max_uses: req.maxSearches - searches },
+        ];
         const params = {
           model: req.model,
           max_tokens: req.maxTokens ?? 16000,
@@ -243,14 +298,29 @@ export function createAnthropicAiClient(
         for (const u of searchResultUrls(res.content)) urls.add(u);
 
         if (res.stop_reason === "pause_turn") {
-          if (round >= MAX_SEARCH_ROUNDS) throw new AppError("VALIDATION", "검색이 너무 오래 걸려서 멈췄어요. 다시 시도해 주세요");
+          if (round >= MAX_SEARCH_ROUNDS || searches >= req.maxSearches) {
+            throw new AppError("VALIDATION", "검색이 너무 오래 걸려서 멈췄어요. 다시 시도해 주세요");
+          }
           messages.push({ role: "assistant", content: (res.content ?? []) as Anthropic.Messages.ContentBlockParam[] });
           continue;
         }
-        if (res.stop_reason === "refusal" || res.stop_reason === "max_tokens") throw new AppError("VALIDATION", REFUSAL_MESSAGE);
-        const parsed = req.schema.safeParse(extractJson(finalText(res.content)));
-        if (!parsed.success) throw new AppError("VALIDATION", REFUSAL_MESSAGE);
-        return { output: parsed.data, resultUrls: [...urls], searches };
+        const text = finalText(res.content);
+        const diag: SearchDiag = {
+          stopReason: res.stop_reason ?? null,
+          blockTypes: (res.content ?? []).map((b) => String(b?.type)),
+          searches,
+          text,
+        };
+        if (res.stop_reason === "refusal" || res.stop_reason === "max_tokens") {
+          warnSearchAnswer("stopped", diag);
+          throw new AppError("VALIDATION", REFUSAL_MESSAGE);
+        }
+        const parsed = req.schema.safeParse(extractJson(text));
+        if (!parsed.success) {
+          warnSearchAnswer("unparsable answer", diag);
+          throw new AppError("VALIDATION", REFUSAL_MESSAGE);
+        }
+        return { output: parsed.data, resultUrls: [...urls], searches, diag };
       }
     },
   };
