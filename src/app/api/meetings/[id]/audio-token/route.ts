@@ -1,11 +1,9 @@
 import { requireUser } from "@/server/auth/session";
 import { getAuth } from "@/server/auth/auth";
 import { errorResponse } from "@/server/api";
-import { AppError } from "@/server/errors";
 import { getRuntime } from "@/server/runtime";
 import { collabSecret } from "@/server/collab/auth";
-import { getMeetingAccess } from "@/server/meetings/service";
-import { liveLimits, signMeetingToken } from "@/server/meetings/audio-auth";
+import { issueAudioToken } from "@/server/meetings/audio-auth";
 
 export const dynamic = "force-dynamic";
 
@@ -19,19 +17,8 @@ export async function POST(req: Request, { params }: Ctx) {
   try {
     const me = await requireUser(req.headers);
     const { id } = await params;
-    const db = getRuntime().db;
-    const { meeting: m, access } = await getMeetingAccess(db, me, id);
-    if (access !== "manage") throw new AppError("FORBIDDEN", "녹음할 권한이 없습니다");
-    // `failed` stays allowed: late chunks may still complete a recording whose assembly failed
-    if (m.source !== "live" || m.status === "uploading") {
-      throw new AppError("VALIDATION", "녹음할 수 없는 회의입니다");
-    }
-    const { warnSec } = await liveLimits(db);
-    const token = signMeetingToken(collabSecret(getAuth()), { meetingId: m.id, userId: me.id });
-    return Response.json(
-      { token, limitSec: m.limitSec, warnSec, startedAt: m.startedAt ? m.startedAt.toISOString() : null },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+    const body = await issueAudioToken(getRuntime().db, collabSecret(getAuth()), me, id);
+    return Response.json(body, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     return errorResponse(e);
   }

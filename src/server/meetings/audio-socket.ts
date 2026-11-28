@@ -1,13 +1,13 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { and, count, eq, isNull, max, ne } from "drizzle-orm";
+import { and, count, eq, isNull, max, ne, or } from "drizzle-orm";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { meeting, meetingAttendee, meetingSegment, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { getMeetingAccess, meetingSettings, monthlyMinutesUsed, type Meeting, type MeetingStatus } from "./service";
-import { liveLimits, verifyMeetingToken, type LiveLimits } from "./audio-auth";
+import { ASSEMBLY_RETRY_ERROR, acceptsAudio, liveLimits, verifyMeetingToken, type LiveLimits } from "./audio-auth";
 import { BYTES_PER_SEC, assembleWav, storeChunk, storedSeqs } from "./files";
 import { publish, type MeetingEvent, type SegmentDto } from "./events";
 import type { LiveStt, SttClient, SttSegment } from "./stt-client";
@@ -71,7 +71,7 @@ const RETRY_FIRST_MS = 5_000;
 const RETRY_MAX_MS = 5 * 60_000;
 /** Consecutive assembly failures after which the meeting is set `failed` (freeing its concurrency slot); retries go on. */
 const FAIL_AFTER = 3;
-export const ASSEMBLY_RETRY_ERROR = "녹음 파일을 합치지 못했어요 — 다시 시도하는 중";
+export { ASSEMBLY_RETRY_ERROR };
 
 interface State {
   id: string;
@@ -372,16 +372,27 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     onFinished(s.id);
   }
 
+  /**
+   * Touches the row only while it is still this recording's to report on: status `recording` (conditional
+   * UPDATE, so a concurrent status change wins). A meeting already `failed` by assembly keeps its row; any
+   * other status (queued, processing, done…) is left alone — the failed late re-assembly is only logged and retried.
+   */
   async function reportAssemblyFailure(s: State) {
+    const stillRecording = and(eq(meeting.id, s.id), eq(meeting.status, "recording"));
     if (s.failures >= FAIL_AFTER) {
-      await db.update(meeting).set({ status: "failed", error: ASSEMBLY_RETRY_ERROR }).where(eq(meeting.id, s.id));
-      publishStatus(s, "failed", 0, ASSEMBLY_RETRY_ERROR);
+      // the transition only: later failures find the row `failed` and change nothing
+      const r = await db
+        .update(meeting)
+        .set({ status: "failed", error: ASSEMBLY_RETRY_ERROR })
+        .where(stillRecording)
+        .returning({ id: meeting.id });
+      if (r.length) publishStatus(s, "failed", 0, ASSEMBLY_RETRY_ERROR);
       return;
     }
     const [r] = await db
       .update(meeting)
       .set({ error: ASSEMBLY_RETRY_ERROR })
-      .where(eq(meeting.id, s.id))
+      .where(and(stillRecording, or(isNull(meeting.error), ne(meeting.error, ASSEMBLY_RETRY_ERROR))))
       .returning({ status: meeting.status, progress: meeting.progress });
     if (r) publishStatus(s, r.status, r.progress, ASSEMBLY_RETRY_ERROR);
   }
@@ -488,8 +499,8 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       if (e instanceof AppError && e.code === "NOT_FOUND") return { code: CLOSE.NOT_FOUND, reason: "NOT_FOUND" };
       throw e;
     }
-    // a meeting `failed` by repeated assembly errors still has state here and still takes late chunks
-    if (m.source !== "live" || m.status === "uploading" || (m.status === "failed" && !states.has(m.id))) {
+    // `failed` only when it was audio assembly that failed (late chunks may complete it); never a pipeline failure
+    if (!acceptsAudio(m)) {
       return { code: CLOSE.CONFLICT, reason: "NOT_RECORDING" };
     }
     return withLock(async () => {

@@ -1,6 +1,31 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { DB } from "@/server/db/client";
-import { meetingSettings } from "./service";
+import type { SessionUser } from "@/server/auth/session";
+import { AppError } from "@/server/errors";
+import { getMeetingAccess, meetingSettings, type Meeting } from "./service";
+
+/** Meeting error while audio assembly is being retried; a `failed` meeting with it still takes late chunks. */
+export const ASSEMBLY_RETRY_ERROR = "녹음 파일을 합치지 못했어요 — 다시 시도하는 중";
+
+/** Live meetings take audio unless uploading or failed in the processing pipeline. */
+export function acceptsAudio(m: Pick<Meeting, "source" | "status" | "error">): boolean {
+  if (m.source !== "live" || m.status === "uploading") return false;
+  return m.status !== "failed" || m.error === ASSEMBLY_RETRY_ERROR;
+}
+
+/** POST /api/meetings/[id]/audio-token: manage access, a meeting that takes audio; token + limits for the recorder. */
+export async function issueAudioToken(db: DB, secret: string, u: SessionUser, meetingId: string, now = Date.now()) {
+  const { meeting: m, access } = await getMeetingAccess(db, u, meetingId);
+  if (access !== "manage") throw new AppError("FORBIDDEN", "녹음할 권한이 없습니다");
+  if (!acceptsAudio(m)) throw new AppError("VALIDATION", "녹음할 수 없는 회의입니다");
+  const { warnSec } = await liveLimits(db);
+  return {
+    token: signMeetingToken(secret, { meetingId: m.id, userId: u.id }, now),
+    limitSec: m.limitSec,
+    warnSec,
+    startedAt: m.startedAt ? m.startedAt.toISOString() : null,
+  };
+}
 
 /** Meeting audio tokens live 5 minutes; access is re-checked on every socket connect anyway. */
 export const MEETING_TOKEN_TTL_MS = 5 * 60_000;

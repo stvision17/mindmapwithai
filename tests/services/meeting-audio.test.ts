@@ -13,7 +13,7 @@ import { createMeeting } from "@/server/meetings/service";
 import {
   ASSEMBLY_RETRY_ERROR, createMeetingAudioServer, type MeetingAudioHandle, type MeetingAudioDeps,
 } from "@/server/meetings/audio-socket";
-import { signMeetingToken } from "@/server/meetings/audio-auth";
+import { issueAudioToken, signMeetingToken } from "@/server/meetings/audio-auth";
 import { createFakeSttClient, type LiveStt, type SttClient } from "@/server/meetings/stt-client";
 import { assembleWav, meetingDir, storeChunk } from "@/server/meetings/files";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
@@ -445,6 +445,66 @@ describe("meeting audio socket", () => {
     const m = await row(id);
     expect(m.status).toBe("queued");
     expect(m.error).toBeNull();
+  });
+
+  it("late assembly failure on a done/queued meeting leaves its status alone", async () => {
+    let calls = 0;
+    await start({
+      assemble: async (id, last) => {
+        if (++calls >= 2) throw new Error("EPERM: operation not permitted, rename");
+        return assembleWav(id, last);
+      },
+    });
+    const id = await newMeeting();
+    const a = await connect(id);
+    a.chunk(0);
+    a.chunk(2);
+    await a.waitMsg(ackOf(2));
+    a.ws.send("finish:2");
+    await waitFor(() => finished.length === 1, 8000, "first assembly");
+    a.ws.close();
+    await a.closed;
+
+    for (const status of ["done", "queued"] as const) {
+      await db.update(meeting).set({ status, error: null }).where(eq(meeting.id, id));
+      const before = calls;
+      const b = await connect(id);
+      await b.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+      b.chunk(1 + (status === "queued" ? 2 : 0)); // seq 1, then a tail seq 3
+      await b.waitMsg((m) => m.type === "ack");
+      b.ws.send(status === "queued" ? "finish:3" : "finish:2");
+      // fail through the "failed after 3" threshold: the row must not change
+      await waitFor(() => calls === before + 1, 8000, `${status}: attempt 1`);
+      for (const [k, step] of [[2, 5_000], [3, 10_000], [4, 20_000]] as const) {
+        clock += step * (status === "queued" ? 16 : 1); // the backoff keeps doubling across both rounds
+        await waitFor(() => calls >= before + k, 8000, `${status}: attempt ${k}`);
+      }
+      await new Promise((r) => setTimeout(r, 50));
+      const m = await row(id);
+      expect(m.status).toBe(status);
+      expect(m.error).toBeNull();
+      expect(finished).toEqual([id]);
+      b.ws.close();
+      await b.closed;
+    }
+  });
+
+  it("pipeline-failed meeting rejects audio token and socket", async () => {
+    await start();
+    const id = await newMeeting();
+    await db.update(meeting).set({ status: "failed", error: "받아쓰기에 실패했어요" }).where(eq(meeting.id, id));
+    await expect(issueAudioToken(db, SECRET, owner, id, clock)).rejects.toMatchObject({ code: "VALIDATION" });
+    const c = await connect(id);
+    expect((await c.closed).code).toBe(4409);
+
+    // failed by audio assembly: still takes late chunks
+    await db.update(meeting).set({ error: ASSEMBLY_RETRY_ERROR, lastSeq: 0 }).where(eq(meeting.id, id));
+    const t = await issueAudioToken(db, SECRET, owner, id, clock);
+    expect(t.token).toBeTruthy();
+    const d = await connect(id);
+    await d.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    d.chunk(0);
+    await d.waitMsg(ackOf(0));
   });
 
   it("stops at the limit and queues the final pass", async () => {
