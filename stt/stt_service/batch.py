@@ -29,7 +29,8 @@ def run_job(engine, req, progress=None, state=None):
     state("transcribing")
     progress(0)
     audio = engine.load_audio(path)
-    engine.prepare(model)  # load outside the GPU lock: a live update must not wait for a model load
+    # load outside the GPU lock (a live update must not wait for a load); large-v3 may fall back to turbo
+    model = engine.prepare(model) or model
     windows = engine.split(audio)
     total = sum(e - s for s, e in windows) or 1
     done = 0

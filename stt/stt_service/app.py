@@ -2,8 +2,14 @@
 
 Run: uvicorn stt_service.app:app --host 127.0.0.1 --port 9095
 Importing this module loads no model and no torch; the real Engine loads turbo on /warm or first use.
+
+Access: any request (HTTP or WS) that carries an Origin header is refused (403 / WS close 1008), so a web
+page open on this PC cannot reach the service. When env STT_SECRET is set, every request must also send
+the header X-STT-Key: <STT_SECRET> (else 401 / WS close 1008). The Node server sets both.
 """
 import asyncio
+import hmac
+import os
 import queue
 import threading
 import time
@@ -11,7 +17,8 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import List, Literal, Optional
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .batch import run_job
@@ -49,11 +56,25 @@ class Job:
         return out
 
 
-def create_app(engine=None, live_step=STEP_S, idle_check_s=IDLE_CHECK_S):
+_FROM_ENV = object()
+
+
+def _refusal(headers, secret):
+    """None if the request may pass, else (http status, reason)."""
+    if headers.get("origin") is not None:
+        return 403, "browser origins are not allowed"
+    if secret and not hmac.compare_digest(headers.get("x-stt-key", "").encode(), secret.encode()):
+        return 401, "missing or wrong X-STT-Key"
+    return None
+
+
+def create_app(engine=None, live_step=STEP_S, idle_check_s=IDLE_CHECK_S, secret=_FROM_ENV):
     if engine is None:
         from .gpu import Engine
 
         engine = Engine()
+    if secret is _FROM_ENV:
+        secret = os.environ.get("STT_SECRET") or None
 
     jobs = {}
     jobs_mutex = threading.Lock()
@@ -118,10 +139,18 @@ def create_app(engine=None, live_step=STEP_S, idle_check_s=IDLE_CHECK_S):
 
     app = FastAPI(title="Stvision STT", lifespan=lifespan)
 
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        refused = _refusal(request.headers, secret)
+        if refused:
+            return JSONResponse({"detail": refused[1]}, status_code=refused[0])
+        return await call_next(request)
+
     @app.get("/health")
     def health():
         return {"ok": True, "gpu": bool(engine.gpu_available()), "modelLoaded": bool(engine.model_loaded()),
-                "liveSessions": status["live"], "jobRunning": status["current"] is not None}
+                "liveSessions": status["live"], "jobRunning": status["current"] is not None,
+                "lastLoadError": getattr(engine, "last_load_error", None)}
 
     @app.post("/warm")
     def warm():
@@ -154,6 +183,10 @@ def create_app(engine=None, live_step=STEP_S, idle_check_s=IDLE_CHECK_S):
 
     @app.websocket("/live")
     async def live(ws: WebSocket, hotwords: str = ""):
+        refused = _refusal(ws.headers, secret)
+        if refused:
+            await ws.close(code=1008, reason=refused[1])
+            return
         await ws.accept()
         hw = ", ".join(h.strip() for h in hotwords.split(",") if h.strip()) or None
         session = LiveSession(lambda audio: engine.transcribe(LIVE_MODEL, audio, beam_size=1, hotwords=hw))

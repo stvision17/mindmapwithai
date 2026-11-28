@@ -15,6 +15,11 @@ SR = 16000
 LIVE_MODEL = "large-v3-turbo"
 MODELS = ("large-v3-turbo", "large-v3")
 IDLE_UNLOAD_S = 600.0
+BATCH_STARVE_S = 10.0  # a batch window that has waited this long goes before waiting live work
+# Free VRAM needed before large-v3 is loaded beside turbo. Measured 2026-11-28 on the RTX 3060: load
+# +3616 MiB, beam-5 decode of a 20 s window +370 MiB on top, i.e. ~4.0 GB; ~1 GB margin for the shared
+# GPU. Below this, the job runs on turbo and /health shows lastLoadError.
+LARGE_V3_MIN_FREE_MB = 5000
 WINDOW_MAX_S = 20.0  # batch window: one lock hold; ~2-3 s of GPU with turbo beam 5, so live waits <= that
 STT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ECAPA_DIR = os.path.join(STT_DIR, "models", "ecapa")
@@ -38,28 +43,39 @@ def setup_cuda_dlls():
 
 
 class PriorityGpuLock:
-    """One GPU, two kinds of work. A waiting "live" holder always goes before a waiting "batch" holder.
+    """One GPU, two kinds of work. A waiting "live" holder goes before a waiting "batch" holder, except
+    that a batch waiter that has waited batch_starve_s gets the next turn (live work back to back, e.g.
+    several busy sessions, must not starve a job forever).
 
     Batch work takes the lock once per window, so a live update waits for at most one window.
     """
 
-    def __init__(self):
+    def __init__(self, batch_starve_s=BATCH_STARVE_S):
+        self.batch_starve_s = batch_starve_s
         self._cond = threading.Condition()
         self._held = False
         self._live_waiting = 0
+        self._batch_due = False
 
     def acquire(self, kind):
         with self._cond:
             if kind == "live":
                 self._live_waiting += 1
                 try:
-                    while self._held:
+                    while self._held or self._batch_due:
                         self._cond.wait()
                 finally:
                     self._live_waiting -= 1
             else:
-                while self._held or self._live_waiting:
-                    self._cond.wait()
+                t0 = time.monotonic()
+                while self._held or (self._live_waiting and not self._batch_due):
+                    left = t0 + self.batch_starve_s - time.monotonic()
+                    if left <= 0:
+                        self._batch_due = True
+                        self._cond.wait()
+                    else:
+                        self._cond.wait(timeout=left)
+                self._batch_due = False
             self._held = True
 
     @property
@@ -181,6 +197,7 @@ class Engine:
         self._ecapa = None
         self._ecapa_mutex = threading.Lock()
         self._gpu = None
+        self.last_load_error = None  # shown in /health
 
     # -- status -------------------------------------------------------------------------------------
     def gpu_available(self):
@@ -198,11 +215,43 @@ class Engine:
         return LIVE_MODEL in self.models.loaded()
 
     def warm(self):
-        self.models.get(LIVE_MODEL)
+        self.prepare(LIVE_MODEL)
+
+    @staticmethod
+    def _free_vram_mb():
+        try:
+            out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                                 capture_output=True, text=True, timeout=5).stdout
+            return int(out.strip().splitlines()[0])
+        except Exception:
+            return None  # unknown: try the load and fall back on error
 
     def prepare(self, model):
-        """Load a Whisper model without holding the GPU lock (a load takes seconds; live must not wait)."""
-        self.models.get(model)
+        """Load a Whisper model without holding the GPU lock (a load takes seconds; live must not wait).
+
+        Returns the model actually used: large-v3 falls back to turbo when free VRAM is short or its load
+        fails (the reason is kept in last_load_error for /health). A turbo load error is raised.
+        """
+        if model != LIVE_MODEL and model not in self.models.loaded():
+            free = self._free_vram_mb()
+            if free is not None and free < LARGE_V3_MIN_FREE_MB:
+                self.last_load_error = (f"{model}: not enough free VRAM ({free} MiB < {LARGE_V3_MIN_FREE_MB} MiB); "
+                                        f"used {LIVE_MODEL}")
+                model = LIVE_MODEL
+        try:
+            self.models.get(model)
+        except Exception as e:
+            self.last_load_error = f"{model}: {type(e).__name__}: {e}"
+            if model == LIVE_MODEL:
+                raise
+            self.last_load_error += f"; used {LIVE_MODEL}"
+            model = LIVE_MODEL
+            try:
+                self.models.get(model)
+            except Exception as e2:
+                self.last_load_error = f"{model}: {type(e2).__name__}: {e2}"
+                raise
+        return model
 
     def prepare_embed(self):
         """Load ECAPA (and import torch/speechbrain) without holding the GPU lock."""
@@ -241,7 +290,11 @@ class Engine:
 
     # -- work (callers hold self.lock) --------------------------------------------------------------
     def transcribe(self, model, audio, *, beam_size, hotwords=None):
-        m = self.models.get(model)
+        try:
+            m = self.models.get(model)
+        except Exception as e:
+            self.last_load_error = f"{model}: {type(e).__name__}: {e}"
+            raise
         segs, _ = m.transcribe(audio, language="ko", beam_size=beam_size, vad_filter=True,
                                condition_on_previous_text=False, hotwords=hotwords or None)
         return [(s.start, s.end, s.text.strip()) for s in segs]  # list(): decode happens inside the lock

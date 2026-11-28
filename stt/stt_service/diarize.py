@@ -6,9 +6,12 @@ import numpy as np
 
 MIN_EMBED_S = 1.0
 MAX_SPEAKERS = 6
-# Mean pairwise cosine at or above this → one speaker. Calibrated 2026-11-28 (task-1 report):
-# sample_ko.wav (one TTS voice) 0.725; the 3-person meeting 0.286. Midpoint, rounded.
-SINGLE_SPEAKER_COS = 0.5
+# One speaker when the two halves of a k=2 split still sound alike: cosine between the two cluster
+# centroids >= this. Independent of talk share (the mean pairwise cosine was not: one voice at 85% of
+# the segments pushed it towards 1). Calibrated 2026-11-28 (task-1 report, fix round 3):
+# sample_ko.wav (one TTS voice) 0.812; the 3-person meeting 0.651-0.657, and 0.632-0.657 with the main
+# voice subsampled to 85-95% share.
+SINGLE_SPEAKER_COS = 0.75
 # A cluster holding fewer than this share of the embedded segments is an outlier group (odd clips:
 # coughs, very short low-level replies), not a speaker; its segments join the nearest real speaker.
 # Found on the 2026-11-28 meeting with 20 s windows: a 3-segment group (0.4%) made the eigengap say 4.
@@ -32,6 +35,14 @@ def mean_pairwise_cos(X):
     return float((S.sum() - np.trace(S)) / (n * (n - 1)))
 
 
+def split_centroid_cos(X):
+    """Cosine between the centroids of a k=2 spectral split."""
+    X = _normalize(X)
+    lab = np.asarray(cluster(X, 2))
+    c = _normalize(np.array([X[lab == k].mean(axis=0) for k in (0, 1)]))
+    return float(c[0] @ c[1])
+
+
 def cluster(X, n):
     """Labels 0..n-1 for each embedding."""
     if n <= 1 or len(X) <= n:
@@ -42,7 +53,7 @@ def cluster(X, n):
 
 
 def estimate_speakers(X, max_speakers=None):
-    """N = 1 if the voices are all alike, else the eigengap of the normalized Laplacian over 2..kmax.
+    """N = 1 if a two-way split still sounds alike (split_centroid_cos), else the eigengap of the normalized Laplacian over 2..kmax.
 
     max_speakers (the attendee count) is only an upper bound: listed attendees may not speak.
     """
@@ -50,7 +61,7 @@ def estimate_speakers(X, max_speakers=None):
     if n == 0:
         return 0
     cap = MAX_SPEAKERS if max_speakers is None else max(1, min(MAX_SPEAKERS, max_speakers))
-    if n == 1 or cap == 1 or mean_pairwise_cos(X) >= SINGLE_SPEAKER_COS:
+    if n == 1 or cap == 1 or split_centroid_cos(X) >= SINGLE_SPEAKER_COS:
         return 1
     kmax = min(cap, n - 1)
     if kmax < 2:
