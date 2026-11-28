@@ -69,11 +69,16 @@ class LiveSession:
             self._prev_final = out[-1]["text"]
         return {"type": "final", "segments": out}
 
-    def decode(self):
-        """Decode the latest buffer (caller holds the GPU lock). Returns the messages to send."""
+    def take(self):
+        """Snapshot the buffer for the next decode (marks all audio so far as taken)."""
         with self._mutex:
             self._new = 0
-            audio = self._buf
+            return self._buf
+
+    def decode(self, audio=None):
+        """Decode the latest buffer (caller holds the GPU lock). Returns the messages to send."""
+        if audio is None:
+            audio = self.take()
         segs = [s for s in self._transcribe(audio) if s[2].strip()]
         dur = len(audio) / SR
         msgs = []
@@ -118,20 +123,35 @@ class LiveRunner:
         self._task = None
         self._last = 0.0
         self._fed_at = 0.0
+        self._first_new_at = None  # arrival of the oldest audio not yet taken by a decode
+        self._times = threading.Lock()
         self.decoded_input_at = 0.0  # arrival time of the newest sample in the last decode
+        self.decoded_oldest_at = 0.0  # arrival time of the oldest new sample in the last decode
         self._closed = False
 
     async def feed(self, data):
         if self._closed:
             return
-        self.session.add_pcm(data)
-        self._fed_at = time.monotonic()
+        now = time.monotonic()
+        with self._times:
+            self.session.add_pcm(data)
+            self._fed_at = now
+            if self._first_new_at is None:
+                self._first_new_at = now
         if self._task is None or self._task.done():
             self._task = asyncio.get_running_loop().create_task(self._loop())
 
     def _locked(self, fn):
         with self.lock.hold("live"):
             return fn()
+
+    def _decode_locked(self):
+        with self.lock.hold("live"):
+            with self._times:  # the buffer snapshot and its arrival times are taken together
+                newest, oldest = self._fed_at, self._first_new_at
+                self._first_new_at = None
+                audio = self.session.take()
+            return self.session.decode(audio), newest, oldest
 
     async def _loop(self):
         while not self._closed and self.session.has_new_audio():
@@ -141,16 +161,16 @@ class LiveRunner:
                 if self._closed:
                     return
             self._last = time.monotonic()
-            fed_at = self._fed_at
             try:
-                msgs = await asyncio.to_thread(self._locked, self.session.decode)
+                msgs, newest, oldest = await asyncio.to_thread(self._decode_locked)
             except Exception as e:  # noqa: BLE001
                 self.error = e
                 self._closed = True
                 if self.on_error is not None:
                     await self.on_error(e)
                 return
-            self.decoded_input_at = fed_at
+            self.decoded_input_at = newest
+            self.decoded_oldest_at = oldest if oldest is not None else newest
             for m in msgs:
                 await self.send(m)
 

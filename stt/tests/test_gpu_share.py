@@ -2,6 +2,30 @@ import asyncio
 import threading
 import time
 
+
+def test_runner_records_oldest_and_newest_sample_arrival():
+    async def send(m):
+        pass
+
+    async def main():
+        r = LiveRunner(LiveSession(lambda a: []), PriorityGpuLock(), send, step=1.0)
+        r._last = time.monotonic()  # the throttle holds the next decode back ~1 s
+        t_first = time.monotonic()
+        await r.feed(pcm(0.5))
+        await asyncio.sleep(0.3)
+        t_second = time.monotonic()
+        await r.feed(pcm(0.5))
+        await asyncio.sleep(1.0)  # the decode has run
+        assert r.decoded_oldest_at <= t_first + 0.01
+        assert r.decoded_input_at >= t_second
+        await r.feed(pcm(0.5))  # next decode: its oldest sample is the one fed after the snapshot
+        t_third = time.monotonic()
+        await asyncio.sleep(1.2)
+        assert t_second < r.decoded_oldest_at <= t_third
+        await r.end()
+
+    asyncio.run(main())
+
 from conftest import FakeEngine, pcm
 from stt_service.batch import run_job
 from stt_service.diarize import fill_short

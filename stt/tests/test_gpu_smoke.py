@@ -2,6 +2,7 @@
 import asyncio
 import os
 import re
+import subprocess
 import time
 import wave
 
@@ -61,41 +62,58 @@ def test_sample_ko_transcribes(engine):  # real turbo on fixtures/sample_ko.wav:
     assert out["speakers"] == 1  # one TTS voice
 
 
-@pytest.mark.gpu
-def test_three_live_sessions_latency(engine):  # 3 sessions fed sample_ko.wav in real time; record p90 update latency
+def run_live_sessions(engine, n):
+    """n sessions fed sample_ko.wav in real time (250 ms frames). Per partial update, two latencies:
+    newest = text ready − arrival of the newest sample in that decode;
+    oldest = text ready − arrival of the oldest not-yet-decoded sample (includes the throttle wait)."""
     from stt_service.live import LiveRunner, LiveSession
 
     data = load_pcm()
-    frame = 16000 * 2 // 4  # 250 ms frames, like the browser worklet batches
-    lat, finals = [], [[], [], []]
+    frame = 16000 * 2 // 4
+    newest, oldest, finals = [], [], [[] for _ in range(n)]
 
     async def one(i):
         t0 = time.monotonic()
         runner = []
 
-        def transcribe(audio):
-            return engine.live_transcribe(audio, None)
-
         async def send(m):
             if m["type"] == "final":
                 finals[i].extend(m["segments"])
-            else:  # latency = text ready − arrival of the newest sample in that decode
-                lat.append(time.monotonic() - runner[0].decoded_input_at)
+            else:
+                now = time.monotonic()
+                newest.append(now - runner[0].decoded_input_at)
+                oldest.append(now - runner[0].decoded_oldest_at)
 
-        r = LiveRunner(LiveSession(transcribe), engine.lock, send, step=1.0)
+        r = LiveRunner(LiveSession(lambda audio: engine.live_transcribe(audio, None)), engine.lock, send, step=1.0)
         runner.append(r)
         for k, off in enumerate(range(0, len(data), frame)):
-            due = t0 + (k + 1) * 0.25
-            await asyncio.sleep(max(0.0, due - time.monotonic()))
+            await asyncio.sleep(max(0.0, t0 + (k + 1) * 0.25 - time.monotonic()))
             await r.feed(data[off: off + frame])
         await r.end()
 
     async def main():
-        await asyncio.gather(*(one(i) for i in range(3)))
+        await asyncio.gather(*(one(i) for i in range(n)))
 
     asyncio.run(main())
-    p90 = float(np.percentile(lat, 90))
-    print(f"\nthree sessions: updates={len(lat)} median={np.median(lat):.3f}s p90={p90:.3f}s max={max(lat):.3f}s")
+
+    def stats(xs):
+        return f"median={np.median(xs):.3f}s p90={np.percentile(xs, 90):.3f}s max={max(xs):.3f}s"
+
+    gpu = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader"],
+                         capture_output=True, text=True).stdout.strip()
+    print(f"\n{n} session(s), updates={len(newest)}, GPU after run: {gpu}"
+          f"\n  newest-sample latency: {stats(newest)}\n  oldest-sample latency: {stats(oldest)}")
     for f in finals:
         assert cer(SCRIPT, " ".join(s["text"] for s in f)) < 0.2
-    assert p90 < 5.0  # the product target: text within 5 s of speech
+    return float(np.percentile(oldest, 90))
+
+
+@pytest.mark.gpu
+def test_one_live_session_latency_baseline(engine):  # baseline for the three-session number
+    assert run_live_sessions(engine, 1) < 5.0
+
+
+@pytest.mark.gpu
+def test_three_live_sessions_latency(engine):  # 3 sessions fed sample_ko.wav in real time; record p90 update latency
+    # The brief's 2.0 s maxConcurrent threshold applies to the oldest-sample p90 printed here.
+    assert run_live_sessions(engine, 3) < 5.0  # the product target: text within 5 s of speech
