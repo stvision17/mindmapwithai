@@ -3,6 +3,7 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { AppError } from "@/server/errors";
 import { getMeetingAccess, meetingSettings, type Meeting } from "./service";
+import { storedSeqs } from "./files";
 
 /** Meeting error while audio assembly is being retried; a `failed` meeting with it still takes late chunks. */
 export const ASSEMBLY_RETRY_ERROR = "녹음 파일을 합치지 못했어요 — 다시 시도하는 중";
@@ -19,7 +20,10 @@ export async function issueAudioToken(db: DB, secret: string, u: SessionUser, me
   if (access !== "manage") throw new AppError("FORBIDDEN", "녹음할 권한이 없습니다");
   if (!acceptsAudio(m)) throw new AppError("VALIDATION", "녹음할 수 없는 회의입니다");
   const { warnSec } = await liveLimits(db);
+  const seqs = await storedSeqs(m.id);
   return {
+    /** The recorder numbers its next chunk from here (never restarts at 0 on a meeting with audio). */
+    nextSeq: seqs.length ? seqs[seqs.length - 1] + 1 : 0,
     token: signMeetingToken(secret, { meetingId: m.id, userId: u.id }, now),
     limitSec: m.limitSec,
     warnSec,
