@@ -18,6 +18,7 @@ const STATUS: Partial<Record<AppErrorCode, number>> = {
   AI_FAILED: 502,
   CONFLICT: 409,
   MEETING_LIMIT: 429,
+  LIMIT: 409,
   STT_UNAVAILABLE: 503,
   TOO_LARGE: 413,
 };
