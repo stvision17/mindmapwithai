@@ -81,6 +81,24 @@ describe("buildFlowNodes keeps unchanged nodes identical", () => {
     expect(changed(a, b)).toBe(0);
   });
 
+  it("a 「확인 필요」 flag appearing or going re-renders that node only; the same reason in a fresh object does not", () => {
+    const cache: NodeCache = new Map();
+    const flagged = (reason: string | null) => {
+      const index = makeIndex();
+      const info = index.get("n3")!;
+      index.set("n3", { ...info, node: { ...info.node, flag: reason === null ? null : { reason } } });
+      return index;
+    };
+    const a = buildFlowNodes(input({ index: flagged(null) }), cache);
+    const b = buildFlowNodes(input({ index: flagged("숫자 확인") }), cache);
+    expect(changed(a, b)).toBe(1);
+    expect(b.find((n) => n.id === "n3")!.data.n.flag).toEqual({ reason: "숫자 확인" });
+    const c = buildFlowNodes(input({ index: flagged("숫자 확인") }), cache);
+    expect(changed(b, c)).toBe(0);
+    const d = buildFlowNodes(input({ index: flagged(null) }), cache);
+    expect(changed(c, d)).toBe(1);
+  });
+
   it("a peer's cursor move keeps the marks map, so no node changes", () => {
     const peers: SelectionPeer[] = [{ clientId: 7, name: "밥", color: "var(--branch-2)", selectedNodeId: "n9" }];
     const marks = remoteMarks(peers, null);

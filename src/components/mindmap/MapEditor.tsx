@@ -43,6 +43,7 @@ import { AppError } from "@/server/errors";
 import {
   addChild,
   addSibling,
+  clearFlag,
   deleteNodes,
   deleteSubtree,
   getTree,
@@ -99,6 +100,11 @@ export interface MapEditorProps {
   me: { id: string; nickname: string; username: string };
   /** Project owner or admin: may delete anyone's comment. */
   canModerate: boolean;
+  /**
+   * Inside another page (the meeting page's map pane): no back link or title, fills its container, and canvas
+   * shortcuts only while focus is inside the canvas (never from the page around it). Toolbar and collab unchanged.
+   */
+  embedded?: boolean;
 }
 
 export function MapEditor(props: MapEditorProps) {
@@ -218,7 +224,7 @@ type BoxState = {
 
 const RECENT_KEY = "mindmap.recentEdits";
 
-function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }: MapEditorProps & { collab: CollabDoc }) {
+function Editor({ mapId, title, projectName, backHref, me, canModerate, embedded = false, collab }: MapEditorProps & { collab: CollabDoc }) {
   const { doc, status, readOnly, awareness, unsynced } = collab;
   const editable = !readOnly;
   const rf = useReactFlow<MindFlowNode>();
@@ -705,6 +711,8 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       if (e.defaultPrevented || live.current.menuFor || live.current.aiOpen || live.current.help) return;
       const t = e.target as HTMLElement | null;
       if (t && t !== document.body && !wrapRef.current?.contains(t)) return;
+      // embedded beside other content: keys typed on the page around the map are not map shortcuts
+      if (embedded && !(t && wrapRef.current?.contains(t))) return;
       if (t?.closest("input, textarea, select, button, a, [contenteditable='true'], [role=menu]")) return;
       // No text field has focus here, so only a real composition counts: with the Korean IME
       // on, a plain letter arrives as key "Process" / keyCode 229 and must still be a shortcut
@@ -731,7 +739,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [exec]);
+  }, [exec, embedded]);
 
   // ---- pointer gestures on nodes: tap/click select, double tap edit, long-press menu, drag to reparent
   const gesture = useRef<Gesture | null>(null);
@@ -1190,20 +1198,31 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     }
   };
 
-  return (
-    <EditorActionsContext.Provider value={actions}>
-      <header className="z-30 flex h-16 shrink-0 items-center gap-2 border-b border-border bg-background/90 px-2 backdrop-blur-md sm:gap-3 sm:px-4">
-        <Link
-          href={backHref}
-          aria-label="목록으로"
-          className="grid size-11 shrink-0 place-items-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <ArrowLeft aria-hidden className="size-5" />
-        </Link>
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-base leading-tight sm:text-lg">{title}</h1>
-          <p className="truncate text-xs text-muted-foreground">{projectName}</p>
-        </div>
+  const body = (
+    <>
+      <header
+        className={cn(
+          "z-30 flex shrink-0 items-center gap-2 border-b border-border bg-background/90 px-2 backdrop-blur-md sm:gap-3",
+          embedded ? "h-14 overflow-x-auto sm:px-2" : "h-16 sm:px-4",
+        )}
+      >
+        {embedded ? (
+          <div className="min-w-0 flex-1" />
+        ) : (
+          <>
+            <Link
+              href={backHref}
+              aria-label="목록으로"
+              className="grid size-11 shrink-0 place-items-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <ArrowLeft aria-hidden className="size-5" />
+            </Link>
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-base leading-tight sm:text-lg">{title}</h1>
+              <p className="truncate text-xs text-muted-foreground">{projectName}</p>
+            </div>
+          </>
+        )}
         <PresenceAvatars peers={peers} />
         <StatusBadge status={status} unsynced={unsynced} readOnly={readOnly} />
         {readOnly && (
@@ -1380,6 +1399,10 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
                   hasChildren={selInfo.node.children.length > 0}
                   canOrganize={canOrganizeNode((x) => index.get(x), sel)}
                   layout={selShape}
+                  onConfirmFlag={() => {
+                    run(() => clearFlag(doc, sel));
+                    live.current.um.stopCapturing();
+                  }}
                 />
               </Panel>
             ) : (
@@ -1484,6 +1507,18 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
             {toast.text}
           </p>
         </div>
+      )}
+    </>
+  );
+
+  return (
+    <EditorActionsContext.Provider value={actions}>
+      {embedded ? (
+        <div data-testid="embedded-map" className="flex h-full min-h-0 flex-col overflow-hidden">
+          {body}
+        </div>
+      ) : (
+        body
       )}
     </EditorActionsContext.Provider>
   );

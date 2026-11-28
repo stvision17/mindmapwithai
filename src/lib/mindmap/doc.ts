@@ -256,6 +256,16 @@ export function updateNode(
   });
 }
 
+/**
+ * 「확인함」 on a meeting-map 「확인 필요」 node: deletes the `flag` key (never sets it to null). From a person's
+ * connection the stamper treats that deletion as a stamped human change, so the node becomes human-owned and the
+ * meeting AI never re-flags, rewrites or deletes it again (src/server/collab/stamps.ts). No flag: no write.
+ */
+export function clearFlag(doc: Y.Doc, id: string): void {
+  const m = requireNode(doc, id);
+  if (m.has(FLAG_KEY)) m.delete(FLAG_KEY);
+}
+
 function collectSubtree(doc: Y.Doc, id: string): string[] {
   const index = childrenIndex(doc);
   const seen = new Set<string>();
