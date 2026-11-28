@@ -1,0 +1,182 @@
+"""FastAPI app on 127.0.0.1:9095: /health, /warm, /live (WS), /jobs.
+
+Run: uvicorn stt_service.app:app --host 127.0.0.1 --port 9095
+Importing this module loads no model and no torch; the real Engine loads turbo on /warm or first use.
+"""
+import asyncio
+import queue
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from typing import List, Literal, Optional
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import BaseModel, Field
+
+from .batch import run_job
+from .live import STEP_S, LiveRunner, LiveSession
+
+LIVE_MODEL = "large-v3-turbo"
+RESULT_TTL_S = 3600.0
+IDLE_CHECK_S = 30.0
+
+
+class JobRequest(BaseModel):
+    audioPath: str
+    maxSpeakers: Optional[int] = Field(default=None, ge=1)
+    hotwords: List[str] = []
+    model: Literal["large-v3-turbo", "large-v3"] = "large-v3-turbo"
+
+
+class Job:
+    def __init__(self, req):
+        self.id = uuid.uuid4().hex
+        self.req = req
+        self.state = "queued"
+        self.progress = 0
+        self.error = None
+        self.result = None
+        self.finished_at = None
+
+    def to_json(self):
+        out = {"state": self.state, "progress": self.progress}
+        if self.error is not None:
+            out["error"] = self.error
+        if self.result is not None:
+            out["segments"] = self.result["segments"]
+            out["speakers"] = self.result["speakers"]
+        return out
+
+
+def create_app(engine=None, live_step=STEP_S, idle_check_s=IDLE_CHECK_S):
+    if engine is None:
+        from .gpu import Engine
+
+        engine = Engine()
+
+    jobs = {}
+    jobs_mutex = threading.Lock()
+    work = queue.Queue()
+    status = {"live": 0, "current": None}
+    stop = threading.Event()
+
+    def prune():
+        now = time.monotonic()
+        with jobs_mutex:
+            for jid in [j.id for j in jobs.values() if j.finished_at and now - j.finished_at > RESULT_TTL_S]:
+                del jobs[jid]
+
+    def worker():  # jobs run one at a time
+        while not stop.is_set():
+            try:
+                job = work.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            status["current"] = job
+            try:
+                def set_state(s):
+                    job.state = s
+
+                def set_progress(p):
+                    job.progress = max(job.progress, min(100, int(p)))
+
+                job.result = run_job(engine, job.req, progress=set_progress, state=set_state)
+                job.progress = 100
+                job.state = "done"
+            except Exception as e:  # noqa: BLE001 — any failure is reported on the job
+                job.error = f"{type(e).__name__}: {e}" if not isinstance(e, FileNotFoundError) else str(e)
+                job.state = "failed"
+            finally:
+                job.finished_at = time.monotonic()
+                status["current"] = None
+
+    def idle_unloader():
+        while not stop.wait(idle_check_s):
+            job = status["current"]
+            in_use = set()
+            if status["live"] > 0 or job is not None:
+                in_use.add(LIVE_MODEL)
+            if job is not None:
+                in_use.add(job.req["model"])
+            try:
+                engine.unload_idle(in_use)
+            except Exception:
+                pass
+            prune()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        threads = [threading.Thread(target=worker, daemon=True, name="stt-jobs"),
+                   threading.Thread(target=idle_unloader, daemon=True, name="stt-idle")]
+        for t in threads:
+            t.start()
+        yield
+        stop.set()
+        for t in threads:
+            t.join(timeout=2)
+
+    app = FastAPI(title="Stvision STT", lifespan=lifespan)
+
+    @app.get("/health")
+    def health():
+        return {"ok": True, "gpu": bool(engine.gpu_available()), "modelLoaded": bool(engine.model_loaded()),
+                "liveSessions": status["live"], "jobRunning": status["current"] is not None}
+
+    @app.post("/warm")
+    def warm():
+        threading.Thread(target=_safe_warm, daemon=True, name="stt-warm").start()
+        return {"ok": True}
+
+    def _safe_warm():
+        try:
+            engine.warm()
+        except Exception:
+            pass
+
+    @app.post("/jobs")
+    def create_job(req: JobRequest):
+        prune()
+        job = Job(req.model_dump())
+        with jobs_mutex:
+            jobs[job.id] = job
+        work.put(job)
+        return {"jobId": job.id}
+
+    @app.get("/jobs/{job_id}")
+    def get_job(job_id: str):
+        prune()
+        with jobs_mutex:
+            job = jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return job.to_json()
+
+    @app.websocket("/live")
+    async def live(ws: WebSocket, hotwords: str = ""):
+        await ws.accept()
+        hw = ", ".join(h.strip() for h in hotwords.split(",") if h.strip()) or None
+        session = LiveSession(lambda audio: engine.transcribe(LIVE_MODEL, audio, beam_size=1, hotwords=hw))
+        runner = LiveRunner(session, engine.lock, ws.send_json, step=live_step)
+        status["live"] += 1
+        try:
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                if msg.get("bytes") is not None:
+                    await runner.feed(msg["bytes"])
+                elif (msg.get("text") or "").strip() == "end":
+                    await runner.end()
+                    await ws.close()
+                    break
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await runner.cancel()
+            status["live"] -= 1
+
+    return app
+
+
+app = create_app()
