@@ -32,6 +32,8 @@ function node(id: string, children: TreeNode[] = [], extra: Partial<TreeNode> = 
     editedKind: null,
     editedAt: null,
     layout: null,
+    flag: null,
+    meetingSpan: null,
     children,
     ...extra,
   };

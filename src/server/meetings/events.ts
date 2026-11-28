@@ -1,4 +1,5 @@
 import type { MeetingStatus } from "./service";
+import type { MeetingReport } from "./types";
 
 /** One transcript line as sent to the browser. */
 export type SegmentDto = {
@@ -11,8 +12,7 @@ export type SegmentDto = {
   speaker: number | null;
 };
 
-/** Report shape is owned by the AI task; events only carry it through. */
-export type MeetingReport = Record<string, unknown>;
+export type { MeetingReport } from "./types";
 
 export type MeetingEvent =
   | { type: "partial"; text: string; startMs: number }

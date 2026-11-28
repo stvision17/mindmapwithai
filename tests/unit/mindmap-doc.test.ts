@@ -11,6 +11,8 @@ import {
   getTree,
   markAi,
   AI_MARK,
+  FLAG_KEY,
+  SPAN_KEY,
 } from "@/lib/mindmap/doc";
 import { toOutline } from "@/lib/mindmap/outline";
 
@@ -256,5 +258,38 @@ describe("edit stamps and layout fields", () => {
     markAi(doc, root);
     expect(rawNode(doc, root).get(AI_MARK)).toBe(true);
     expect(() => markAi(doc, "missing")).not.toThrow();
+  });
+});
+
+describe("meeting node keys", () => {
+  it("updateNode ignores flag and meetingSpan in its patch", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "root");
+    const id = addChild(doc, root, "a");
+    // a type error too (covered by typecheck); asserted here at runtime
+    const patch = { text: "b", flag: { reason: "x" }, meetingSpan: { startMs: 0, endMs: 1 } } as unknown as Parameters<typeof updateNode>[2];
+    updateNode(doc, id, patch);
+    const m = (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(id)!;
+    expect(m.get("text")).toBe("b");
+    expect(m.has(FLAG_KEY)).toBe(false);
+    expect(m.has(SPAN_KEY)).toBe(false);
+  });
+
+  it("reads flag and meetingSpan defensively", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "root");
+    const a = addChild(doc, root, "a");
+    const b = addChild(doc, root, "b");
+    const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+    nodes.get(a)!.set(FLAG_KEY, { reason: "숫자 확인" });
+    nodes.get(a)!.set(SPAN_KEY, { startMs: 1000, endMs: 2500 });
+    nodes.get(b)!.set(FLAG_KEY, { reason: 3 });
+    nodes.get(b)!.set(SPAN_KEY, { startMs: "0", endMs: 1 });
+    const [ta, tb] = getTree(doc).children;
+    expect(ta.flag).toEqual({ reason: "숫자 확인" });
+    expect(ta.meetingSpan).toEqual({ startMs: 1000, endMs: 2500 });
+    expect(tb.flag).toBeNull();
+    expect(tb.meetingSpan).toBeNull();
+    expect(getTree(doc).flag).toBeNull();
   });
 });

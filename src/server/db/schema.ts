@@ -251,6 +251,8 @@ export const meetingReport = pgTable("meeting_report", {
   final: jsonb("final").$type<Record<string, unknown>>(),
   /** ReviewItem[] */
   review: jsonb("review").$type<Record<string, unknown>[]>().default([]).notNull(),
+  /** Transcript time (ms from meeting start) the last interim report and map refresh covered. */
+  interimThroughMs: integer("interim_through_ms").default(0).notNull(),
   updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
 });
 

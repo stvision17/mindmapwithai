@@ -5,7 +5,16 @@ import type { DB } from "@/server/db/client";
 import { user } from "@/server/db/schema";
 import { createAuth, type Auth } from "@/server/auth/auth";
 import { getSessionUserWith } from "@/server/auth/session";
-import { changeOwnPassword, createActiveUser, signUp } from "@/server/services/accounts";
+import {
+  approveUser,
+  changeOwnPassword,
+  createActiveUser,
+  listUsers,
+  resetPassword,
+  setBanned,
+  signUp,
+} from "@/server/services/accounts";
+import { MEETING_AI_USER_ID } from "@/server/meetings/map";
 
 let db: DB;
 let auth: Auth;
@@ -99,5 +108,46 @@ describe("accounts", () => {
     await changeOwnPassword(db, auth, r.userId, base.password, "y".repeat(128), current!.session.id);
     expect(await getSessionUserWith(auth, mine)).not.toBeNull();
     expect(await getSessionUserWith(auth, other)).toBeNull();
+  });
+
+  it("migration 0006 seeds the meeting-ai system user", async () => {
+    const [row] = await db.select().from(user).where(eq(user.id, MEETING_AI_USER_ID));
+    expect(row).toMatchObject({
+      name: "회의 AI",
+      email: "meeting-ai@system.invalid",
+      username: "meeting-ai",
+      displayUsername: "회의 AI",
+      role: "user",
+      banned: true,
+      banReason: "system",
+      status: "active",
+      mustChangePassword: false,
+      theme: "white",
+    });
+  });
+
+  it("meeting-ai cannot sign in and is hidden from listUsers, searchUsers and invite-by-username", async () => {
+    // no credential account and banned: every password fails
+    for (const password of ["password-1234", "", "meeting-ai"]) {
+      const res = await signIn("meeting-ai", password);
+      expect(res.status).toBeGreaterThanOrEqual(400);
+    }
+    await expect(signUp(db, auth, { ...base, username: "meeting-ai" })).rejects.toMatchObject({ code: "USERNAME_TAKEN" });
+    expect((await listUsers(db)).map((u) => u.id)).not.toContain(MEETING_AI_USER_ID);
+    expect((await listUsers(db, { status: "active" })).map((u) => u.id)).not.toContain(MEETING_AI_USER_ID);
+    expect((await listUsers(db, { query: "meeting" })).map((u) => u.id)).not.toContain(MEETING_AI_USER_ID);
+    expect((await listUsers(db, { query: "회의" })).map((u) => u.id)).not.toContain(MEETING_AI_USER_ID);
+    // searchUsers and invite-by-username: tests/services/invites.test.ts
+  });
+
+  it("setBanned, resetPassword and approveUser reject meeting-ai", async () => {
+    const admin = await createActiveUser(db, auth, { ...base, username: "mai_admin" }, { role: "admin" });
+    await expect(setBanned(db, auth, admin.userId, MEETING_AI_USER_ID, false)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(setBanned(db, auth, admin.userId, MEETING_AI_USER_ID, true)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(resetPassword(db, auth, admin.userId, MEETING_AI_USER_ID)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(approveUser(db, admin.userId, MEETING_AI_USER_ID)).rejects.toMatchObject({ code: "NOT_FOUND" });
+    const [row] = await db.select().from(user).where(eq(user.id, MEETING_AI_USER_ID));
+    expect(row.banned).toBe(true);
+    expect(row.mustChangePassword).toBe(false);
   });
 });
