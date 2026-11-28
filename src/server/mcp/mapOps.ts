@@ -7,6 +7,8 @@ import { parseOutline, type OutlineItem } from "@/lib/mindmap/outline";
 export const MAX_BRANCHES = 500;
 /** add_branches / create_map refuse to grow a map beyond this many nodes. */
 export const MAX_MAP_NODES = 5_000;
+/** add_branches / create_map refuse nodes deeper than this (root = 0): the layout recurses. */
+export const MAX_DEPTH = 200;
 export const MAX_TEXT = 2_000;
 export const MAX_NOTE = 20_000;
 const MAX_OUTLINE_CHARS = 1_000_000;
@@ -150,7 +152,7 @@ function requireReachable(nodes: Map<string, FlatNode>, id: unknown): FlatNode {
  */
 export function addOutline(doc: Y.Doc, parentId: string, items: OutlineItem[]): { id: string; text: string; parentId: string }[] {
   const nodes = reachable(doc);
-  requireReachable(nodes, parentId);
+  const parent = requireReachable(nodes, parentId);
   if (items.length > MAX_BRANCHES) {
     throw new AppError("LIMIT", `한 번에 추가할 수 있는 가지는 최대 ${MAX_BRANCHES}개예요`);
   }
@@ -160,6 +162,11 @@ export function addOutline(doc: Y.Doc, parentId: string, items: OutlineItem[]): 
       "LIMIT",
       `맵 하나의 가지는 최대 ${MAX_MAP_NODES}개예요 (지금 ${total}개, 추가하려는 것 ${items.length}개). 맵을 나누거나 가지를 줄여 주세요`,
     );
+  }
+  // addOutline places a depth-d item at parent depth + 1 + d
+  const deepest = parent.depth + 1 + Math.max(0, ...items.map((i) => i.depth));
+  if (items.length && deepest > MAX_DEPTH) {
+    throw new AppError("LIMIT", `가지는 가운데에서 최대 ${MAX_DEPTH}단계까지만 깊어질 수 있어요 (이 요청은 ${deepest}단계). 다른 가지 아래에 나눠 추가해 주세요`);
   }
   const created: { id: string; text: string; parentId: string }[] = [];
   // Orders are tracked here (one sibling scan, not one per new node): appended after the
