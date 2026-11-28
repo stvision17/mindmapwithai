@@ -1,3 +1,4 @@
+import { assertMeetingsEnabled } from "@/server/meetings/flag";
 import { requireUser } from "@/server/auth/session";
 import { errorResponse, readJson } from "@/server/api";
 import { getRuntime } from "@/server/runtime";
@@ -7,6 +8,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   try {
+    assertMeetingsEnabled();
     const me = await requireUser(req.headers);
     const projectId = new URL(req.url).searchParams.get("projectId") ?? "";
     const meetings = await listMeetings(getRuntime().db, me, projectId);
@@ -18,6 +20,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
+    assertMeetingsEnabled();
     const me = await requireUser(req.headers);
     const b = await readJson(req);
     const meeting = await createMeeting(getRuntime().db, me, {
