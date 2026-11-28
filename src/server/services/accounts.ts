@@ -5,7 +5,7 @@ import { account, apiToken, session, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitUserBanned, emitUserRevoked } from "@/server/events";
 import { BOT_USERNAME } from "@/server/services/bot";
-import { MEETING_AI_USER_ID } from "@/server/meetings/map";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import { normalizeTheme, type Theme } from "@/lib/theme";
 import { ensurePersonalProject } from "@/server/services/projects";
 import { consumeSignupInvite, isSignupInviteValid } from "@/server/services/invites";

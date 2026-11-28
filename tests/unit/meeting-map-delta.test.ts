@@ -15,7 +15,7 @@ import {
 import { applyOrganize } from "@/lib/mindmap/aiApply";
 import { MAX_MAP_NODES } from "@/server/mcp/mapOps";
 import { installStamper, type EditActor } from "@/server/collab/stamps";
-import { MEETING_AI_USER_ID } from "@/server/meetings/map";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import { applyMeetingDelta, isAiOwned, MapDeltaSchema, type MapDelta } from "@/server/meetings/map-delta";
 import type { DeltaResult } from "@/server/meetings/types";
 
@@ -143,13 +143,12 @@ describe("applyMeetingDelta: adds", () => {
         { ref: "d", parent: s.rootId, text: "ok", lines: [3, 2] },
         { ref: "e", parent: s.rootId, text: "ok", lines: [1, 31] },
         { ref: "f", parent: s.rootId, text: "ok", lines: [1, 1], note: "n".repeat(20_001) },
-        { ref: "g", parent: s.rootId, text: "ok", lines: [1, 1], flag: "r".repeat(201) },
         { ref: "h", parent: s.rootId, text: "ok", lines: [1, 1] },
         { ref: "h", parent: s.rootId, text: "dup", lines: [1, 1] },
       ],
     });
     expect(r.added).toBe(1);
-    expect(reasons(r)).toEqual(Array(8).fill("invalid"));
+    expect(reasons(r)).toEqual(Array(7).fill("invalid"));
   });
 
   it("stops adding at MAX_MAP_NODES", () => {
@@ -531,6 +530,57 @@ describe("applyMeetingDelta: rewrite, caps and churn", () => {
     // clearing a flag
     s.apply({ flags: [{ id: added.id, reason: null }] });
     expect(s.node(added.id).has(FLAG_KEY)).toBe(false);
+  });
+
+  it("a rewrite that re-flags with the same reason keeps the flag", () => {
+    const s = setup();
+    const n = s.ai(s.rootId, "오토 다섯 번");
+    s.apply({ flags: [{ id: n, reason: "숫자 확인" }] });
+    const r = s.apply({
+      rewrite: [{ id: n, seen: "오토 다섯 번", text: "오토 여섯 번" }],
+      flags: [{ id: n, reason: "숫자 확인" }],
+    });
+    expect(r.rewritten).toBe(1);
+    expect(r.dropped).toEqual([]);
+    expect(s.node(n).get("text")).toBe("오토 여섯 번");
+    expect(s.node(n).get(FLAG_KEY)).toEqual({ reason: "숫자 확인" });
+  });
+
+  it("flags carried on adds share the flags cap; over it the add stays without its flag", () => {
+    const s = setup();
+    const a = s.ai(s.rootId, "AI 가지");
+    const adds = Array.from({ length: 12 }, (_, i) => ({
+      ref: `f${i}`, parent: s.rootId, text: `가지 ${i}`, lines: [1, 1] as [number, number], flag: "확인",
+    }));
+    const r = s.apply({ add: adds, flags: [{ id: a, reason: "확인" }] });
+    expect(r.added).toBe(12);
+    expect(r.flagged).toBe(10);
+    expect(r.dropped).toEqual([
+      { op: "flag", id: "f10", reason: "cap" },
+      { op: "flag", id: "f11", reason: "cap" },
+      { op: "flag", id: a, reason: "cap" },
+    ]);
+    const byText = new Map(flat(getTree(s.doc)).map((n) => [n.text, n]));
+    expect(byText.get("가지 9")!.flag).toEqual({ reason: "확인" });
+    expect(byText.get("가지 10")!.flag).toBeNull();
+    expect(byText.get("가지 11")!.flag).toBeNull();
+    expect(s.node(a).has(FLAG_KEY)).toBe(false);
+  });
+
+  it("a bad flag reason on an add keeps the add: long is truncated, empty means no flag", () => {
+    const s = setup();
+    const r = s.apply({
+      add: [
+        { ref: "long", parent: s.rootId, text: "긴 이유", lines: [1, 1], flag: "가".repeat(250) },
+        { ref: "empty", parent: s.rootId, text: "빈 이유", lines: [1, 1], flag: "   " },
+      ],
+    });
+    expect(r.added).toBe(2);
+    expect(r.flagged).toBe(1);
+    expect(r.dropped).toEqual([]);
+    const byText = new Map(flat(getTree(s.doc)).map((n) => [n.text, n]));
+    expect(byText.get("긴 이유")!.flag).toEqual({ reason: "가".repeat(200) });
+    expect(byText.get("빈 이유")!.flag).toBeNull();
   });
 
   it("an unchanged flag op writes nothing", () => {

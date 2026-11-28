@@ -12,7 +12,7 @@ import {
   type ProjectRole,
 } from "@/server/services/projects";
 import type { MapRole } from "@/server/authz/permissions";
-import { MEETING_AI_USER_ID } from "@/server/meetings/map";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 
 const PROJECT_ROLES: readonly ProjectRole[] = ["owner", "editor", "viewer"];
 const MAP_ROLES: readonly MapRole[] = ["editor", "viewer"];
