@@ -513,6 +513,16 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     [refreshComments],
   );
 
+  /**
+   * A click on 가지 늘리기 for a node whose text has 검색 would start a paid web search, so it
+   * opens the ready state (which says it searches the web) like Q; other clicks call at once.
+   * Mirrors the server's `wantsSearch`.
+   */
+  const paidSearch = useCallback(
+    (kind: AiKind, id: string) => kind === "expand" && (live.current.index.get(id)?.node.text ?? "").includes("검색"),
+    [],
+  );
+
   /** Q/W/E: opens the AI preview in its ready state (the call waits for Enter / 「실행」). */
   const openAiReady = useCallback(
     (kind: "expand" | "organize" | "reduce", id: string) => {
@@ -927,6 +937,8 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
         setSelectedId(id);
         setMenu(null);
         setPanel("comments");
+        // Only C / the menu's 댓글 focus the comment box.
+        setCommentFocus(0);
         refreshComments();
       },
     }),
@@ -1044,7 +1056,8 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     else if (a === "delete") removeNode(id);
     else if (a === "aiExpand" || a === "aiOrganize" || a === "aiReduce") {
       setSelectedId(id);
-      if (editable) setAi({ kind: a === "aiExpand" ? "expand" : a === "aiOrganize" ? "organize" : "reduce", nodeId: id });
+      const kind = a === "aiExpand" ? "expand" : a === "aiOrganize" ? "organize" : "reduce";
+      if (editable) setAi({ kind, nodeId: id, ready: paidSearch(kind, id) });
     }
     else if (a === "decorate") {
       setSelectedId(id);
@@ -1106,7 +1119,14 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           </span>
         )}
         <div className="flex shrink-0 items-center">
-          <IconButton label="댓글" onClick={() => setPanel((p) => (p === "comments" ? null : "comments"))}>
+          <IconButton
+            label="댓글"
+            onClick={() => {
+              // Only C / the menu's 댓글 focus the comment box; the header button leaves focus alone.
+              setCommentFocus(0);
+              setPanel((p) => (p === "comments" ? null : "comments"));
+            }}
+          >
             <MessageCircle aria-hidden className="size-5" />
           </IconButton>
           <IconButton label="버전 기록" onClick={() => setPanel((p) => (p === "versions" ? null : "versions"))}>
@@ -1251,7 +1271,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
                   initialSection={decor?.id === sel ? "color" : null}
                   onPatch={(p) => patchNode(sel, p)}
                   onDelete={() => removeNode(sel)}
-                  onAi={(kind) => setAi({ kind, nodeId: sel })}
+                  onAi={(kind) => setAi({ kind, nodeId: sel, ready: paidSearch(kind, sel) })}
                   hasChildren={selInfo.node.children.length > 0}
                 />
               </Panel>

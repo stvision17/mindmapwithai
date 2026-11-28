@@ -271,6 +271,9 @@ test("C opens comments for the node with the input focused; Esc closes the panel
   // Esc on the canvas: an open panel closes first, then the selection clears.
   await page.getByRole("button", { name: "댓글", exact: true }).click();
   await expect(panel).toBeVisible();
+  // Only C focuses the comment box: the header button after an earlier C must not.
+  await expect(box).toBeVisible();
+  await expect(box).not.toBeFocused();
   await node(page, "댓글 대상").click();
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);

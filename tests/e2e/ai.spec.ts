@@ -152,4 +152,27 @@ test("가지 늘리기 on a 검색 node: web search wording, source per idea, li
   // One apply = one undo step.
   await page.keyboard.press("ControlOrMeta+z");
   await expect(nodes(page)).toHaveCount(2);
+
+  // A toolbar or menu click on a 검색 node opens the same ready state: no paid call before 실행.
+  const aiCalls: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().includes("/api/ai/")) aiCalls.push(r.url());
+  });
+  await target.click();
+  await page.getByRole("button", { name: "AI 가지 늘리기" }).click();
+  await expect(dialog.getByTestId("ai-ready")).toContainText("웹을 검색해서");
+  await page.waitForTimeout(300);
+  expect(aiCalls).toEqual([]);
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await target.click({ button: "right" });
+  const menu = page.getByRole("menu", { name: "노드 메뉴" });
+  await menu.getByRole("menuitem", { name: "AI 가지 늘리기" }).click();
+  await expect(dialog.getByTestId("ai-ready")).toContainText("웹을 검색해서");
+  await page.waitForTimeout(300);
+  expect(aiCalls).toEqual([]);
+  await dialog.getByRole("button", { name: "실행" }).click();
+  await expect(dialog.getByTestId("expand-idea")).toHaveCount(5);
+  expect(aiCalls).toHaveLength(1);
 });
