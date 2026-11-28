@@ -6,10 +6,22 @@ import { canCreateMapInProject } from "@/server/authz/permissions";
 import { AppError } from "@/server/errors";
 import { getActiveProject, getProjectRole, type ProjectRole } from "@/server/services/projects";
 import { getSetting } from "@/server/services/settings";
+import { getRuntime } from "@/server/runtime";
+import { publish } from "./events";
+import { hasAssembledAudio, removeMeetingFiles } from "./files";
 
 export type MeetingStatus =
   | "ready" | "recording" | "uploading" | "queued" | "transcribing" | "diarizing" | "reporting" | "done" | "failed";
 export type MeetingAccess = "manage" | "view";
+
+/**
+ * The only texts the final pass writes to `meeting.error` / status events (raw STT / AI errors go to the log only).
+ * STT_DOWN_MESSAGE on a `queued` meeting: "대기 중 — 음성 인식 PC가 꺼져 있어요".
+ */
+export const STT_DOWN_MESSAGE = "음성 인식 PC가 꺼져 있어요";
+export const JOB_FAILED_MESSAGE = "받아쓰기에 실패했어요";
+export const REPORT_FAILED_MESSAGE = "보고서를 만들지 못했어요";
+export const AUDIO_MISSING_MESSAGE = "녹음 파일을 찾을 수 없어요";
 export type Meeting = typeof meeting.$inferSelect;
 export type MeetingAttendee = typeof meetingAttendee.$inferSelect;
 export type MeetingListItem = Omit<Meeting, "speakerMap" | "deletedAt">;
@@ -213,6 +225,31 @@ export async function deleteMeeting(db: DB, u: SessionUser, meetingId: string): 
   const m = await requireManage(db, u, meetingId);
   if (m.status === "recording") throw new AppError("CONFLICT", "녹음 중인 회의는 지울 수 없어요");
   await db.update(meeting).set({ deletedAt: new Date() }).where(eq(meeting.id, meetingId));
+  // a file still held open (an STT job, ffmpeg) keeps the folder: the queue's maintenance sweep retries it
+  await removeMeetingFiles(meetingId).catch((e) =>
+    console.warn(`[meetings] ${meetingId} files not removed yet`, (e as Error).message),
+  );
+}
+
+/**
+ * 「받아쓰기 요청」: queues the full pass again for a `done` or `failed` meeting (manage access). A `queued`
+ * meeting (e.g. waiting for the STT PC) is only nudged. Needs the assembled audio: an assembly-failed meeting
+ * keeps its state (it still takes late chunks). Live segments are kept; the final ones are replaced when the job is done.
+ */
+export async function requestTranscription(db: DB, u: SessionUser, meetingId: string): Promise<void> {
+  const m = await requireManage(db, u, meetingId);
+  if (m.status !== "queued") {
+    if (m.status !== "done" && m.status !== "failed") throw new AppError("CONFLICT", "지금은 받아쓰기를 요청할 수 없어요");
+    if (!(await hasAssembledAudio(meetingId))) throw new AppError("VALIDATION", AUDIO_MISSING_MESSAGE);
+    const r = await db
+      .update(meeting)
+      .set({ status: "queued", progress: 0, error: null })
+      .where(and(eq(meeting.id, meetingId), inArray(meeting.status, ["done", "failed"]), isNull(meeting.deletedAt)))
+      .returning({ id: meeting.id });
+    if (!r.length) throw new AppError("CONFLICT", "지금은 받아쓰기를 요청할 수 없어요");
+    publish(meetingId, { type: "status", status: "queued", progress: 0, sttLive: m.sttLiveAvailable });
+  }
+  getRuntime().onRecordingFinished?.(meetingId);
 }
 
 /** System-side status update (workers/queue); no user check. */

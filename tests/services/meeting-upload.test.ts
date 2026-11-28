@@ -10,7 +10,11 @@ import type { SessionUser } from "@/server/auth/session";
 import { meeting, projectMember } from "@/server/db/schema";
 import { createMeeting } from "@/server/meetings/service";
 import { isBadInput, meetingDir, sweepUploadLeftovers } from "@/server/meetings/files";
-import { completeUpload, listUploadParts, putUploadPart, UPLOAD_PART_MAX_BYTES } from "@/server/meetings/upload";
+import {
+  completeUpload, listUploadParts, MAX_CONVERTS, putUploadPart, sweepAbandonedUploads, UPLOAD_ABANDON_MS,
+  UPLOAD_PART_MAX_BYTES, USER_UPLOADING_MESSAGE,
+} from "@/server/meetings/upload";
+import { deleteMeeting } from "@/server/meetings/service";
 import { setSetting } from "@/server/services/settings";
 import { createTestDb } from "../helpers/testDb";
 import { createProjectFor, createUser } from "../helpers/fixtures";
@@ -268,6 +272,97 @@ describe("meeting upload (no ffmpeg needed)", () => {
     expect(isBadInput({ code: 1, stderr: "Error opening output: Permission denied" })).toBe(false);
   });
 
+  it("a part of another file arriving while one streams never splices: the slower one is refused", async () => {
+    const id = await newMeeting();
+    let feed!: (b: Uint8Array | null) => void;
+    const slow = new ReadableStream<Uint8Array>({
+      start(c) {
+        feed = (b) => (b ? c.enqueue(b) : c.close());
+      },
+    });
+    const a = putUploadPart(db, owner, id, { ...q(1, "a.mp3", 4), index: 0 }, slow, 4);
+    await vi.waitFor(() => expect(feed).toBeTypeOf("function"));
+    feed(new Uint8Array([1, 1]));
+    await new Promise((r) => setTimeout(r, 30));
+    // meanwhile the same meeting gets part 0 of another file
+    await put(id, Buffer.from([2, 2, 2, 2]), 0, 1, "b.mp3", owner, 4);
+    feed(new Uint8Array([1, 1]));
+    feed(null);
+    await expect(a).rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await received(id, 1, "b.mp3", 4)).toEqual([0]);
+    expect(await received(id, 1, "a.mp3", 4)).toEqual([]);
+    expect([...(await fs.readFile(path.join(meetingDir(id), "upload", "0.part")))]).toEqual([2, 2, 2, 2]);
+    const left = await fs.readdir(meetingDir(id));
+    expect(left.filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  });
+
+  it("one user's unfinished uploads together are capped (twice uploadMaxBytes)", async () => {
+    await setSetting(db, "meeting.uploadMaxBytes", 1024 * 1024);
+    const big = Buffer.alloc(1000 * 1024, 1);
+    const a = await newMeeting();
+    const b = await newMeeting();
+    const c = await newMeeting();
+    await put(a, big, 0, 1, "a.mp3", owner, big.length);
+    await put(b, big, 0, 1, "b.mp3", owner, big.length);
+    await expect(put(c, big, 0, 1, "c.mp3", owner, big.length)).rejects.toMatchObject({
+      code: "TOO_LARGE", message: USER_UPLOADING_MESSAGE,
+    });
+    expect(await received(c, 1, "c.mp3", big.length)).toEqual([]);
+    // finishing or deleting one frees room
+    await deleteMeeting(db, owner, b);
+    await put(c, big, 0, 1, "c.mp3", owner, big.length);
+  });
+
+  it("abandoned upload parts are swept after a day; fresh ones are kept", async () => {
+    const old = await newMeeting();
+    const fresh = await newMeeting();
+    await put(old, Buffer.from("aa"), 0, 2, "a.mp3", owner, 4);
+    await put(fresh, Buffer.from("aa"), 0, 2, "a.mp3", owner, 4);
+    const t = new Date(Date.now() - UPLOAD_ABANDON_MS - 60_000);
+    for (const n of await fs.readdir(path.join(meetingDir(old), "upload"))) {
+      await fs.utimes(path.join(meetingDir(old), "upload", n), t, t);
+    }
+    await sweepAbandonedUploads(db);
+    expect(await received(old, 2, "a.mp3", 4)).toEqual([]);
+    expect((await row(old)).status).toBe("ready");
+    expect(await received(fresh, 2, "a.mp3", 4)).toEqual([0]);
+    expect((await row(fresh)).status).toBe("uploading");
+  });
+
+  it("deleting a meeting removes its files", async () => {
+    const id = await newMeeting();
+    await put(id, Buffer.from("aa"), 0, 2, "a.mp3", owner, 4);
+    await deleteMeeting(db, owner, id);
+    expect(await fs.stat(meetingDir(id)).catch(() => null)).toBeNull();
+  });
+
+  it(`at most ${2} conversions run at once across meetings`, async () => {
+    expect(MAX_CONVERTS).toBe(2);
+    let active = 0;
+    let peak = 0;
+    const releases: (() => void)[] = [];
+    probeOverride.fn = () =>
+      new Promise((r) => {
+        active += 1;
+        peak = Math.max(peak, active);
+        releases.push(() => {
+          active -= 1;
+          r({ durationMs: 5000, hasAudio: false });
+        });
+      });
+    const ids = [await newMeeting(), await newMeeting(), await newMeeting()];
+    for (const id of ids) await put(id, Buffer.from("aa"), 0, 1, "a.mp3", owner, 2);
+    const runs = ids.map((id) => completeUpload(db, owner, id).catch((e) => e));
+    await vi.waitFor(() => expect(releases.length).toBe(2));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(releases.length).toBe(2);
+    while (releases.length) releases.shift()!();
+    await vi.waitFor(() => expect(releases.length).toBe(1));
+    releases.shift()!();
+    for (const e of await Promise.all(runs)) expect(e).toMatchObject({ code: "VALIDATION" });
+    expect(peak).toBe(2);
+  });
+
   it("startup cleanup removes assembled sources and temp files but keeps parts", async () => {
     const id = await newMeeting();
     await put(id, Buffer.from("aa"), 0, 2, "a.mp3", owner, 4);
@@ -347,6 +442,14 @@ describe.skipIf(!FFMPEG)("meeting upload (real ffmpeg)", () => {
     ff(["-f", "lavfi", "-i", "color=c=black:s=64x64:d=1", "-an", "-c:v", "mpeg4", src]);
     const id = await newMeeting();
     await expect(uploadWhole(id, src, "v.mp4")).rejects.toMatchObject({ message: "음성이 없는 파일이에요" });
+  });
+
+  it("a file with an audio stream but no samples → 음성이 없는 파일이에요 (WAV header is exactly 44 bytes)", async () => {
+    const src = path.join(work, "empty.wav");
+    ff(["-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "0", "-bitexact", src]);
+    const id = await newMeeting();
+    await expect(uploadWhole(id, src, "empty.wav")).rejects.toMatchObject({ message: "음성이 없는 파일이에요" });
+    expect((await row(id)).status).toBe("ready");
   });
 
   it("converts a silent (anullsrc) wav", async () => {

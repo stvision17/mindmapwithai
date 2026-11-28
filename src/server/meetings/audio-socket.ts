@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { and, count, eq, isNull, max, ne, or } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, max, ne, or } from "drizzle-orm";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
@@ -27,6 +27,8 @@ export interface MeetingAudioDeps {
   tickMs?: number;
   /** Tests: replaces `assembleWav` (e.g. to fail once). */
   assemble?: typeof assembleWav;
+  /** First delay (ms) before retrying restart recovery when the DB is not reachable yet (doubles up to 30 s; default 2 s). */
+  dbRetryMs?: number;
 }
 
 export interface MeetingAudioHandle {
@@ -371,17 +373,30 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
    * socket close. The first failure writes ASSEMBLY_RETRY_ERROR to the meeting; after FAIL_AFTER in a row
    * the meeting becomes `failed` (no longer counts as a live recording). A later success requeues and
    * clears the error.
+   * A meeting the final pass is working on (transcribing / diarizing / reporting) keeps its status: only the
+   * audio fields change, and onRecordingFinished asks the queue to run it once more after the current job
+   * (the job reads its own copy of audio.wav). A `done` meeting is requeued: new audio must be transcribed.
    */
   async function assembleAndQueue(s: State) {
     if (s.mode !== "finished" || !s.lateDirty) return;
     s.lateDirty = false;
+    let requeued: boolean;
     try {
       const wav = await assemble(s.id, s.lastSeq);
-      const hasGaps = s.lostTail || wav.missing.length > 0;
-      await db
+      const audio = { durationMs: wav.durationMs, lastSeq: s.lastSeq, hasGaps: s.lostTail || wav.missing.length > 0 };
+      const r = await db
         .update(meeting)
-        .set({ status: "queued", progress: 0, error: null, durationMs: wav.durationMs, lastSeq: s.lastSeq, hasGaps })
-        .where(eq(meeting.id, s.id));
+        .set({ status: "queued", progress: 0, error: null, ...audio })
+        .where(and(
+          eq(meeting.id, s.id),
+          or(
+            inArray(meeting.status, ["recording", "queued", "done"]),
+            and(eq(meeting.status, "failed"), eq(meeting.error, ASSEMBLY_RETRY_ERROR)),
+          ),
+        ))
+        .returning({ id: meeting.id });
+      requeued = r.length > 0;
+      if (!requeued) await db.update(meeting).set(audio).where(eq(meeting.id, s.id));
     } catch (e) {
       s.lateDirty = true;
       s.failures += 1;
@@ -397,7 +412,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     s.failures = 0;
     s.retryAt = null;
     s.retryDelay = RETRY_FIRST_MS;
-    publishStatus(s, "queued");
+    if (requeued) publishStatus(s, "queued");
     onFinished(s.id);
   }
 
@@ -677,14 +692,59 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   }, PING_MS);
   pinger.unref?.();
 
-  // Meetings left `recording` by an earlier process: their lost-device clock starts now.
-  void withLock(async () => {
+  /**
+   * Restart recovery. Meetings left `recording` with no endedAt: their lost-device clock starts now. Meetings
+   * whose finish was stored (endedAt + lastSeq) but not assembled, and `failed` ones whose assembly kept failing:
+   * re-assembled from disk with the **stored** lastSeq (chunks past it are not part of the recording) and
+   * queued, through the same per-meeting queue and retry backoff as a live finish. An ended recording with no
+   * chunks on disk becomes `failed` (ASSEMBLY_RETRY_ERROR, so it frees its slot and still takes late chunks).
+   */
+  async function recover() {
     const rows = await db
       .select()
       .from(meeting)
-      .where(and(eq(meeting.status, "recording"), eq(meeting.source, "live"), isNull(meeting.deletedAt)));
-    for (const m of rows) if (!states.has(m.id)) states.set(m.id, await newState(m, "recording"));
-  }).catch((e) => console.error("[meeting-audio] recovery failed", e));
+      .where(and(
+        eq(meeting.source, "live"),
+        isNull(meeting.deletedAt),
+        or(eq(meeting.status, "recording"), and(eq(meeting.status, "failed"), eq(meeting.error, ASSEMBLY_RETRY_ERROR))),
+      ));
+    for (const m of rows) {
+      if (states.has(m.id)) continue;
+      const ended = m.status === "failed" || (m.endedAt !== null && m.lastSeq !== null);
+      if (!ended) {
+        states.set(m.id, await newState(m, "recording"));
+        continue;
+      }
+      const s = await newState(m, "finished");
+      s.lostTail = m.hasGaps;
+      states.set(m.id, s);
+      if (s.highestStored < 0) {
+        console.warn(`[meeting-audio] ${m.id} ended recording has no chunks on disk`);
+        const r = await db
+          .update(meeting)
+          .set({ status: "failed", error: ASSEMBLY_RETRY_ERROR })
+          .where(and(eq(meeting.id, m.id), eq(meeting.status, "recording")))
+          .returning({ id: meeting.id });
+        if (r.length) publishStatus(s, "failed", 0, ASSEMBLY_RETRY_ERROR);
+        continue;
+      }
+      s.lateDirty = true;
+      void run(s, () => assembleAndQueue(s));
+    }
+  }
+
+  // The DB may not be up yet at boot (ECONNREFUSED): retry with backoff until it works or we shut down.
+  void (async () => {
+    for (let delay = deps.dbRetryMs ?? 2_000; !destroyed; delay = Math.min(delay * 2, 30_000)) {
+      try {
+        await withLock(recover);
+        return;
+      } catch (e) {
+        console.error(`[meeting-audio] recovery failed; retry in ${delay / 1000}s`, (e as Error).message ?? e);
+        await new Promise<void>((r) => setTimeout(r, delay).unref?.());
+      }
+    }
+  })();
 
   // ── public ──────────────────────────────────────────────────────────────────────────────
 

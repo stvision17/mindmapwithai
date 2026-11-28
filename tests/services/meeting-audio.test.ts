@@ -727,6 +727,44 @@ describe("meeting audio socket", () => {
     expect((await fs.readdir(path.join(meetingDir(id), "chunks"))).sort()).toEqual(["0.pcm", "1.pcm", "2.pcm", "3.pcm"]);
   });
 
+  it("late re-assembly never rewrites a running job's status; it asks for a rerun (and requeues a done one)", async () => {
+    await start();
+    const id = await newMeeting();
+    const a = await connect(id);
+    a.chunk(0);
+    a.chunk(2);
+    await a.waitMsg(ackOf(2));
+    a.ws.send("finish:2");
+    await waitFor(() => finished.length === 1, 8000, "queued");
+    a.ws.close();
+    await a.closed;
+
+    await db.update(meeting).set({ status: "transcribing", progress: 40 }).where(eq(meeting.id, id));
+    const b = await connect(id);
+    await b.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    b.chunk(1);
+    await b.waitMsg(ackOf(1));
+    b.ws.send("finish:2");
+    await waitFor(() => finished.length === 2, 8000, "rerun asked");
+    let m = await row(id);
+    expect(m.status).toBe("transcribing");
+    expect(m.progress).toBe(40);
+    expect(m.hasGaps).toBe(false);
+    b.ws.close();
+    await b.closed;
+
+    await db.update(meeting).set({ status: "done", progress: 100 }).where(eq(meeting.id, id));
+    const c = await connect(id);
+    await c.waitMsg((m) => m.type === "stop" && m.reason === "ended");
+    c.chunk(3);
+    await c.waitMsg(ackOf(3));
+    c.ws.send("finish:3");
+    await waitFor(() => finished.length === 3, 8000, "done requeued");
+    m = await row(id);
+    expect(m.status).toBe("queued");
+    expect(m.lastSeq).toBe(3);
+  });
+
   it("lost device finishes after lostDeviceSec with hasGaps", async () => {
     await start({ limitsOverride: limits({ limitSec: 3, warnSec: 1, lostDeviceSec: 5 }) });
     const id = await newMeeting();
