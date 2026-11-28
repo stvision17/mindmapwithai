@@ -68,6 +68,7 @@
   - Red flag. "**내용에 안 맞는 글**(잘못 들은 듯한 단어, 앞뒤 모순, 확인할 숫자)은 가지 배경을 **연한 빨강**으로 칠하고 이유를 가지 메모에 단다. 사람이 그 가지 글을 고치면 빨강이 빠진다."
     - Stored as the node key `flag: { reason: string }`.
     - Rendered as a light-red background. The reason is shown as the first line of the node's note panel ("확인 필요: <reason>") and in the node tooltip. It is not written into the `note` text, so clearing the flag removes the reason too and never edits the note.
+    - 「확인함」 (user decision 2026-11-29, map comment "사용자가 수정 또는 승인버튼 있어야 겠다"): a flagged node shows a 「확인함」 button (node toolbar + note panel). It deletes `flag` from a human connection. The stamper treats a human-origin `flag` deletion as a stamped change (kind human), so the node becomes human-owned: the periodic AI never re-flags, rewrites or deletes it afterwards. Built in Task 7a (stamper rule + test) and Task 8 (button + e2e).
     - Cleared server-side by the stamper, see Task 7a (decision c).
   - Protection. "AI의 주기 갱신은 사람이 고친 가지를 지우거나 덮어쓰지 않는다. 새 가지를 붙이거나 AI가 만든 그대로인 가지만 다듬는다." / "기록이 없는 가지(기존 맵, 옮긴 가지 포함)는 사람 것으로 보고 보호한다."
     - The periodic AI may rewrite, delete or flag a node only when it is *AI-owned*: its live `editedKind === "ai"` **and** `editedBy === MEETING_AI_USER_ID`. Every other node is protected. That includes ai nodes written by MCP Claude or by a person's W/Q/E apply. Protected nodes appear as `(사람)` in the outline the AI is shown. `renameSpeakersInMap` uses the same rule.
