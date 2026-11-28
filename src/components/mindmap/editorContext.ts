@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from "react";
 import type { NodeData } from "@/lib/mindmap/doc";
+import type { Side } from "@/lib/mindmap/layouts";
 
 export interface RemoteMark {
   clientId: number;
@@ -13,7 +14,8 @@ export interface RemoteMark {
 export type MindNodeData = {
   n: NodeData;
   depth: number;
-  side: "left" | "right" | "root";
+  /** The side of this node's box its incoming edge attaches to; null for the root. */
+  inSide: Side | null;
   /** CSS colour of the branch this node belongs to. */
   hue: string;
   width: number;

@@ -14,14 +14,15 @@ const hidden = "!pointer-events-none !opacity-0 !size-px !min-w-0 !min-h-0 !bord
 
 function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
   const a = useEditorActions();
-  const { n, depth, side, hue, width, height, selected, primary, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments, recent, recentTip } =
+  const { n, depth, inSide, hue, width, height, selected, primary, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments, recent, recentTip } =
     data;
   const isRoot = depth === 0;
   const Icon = n.icon ? NODE_ICONS[n.icon]?.Icon : undefined;
   const image = safeImage(n.imageUrl);
   const link = safeLink(n.link);
   const label = n.text.replace(/\s+/g, " ").trim();
-  const outer = side === "left" ? "left" : "right";
+  // The collapse button sits opposite the incoming edge (where the children grow); the stripe on it.
+  const outer = inSide === "right" ? "left" : "right";
 
   return (
     <div
@@ -57,13 +58,17 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
       {/* Connection points for the branch lines (not interactive). */}
       <Handle type="target" position={Position.Left} id="l-tgt" isConnectable={false} className={hidden} />
       <Handle type="target" position={Position.Right} id="r-tgt" isConnectable={false} className={hidden} />
+      <Handle type="target" position={Position.Top} id="t-tgt" isConnectable={false} className={hidden} />
+      <Handle type="target" position={Position.Bottom} id="b-tgt" isConnectable={false} className={hidden} />
       <Handle type="source" position={Position.Left} id="l-src" isConnectable={false} className={hidden} />
       <Handle type="source" position={Position.Right} id="r-src" isConnectable={false} className={hidden} />
+      <Handle type="source" position={Position.Top} id="t-src" isConnectable={false} className={hidden} />
+      <Handle type="source" position={Position.Bottom} id="b-src" isConnectable={false} className={hidden} />
 
       {depth >= 2 && (
         <span
           aria-hidden
-          className={cn("absolute inset-y-[22%] w-(--stripe) rounded-full bg-(--hue)", side === "left" ? "right-0" : "left-0")}
+          className={cn("absolute inset-y-[22%] w-(--stripe) rounded-full bg-(--hue)", inSide === "right" ? "right-0" : "left-0")}
         />
       )}
 
