@@ -43,6 +43,13 @@
       "when": 1795876088155,
       "tag": "0005_themes",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795900576679,
+      "tag": "0006_meeting_map",
+      "breakpoints": true
     }
   ]
 }

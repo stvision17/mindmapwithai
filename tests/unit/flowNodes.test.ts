@@ -31,6 +31,8 @@ function nodeData(i: number, text = `node ${i}`): NodeData {
     editedKind: null,
     editedAt: null,
     layout: null,
+    flag: null,
+    meetingSpan: null,
   };
 }
 

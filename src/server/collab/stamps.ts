@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { AI_MARK, STAMP_KEYS, STAMPED_KEYS, type EditKind } from "@/lib/mindmap/doc";
+import { AI_MARK, FLAG_KEY, STAMP_KEYS, STAMPED_KEYS, type EditKind } from "@/lib/mindmap/doc";
 
 /** Transaction origin of the stamper's own writes; the stamper ignores it (no loops). */
 export const STAMP_ORIGIN = Symbol("edit-stamp");
@@ -24,6 +24,15 @@ const MOVE_KEYS = new Set<string>(["parentId", "order"]);
  * stamp is not "ai" leaves the stamp alone, so a human or unstamped node stays protected
  * and keeps its author (ruling R2).
  *
+ * Meeting map red flag (`flag`, not a trigger key, so writing it alone never restamps):
+ * - when a node is stamped for a `text` change and `flag` was not written in the same
+ *   transaction, the flag is deleted ("사람이 그 가지 글을 고치면 빨강이 빠진다"; an AI
+ *   rewrite that re-flags in the same transaction keeps its new flag). Note, colour, layout
+ *   and collapse edits keep it.
+ * - a human actor deleting `flag` (the 「확인함」 button) is a stamped change: the node
+ *   becomes that person's, so the periodic AI never rewrites, re-flags or deletes it again.
+ *   An ai actor deleting it does not restamp.
+ *
  * Transactions `identify` maps to null (document load, version restore, other server
  * writes) and the stamper's own writes are not stamped. The time is the server clock.
  * Returns a detach.
@@ -42,8 +51,12 @@ export function installStamper(
       if (!actor) return;
       const created = new Set<string>();
       const changed = new Map<string, Set<string>>(); // node id -> trigger keys changed
-      const touch = (id: string, key: string) => {
-        if (!TRIGGER_KEYS.has(key)) return;
+      const flagWritten = new Set<string>(); // node ids whose `flag` was set or deleted
+      const touch = (id: string, key: string, deleted = false) => {
+        if (key === FLAG_KEY) {
+          flagWritten.add(id);
+          if (!(deleted && actor.kind === "human")) return; // only 확인함 restamps
+        } else if (!TRIGGER_KEYS.has(key)) return;
         let keys = changed.get(id);
         if (!keys) changed.set(id, (keys = new Set()));
         keys.add(key);
@@ -58,7 +71,7 @@ export function installStamper(
         const id = path[0];
         if (typeof id !== "string") continue;
         if (path.length === 1) {
-          for (const key of event.changes.keys.keys()) touch(id, key);
+          for (const [key, change] of event.changes.keys) touch(id, key, change.action === "delete");
         } else if (typeof path[1] === "string") {
           touch(id, path[1]); // a nested type under a key (e.g. a Y.Text) changed
         }
@@ -85,6 +98,7 @@ export function installStamper(
           m.set("editedKind", kind);
           m.set("editedAt", at);
           if (m.has(AI_MARK)) m.delete(AI_MARK);
+          if (!isNew && keys.has("text") && !flagWritten.has(id) && m.has(FLAG_KEY)) m.delete(FLAG_KEY);
         }
       }, STAMP_ORIGIN);
     } catch (e) {

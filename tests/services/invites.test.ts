@@ -8,6 +8,7 @@ import { createAuth, type Auth } from "@/server/auth/auth";
 import { getMapAccess } from "@/server/authz/permissions";
 import { signUp } from "@/server/services/accounts";
 import { onAccessChanged } from "@/server/events";
+import { MEETING_AI_USER_ID } from "@/server/meetings/map";
 import { getProjectRole } from "@/server/services/projects";
 import {
   consumeSignupInvite,
@@ -112,6 +113,17 @@ describe("invites", () => {
     const rows = await searchUsers(db, "srch_");
     expect(rows.map((r) => r.username)).toEqual(["srch_active"]);
     expect(await searchUsers(db, "")).toEqual([]);
+  });
+
+  it("meeting-ai is hidden from searchUsers and cannot be invited by username", async () => {
+    expect((await searchUsers(db, "meeting")).map((r) => r.id)).not.toContain(MEETING_AI_USER_ID);
+    expect((await searchUsers(db, "m", 50)).map((r) => r.id)).not.toContain(MEETING_AI_USER_ID);
+    const owner = await createUser(db, { username: "mai_owner" });
+    const p = await createProjectFor(db, owner.id, "P");
+    const m = await createMapRow(db, p.id, owner.id);
+    await expect(inviteToProject(db, owner.id, p.id, "meeting-ai", "viewer")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(inviteToMap(db, owner.id, m.id, "meeting-ai", "viewer")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await getProjectRole(db, MEETING_AI_USER_ID, p.id)).toBeNull();
   });
 });
 
