@@ -4,7 +4,7 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { meeting, meetingAttendee, meetingSegment, projectMember } from "@/server/db/schema";
 import {
-  createMeeting, deleteMeeting, getMeetingAccess, listMeetings, meetingSettings, replaceFinalSegments, setStatus, monthlyMinutesUsed, setSpeakerNames,
+  createMeeting, deleteMeeting, getMeetingAccess, getMeetingDetail, listMeetings, meetingSettings, replaceFinalSegments, setStatus, monthlyMinutesUsed, setSpeakerNames,
 } from "@/server/meetings/service";
 import { setSetting } from "@/server/services/settings";
 import { createTestDb } from "../helpers/testDb";
@@ -111,6 +111,20 @@ describe("meetings service", () => {
     expect(rows.filter((r) => r.kind === "final")).toHaveLength(2);
     const [row] = await db.select().from(meeting).where(eq(meeting.id, a.id));
     expect(row.speakerMap).toEqual({});
+  });
+
+  it("meeting detail carries the transcript: live lines until the final pass, then only the final ones", async () => {
+    const a = await createMeeting(db, owner, input());
+    expect((await getMeetingDetail(db, viewer, a.id)).segments).toEqual([]);
+    await db.insert(meetingSegment).values([
+      { meetingId: a.id, kind: "live", seq: 1, startMs: 1000, endMs: 2000, text: "둘" },
+      { meetingId: a.id, kind: "live", seq: 0, startMs: 0, endMs: 1000, text: "하나" },
+    ]);
+    const live = (await getMeetingDetail(db, viewer, a.id)).segments;
+    expect(live.map((g) => [g.kind, g.seq, g.text, g.speaker])).toEqual([["live", 0, "하나", null], ["live", 1, "둘", null]]);
+    await replaceFinalSegments(db, a.id, [{ startMs: 0, endMs: 2000, text: "최종", speaker: 1 }]);
+    const fin = (await getMeetingDetail(db, viewer, a.id)).segments;
+    expect(fin).toEqual([{ id: expect.any(String), kind: "final", seq: 0, startMs: 0, endMs: 2000, text: "최종", speaker: 1 }]);
   });
 
   it("segment (meeting, kind, seq) is unique", async () => {

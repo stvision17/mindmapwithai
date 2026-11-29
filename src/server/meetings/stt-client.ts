@@ -27,6 +27,8 @@ export interface LiveStt {
 
 export interface SttClient {
   health(): Promise<boolean>;
+  /** Asks the service to load the live model now (POST /warm; it answers at once and loads in the background). */
+  warm?(): Promise<void>;
   openLive(hotwords: string[]): Promise<LiveStt>;
   startJob(j: SttJobRequest): Promise<string>;
   getJob(id: string): Promise<SttJobStatus>;
@@ -111,6 +113,11 @@ export function createSttClient(baseUrl: string = DEFAULT_STT_URL, opts: { key?:
       } catch {
         return false;
       }
+    },
+
+    async warm() {
+      const res = await fetch(`${base}/warm`, { method: "POST", headers: keyHeaders(), signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS) });
+      if (!res.ok) throw new SttHttpError(res.status, "/warm");
     },
 
     openLive(hotwords) {
@@ -211,6 +218,9 @@ export function createFakeSttClient(opts: FakeSttOptions = {}): SttClient {
   return {
     async health() {
       return healthy;
+    },
+    async warm() {
+      if (!healthy) throw new Error("fake STT is down");
     },
     async openLive() {
       if (!healthy) throw new Error("fake STT is down");

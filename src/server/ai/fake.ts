@@ -8,7 +8,8 @@ const EMPTY_DELTA = { add: [], rewrite: [], remove: [], flags: [] };
  * - interim: a fixed report, plus one branch `테스트 주제 <n>` under the root (n = the topics already in the map
  *   + 1), flagged "테스트 확인", covering lines 1–1.
  * - final: a fixed report, a review with one `fix` (the first word of line 1 → "<word>(수정)") and a delta that
- *   rewrites `테스트 주제 1` to `테스트 주제 1 (정리)` (ids and `seen` from the outline in the prompt).
+ *   rewrites `테스트 주제 1` to `테스트 주제 1 (정리)` (ids and `seen` from the outline in the prompt). When line 1
+ *   has a speaker label (`[mm:ss 화자1]`), it also adds `<label> 발언` under the root (naming speakers renames it).
  * - the merge of a long meeting's parts: the fixed final report.
  */
 function fakeMeeting(feature: "meeting_interim" | "meeting_final", prompt: string): unknown {
@@ -31,10 +32,16 @@ function fakeMeeting(feature: "meeting_interim" | "meeting_final", prompt: strin
   if (prompt.includes("<part_reports>")) return { report };
   const first = /^1\. \[[^\]]*\] (\S+)/m.exec(prompt)?.[1];
   const topic = lines.find((m) => m[3] === "테스트 주제 1");
+  const speaker = /^1\. \[\d+:\d+ (화자\d+)\]/m.exec(prompt)?.[1];
+  const root = lines[0]?.[1];
   return {
     report,
     review: first ? [{ kind: "fix", line: 1, original: first, suggestion: `${first}(수정)`, reason: "테스트 수정" }] : [],
-    delta: topic ? { ...EMPTY_DELTA, rewrite: [{ id: topic[1], seen: "테스트 주제 1", text: "테스트 주제 1 (정리)" }] } : EMPTY_DELTA,
+    delta: {
+      ...EMPTY_DELTA,
+      rewrite: topic ? [{ id: topic[1], seen: "테스트 주제 1", text: "테스트 주제 1 (정리)" }] : [],
+      add: speaker && root ? [{ ref: "s", parent: root, text: `${speaker} 발언`, lines: { from: 1, to: 1 } }] : [],
+    },
   };
 }
 
