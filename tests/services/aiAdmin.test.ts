@@ -87,6 +87,22 @@ describe("admin AI routes", () => {
     }
   });
 
+  it("the snapshot tells the page whether meetings are on (M-2: meeting model rows hidden while dark)", async () => {
+    const saved = { on: process.env.MEETINGS_ENABLED, fake: process.env.STT_FAKE };
+    try {
+      delete process.env.MEETINGS_ENABLED;
+      delete process.env.STT_FAKE;
+      expect((await (await aiGET(req(adminCookie))).json()).meetingsEnabled).toBe(false);
+      process.env.MEETINGS_ENABLED = "1";
+      expect((await (await aiGET(req(adminCookie))).json()).meetingsEnabled).toBe(true);
+    } finally {
+      if (saved.on === undefined) delete process.env.MEETINGS_ENABLED;
+      else process.env.MEETINGS_ENABLED = saved.on;
+      if (saved.fake === undefined) delete process.env.STT_FAKE;
+      else process.env.STT_FAKE = saved.fake;
+    }
+  });
+
   it("the meeting AI features have their own model settings", async () => {
     const b = await (await aiGET(req(adminCookie))).json();
     expect(b.models.meeting_interim).toBe("claude-haiku-5-5");

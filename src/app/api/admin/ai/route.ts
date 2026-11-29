@@ -10,6 +10,7 @@ import { DEFAULT_MODELS, SEARCH_MODELS, type BranchFeature } from "@/server/ai/b
 import { isSelectableModel, monthlyAiReport, SELECTABLE_MODELS } from "@/server/ai/usage";
 import { getAi } from "@/server/ai/runtime";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
+import { meetingsEnabled } from "@/server/meetings/flag";
 
 export const dynamic = "force-dynamic";
 
@@ -31,6 +32,8 @@ async function snapshot() {
     searchModels: SEARCH_MODELS,
     apiConfigured: !!ai.api,
     fake: ai.fake,
+    /** The page hides the meeting model rows while meetings are off (M-2). */
+    meetingsEnabled: meetingsEnabled(),
   };
 }
 
