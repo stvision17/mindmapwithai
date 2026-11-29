@@ -714,3 +714,25 @@ test("a map from before shapes (no layout) still alternates sides as 양쪽 펼�
   await openShapes(page, rootNode(page));
   await expect(shapeRadios(page).getByRole("radio", { name: "양쪽 펼침" })).toHaveAttribute("aria-checked", "true");
 });
+
+test("desktop: a selected branch whose text is cut off shows the whole text", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  const mapId = await createMap(page);
+  await openMap(page, mapId);
+  await rootNode(page).click();
+  const long = "긴 글 시작 " + "회의에서 나온 이야기를 길게 적어 둔 가지입니다 ".repeat(6) + "끝부분";
+  await addChildByKeyboard(page, long);
+  const node = nodes(page).filter({ hasText: "긴 글 시작" });
+  await expect(node).toHaveAttribute("data-selected", "true");
+  // The whole text is in the tooltip and, while selected, in a bubble under the branch.
+  await expect(node).toHaveAttribute("title", new RegExp("끝부분"));
+  const full = node.getByTestId("node-full-text");
+  await expect(full).toBeVisible();
+  await expect(full).toHaveText(long.trim());
+  // Short branches never show the bubble; deselecting hides it.
+  await rootNode(page).click();
+  await expect(page.getByTestId("node-full-text")).toHaveCount(0);
+  await addChildByKeyboard(page, "짧은 글");
+  await expect(page.getByTestId("node-full-text")).toHaveCount(0);
+});

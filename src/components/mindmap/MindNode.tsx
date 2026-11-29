@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useLayoutEffect, useRef } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { Check, ExternalLink, StickyNote } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -40,7 +40,17 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
   const label = n.text.replace(/\s+/g, " ").trim();
   // meeting map 「확인 필요」: light-red fill, the reason first in the tooltip (never on the root)
   const flagged = !!n.flag && !isRoot;
-  const tip = [flagged ? `확인 필요: ${n.flag!.reason}` : null, recentTip ?? (label || null)].filter(Boolean).join("\n");
+  // The full text always leads the tooltip; the 「확인 필요」 reason and the recent-edit note follow it.
+  const tip = [label || null, flagged ? `확인 필요: ${n.flag!.reason}` : null, recentTip].filter(Boolean).join("\n");
+  // A single selected branch whose text is cut off shows the whole text in a bubble below it
+  // (a tooltip needs a mouse, so phones and tablets could not read long branches).
+  const textRef = useRef<HTMLSpanElement>(null);
+  const [cut, setCut] = useState(false);
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    setCut(!!el && el.scrollWidth > el.clientWidth + 1);
+  }, [label, width, height, n.emoji, n.icon, image, link, n.note, n.checked]);
+  const showFull = primary && !editing && !dragging && cut && !!label;
   // The stripe marks the side the line comes in on; the collapse button sits where the children grow.
   const knob = KNOB[grow];
 
@@ -127,6 +137,7 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         <img src={image} alt="" draggable={false} className="size-8 shrink-0 rounded-md object-cover" />
       )}
       <span
+        ref={textRef}
         className={cn(
           "min-w-0 flex-1 truncate leading-snug",
           isRoot && "text-center",
@@ -217,6 +228,15 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         </span>
       ))}
 
+      {showFull && (
+        <span
+          data-testid="node-full-text"
+          role="tooltip"
+          className="pointer-events-none absolute top-[calc(100%+0.6rem)] left-1/2 z-30 w-max max-w-[min(24rem,80vw)] -translate-x-1/2 rounded-lg border border-border bg-popover px-3 py-2 text-left text-[0.875rem] leading-snug font-normal break-words whitespace-pre-wrap text-popover-foreground shadow-raised"
+        >
+          {n.text.trim()}
+        </span>
+      )}
       {editing && <NodeTextEditor id={id} initial={n.text} depth={depth} minWidth={width} />}
       {dropTarget && (
         <span
