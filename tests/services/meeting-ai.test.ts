@@ -19,6 +19,7 @@ import { createFakeAiClient } from "@/server/ai/fake";
 import type { AiClient, AiRequest } from "@/server/ai/client";
 import { FLAG_KEY, SPAN_KEY, getTree, type TreeNode } from "@/lib/mindmap/doc";
 import { createKeyedQueue } from "@/server/mcp/handler";
+import { runOutboxOnce } from "@/server/mail/outbox";
 import type { CollabHandle } from "@/server/runtime";
 import { REPORT_LIMIT_MESSAGE, createMeeting, deleteMeeting, getMeetingDetail, setSpeakerNames } from "@/server/meetings/service";
 import { renameSpeakerTokens, renameSpeakersInReport } from "@/server/meetings/speakers";
@@ -1123,6 +1124,34 @@ describe("meeting AI: report mail", () => {
     // same transcript → skipped run, no new mail
     await generateFinalReport(deps(createFakeAiClient()), id);
     expect(await mails()).toHaveLength(1);
+  });
+
+  it("the creator must still be able to open the meeting: project member or admin, at enqueue and at send", async () => {
+    const stub = { sent: [] as unknown[], async sendMail(m: unknown) { this.sent.push(m); } };
+    const a = await newMeeting({ status: "done", title: "떠난 회의" });
+    const b = await newMeeting({ status: "done", title: "관리자 회의" });
+    await setFinals(a, [[0, 5_000, "안건", 0]]);
+    await setFinals(b, [[0, 5_000, "안건", 0]]);
+    const leave = () => db.delete(projectMember).where(and(eq(projectMember.projectId, projectId), eq(projectMember.userId, owner.id)));
+    // left the project before the report → nothing queued
+    await leave();
+    await generateFinalReport(deps(createFakeAiClient()), a);
+    expect(await mails()).toHaveLength(0);
+    // admin without membership → queued (admins open every meeting)
+    await db.update(user).set({ role: "admin" }).where(eq(user.id, owner.id));
+    await generateFinalReport(deps(createFakeAiClient()), b);
+    expect(await mails()).toHaveLength(1);
+    // queued as a member, removed before the send → dead, nothing sent
+    await db.update(user).set({ role: "user" }).where(eq(user.id, owner.id));
+    await db.delete(mailOutbox);
+    await db.insert(projectMember).values({ projectId, userId: owner.id, role: "owner" });
+    const c = await newMeeting({ status: "done", title: "보낼 회의" });
+    await setFinals(c, [[0, 5_000, "안건", 0]]);
+    await generateFinalReport(deps(createFakeAiClient()), c);
+    expect(await mails()).toHaveLength(1);
+    await leave();
+    expect(await runOutboxOnce(db, stub)).toEqual({ sent: 0, retried: 0, dead: 1 });
+    expect(stub.sent).toHaveLength(0);
   });
 
   it("a failed final report queues nothing; mail off queues nothing", async () => {

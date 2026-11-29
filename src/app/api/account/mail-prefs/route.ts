@@ -10,7 +10,9 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   try {
     const me = await requireUser(req.headers);
-    return Response.json({ enabled: mailEnabled(), prefs: await getMailPrefs(getRuntime().db, me.id) });
+    // off: no mail_pref query (prefs: null); PUT still saves choices for when mail is turned on
+    if (!mailEnabled()) return Response.json({ enabled: false, prefs: null });
+    return Response.json({ enabled: true, prefs: await getMailPrefs(getRuntime().db, me.id) });
   } catch (e) {
     return errorResponse(e);
   }

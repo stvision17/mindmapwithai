@@ -1,9 +1,9 @@
 import { and, asc, count, eq, gt, inArray, isNull, lt, lte } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { mailOutbox, map, mapMember, meeting, project, projectMember } from "@/server/db/schema";
-import { appBaseUrl, mailConfig, sendErrorReason, type MailTransport } from "./config";
+import { mailOutbox, map, mapMember, project, projectMember } from "@/server/db/schema";
+import { appBaseUrl, errInfo, mailConfig, sendErrorReason, type MailTransport } from "./config";
 import { composeDigest, type Mail } from "./compose";
-import { digestItems, kstClock, recipientAddress, type MailKind } from "./recipients";
+import { canReceiveMeetingReport, digestItems, kstClock, recipientAddress, type MailKind } from "./recipients";
 
 /** Due rows claimed per tick. */
 export const CLAIM_LIMIT = 20;
@@ -107,12 +107,9 @@ async function recheck(db: DB, row: Row, now: Date): Promise<Check> {
     return { ok: true, mail: composeDigest(base, date, items) };
   }
   if (row.kind === "meeting_report") {
-    const [m] = await db
-      .select({ id: meeting.id })
-      .from(meeting)
-      .where(and(eq(meeting.id, parts[1]), eq(meeting.createdBy, row.userId), isNull(meeting.deletedAt)))
-      .limit(1);
-    return m ? { ok: true } : { ok: false, reason: "회의가 없음" };
+    return (await canReceiveMeetingReport(db, parts[1], row.userId))
+      ? { ok: true }
+      : { ok: false, reason: "회의를 볼 수 없음 (삭제됐거나 멤버가 아님)" };
   }
   return { ok: true }; // signup: recipientAddress already required an admin
 }
@@ -142,14 +139,16 @@ const dead = (db: DB, id: string, reason: string) =>
 
 /**
  * One worker pass: send due mail, retry failures after 1 / 5 / 30 min, give up on the 4th failure. `shouldStop` is
- * checked before each row (shutdown): rows not reached stay leased and come due again after the lease.
+ * checked before each row (shutdown): rows not reached stay leased and come due again after the lease. Without an
+ * injected `now` every timestamp (lease, retry, sent_at) is the wall clock at that moment.
  */
 export async function runOutboxOnce(
   db: DB,
   transport: MailTransport,
-  now: Date = new Date(),
+  now?: Date,
   shouldStop: () => boolean = () => false,
 ): Promise<{ sent: number; retried: number; dead: number }> {
+  const clock = () => now ?? new Date();
   const res = { sent: 0, retried: 0, dead: 0 };
   const cfg = mailConfig();
   if (!cfg) return res;
@@ -163,16 +162,16 @@ export async function runOutboxOnce(
     } else {
       await db
         .update(mailOutbox)
-        .set({ attempts, lastError: reason, nextAt: new Date(now.getTime() + RETRY_DELAYS_MS[attempts - 1]) })
+        .set({ attempts, lastError: reason, nextAt: new Date(clock().getTime() + RETRY_DELAYS_MS[attempts - 1]) })
         .where(eq(mailOutbox.id, row.id));
       res.retried++;
     }
   };
-  for (const row of await claim(db, now)) {
+  for (const row of await claim(db, clock())) {
     if (shouldStop()) break;
     let check: Check;
     try {
-      check = await recheck(db, row, now);
+      check = await recheck(db, row, clock());
     } catch (e) {
       await fail(row, e); // a DB hiccup is retried like a send failure, never dropped
       continue;
@@ -189,11 +188,16 @@ export async function runOutboxOnce(
       await fail(row, e);
       continue;
     }
-    await db
-      .update(mailOutbox)
-      .set({ status: "sent", sentAt: now, lastError: null, subject: mail.subject, text: mail.text, html: mail.html })
-      .where(eq(mailOutbox.id, row.id));
     res.sent++;
+    try {
+      await db
+        .update(mailOutbox)
+        .set({ status: "sent", sentAt: clock(), lastError: null, subject: mail.subject, text: mail.text, html: mail.html })
+        .where(eq(mailOutbox.id, row.id));
+    } catch (e) {
+      // sent but not recorded: the row stays leased and may go out once more after the lease; keep the pass going
+      console.error(`[mail] ${row.id} sent but not marked: ${errInfo(e)}`);
+    }
   }
   return res;
 }

@@ -1,5 +1,5 @@
 import type { DB } from "@/server/db/client";
-import { createMailTransport, mailConfig, type MailTransport } from "./config";
+import { createMailTransport, errInfo, mailConfig, type MailTransport } from "./config";
 import { runDigestIfDue } from "./digest";
 import { purgeOutbox, runOutboxOnce } from "./outbox";
 
@@ -35,17 +35,18 @@ export function startMailWorker(
     try {
       await runDigestIfDue(db, t);
     } catch (e) {
-      console.error("[mail] digest failed", e instanceof Error ? e.message : e);
+      console.error(`[mail] digest failed: ${errInfo(e)}`);
     }
     try {
-      const r = await runOutboxOnce(db, transport, t, () => stopped);
+      // the wall clock is read per row unless a test injected one
+      const r = await runOutboxOnce(db, transport, o.now ? t : undefined, () => stopped);
       if (r.sent || r.retried || r.dead) console.log(`[mail] sent ${r.sent}, retry ${r.retried}, gave up ${r.dead}`);
     } catch (e) {
-      console.error("[mail] outbox pass failed", e instanceof Error ? e.message : e);
+      console.error(`[mail] outbox pass failed: ${errInfo(e)}`);
     }
     if (!stopped && t.getTime() - lastPurge >= PURGE_EVERY_MS) {
       lastPurge = t.getTime();
-      await purgeOutbox(db, t).catch((e) => console.error("[mail] purge failed", e instanceof Error ? e.message : e));
+      await purgeOutbox(db, t).catch((e) => console.error(`[mail] purge failed: ${errInfo(e)}`));
     }
   };
   const tick = () => {

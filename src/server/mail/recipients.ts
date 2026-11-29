@@ -1,6 +1,6 @@
 import { and, asc, eq, isNull, ne, or } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { mailPref, project, projectMember, scheduleItem, user } from "@/server/db/schema";
+import { mailPref, meeting, project, projectMember, scheduleItem, user } from "@/server/db/schema";
 import { isValidContactEmail } from "@/lib/email";
 import type { DigestItem } from "./compose";
 
@@ -84,4 +84,20 @@ export async function digestItems(db: DB, userId: string, date: string): Promise
       ),
     )
     .orderBy(asc(project.name), asc(scheduleItem.startDate), asc(scheduleItem.title), asc(scheduleItem.id));
+}
+
+/**
+ * The meeting report mail may go to `userId`: the meeting is not deleted, they created it, its project is not deleted,
+ * and they can still open it (a project_member row, or admin — the meeting access rule in meetings/service.ts).
+ */
+export async function canReceiveMeetingReport(db: DB, meetingId: string, userId: string): Promise<boolean> {
+  const [r] = await db
+    .select({ member: projectMember.userId, role: user.role })
+    .from(meeting)
+    .innerJoin(project, eq(project.id, meeting.projectId))
+    .innerJoin(user, eq(user.id, userId))
+    .leftJoin(projectMember, and(eq(projectMember.projectId, meeting.projectId), eq(projectMember.userId, userId)))
+    .where(and(eq(meeting.id, meetingId), eq(meeting.createdBy, userId), isNull(meeting.deletedAt), isNull(project.deletedAt)))
+    .limit(1);
+  return !!r && (r.member !== null || r.role === "admin");
 }
