@@ -275,6 +275,15 @@ export const apiToken = pgTable("api_token", {
   lastUsedAt: timestamp("last_used_at"),
 }, (t) => [index("api_token_user_idx").on(t.userId)]);
 
+/** One secret calendar (ICS) subscription URL per user. Separate from api_token: not an API credential. */
+export const calendarFeed = pgTable("calendar_feed", {
+  userId: text("user_id").primaryKey().references(() => user.id, { onDelete: "cascade" }),
+  /** sha-256 hex of the token; the token itself is never stored. */
+  tokenHash: text("token_hash").notNull().unique(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  lastUsedAt: timestamp("last_used_at"),
+});
+
 /** What an MCP token last read of a map (outline), used to diff later reads. */
 export const mcpSnapshot = pgTable("mcp_snapshot", {
   tokenId: text("token_id").notNull().references(() => apiToken.id, { onDelete: "cascade" }),

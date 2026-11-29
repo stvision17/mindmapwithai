@@ -5,11 +5,13 @@ import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
 import { getProfile } from "@/server/services/accounts";
 import { listTokens } from "@/server/services/apiTokens";
+import { feedStatus } from "@/server/services/calendarFeed";
 import { Panel } from "@/components/ui/card";
 import { buttonVariants } from "@/components/ui/button";
 import { ThemeCards } from "@/components/shell/ThemeSwitch";
 import { ProfileForm } from "./ProfileForm";
 import { TokensSection } from "./TokensSection";
+import { CalendarFeedSection } from "./CalendarFeedSection";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "내 설정" };
@@ -23,6 +25,8 @@ export default async function MySettingsPage() {
     createdAt: t.createdAt.toISOString(),
     lastUsedAt: t.lastUsedAt?.toISOString() ?? null,
   }));
+  const fs = await feedStatus(db, me.id);
+  const feed = fs ? { createdAt: fs.createdAt.toISOString(), lastUsedAt: fs.lastUsedAt?.toISOString() ?? null } : null;
   return (
     <div className="space-y-6">
       <header>
@@ -39,6 +43,9 @@ export default async function MySettingsPage() {
           </Panel>
           <Panel title="Claude CLI 연결">
             <TokensSection tokens={tokens} />
+          </Panel>
+          <Panel title="달력 구독">
+            <CalendarFeedSection feed={feed} />
           </Panel>
         </div>
         <Panel title="계정">
