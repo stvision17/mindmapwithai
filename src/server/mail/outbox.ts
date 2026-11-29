@@ -3,7 +3,7 @@ import type { DB } from "@/server/db/client";
 import { mailOutbox, map, mapMember, meeting, project, projectMember } from "@/server/db/schema";
 import { appBaseUrl, mailConfig, sendErrorReason, type MailTransport } from "./config";
 import { composeDigest, type Mail } from "./compose";
-import { digestItems, recipientAddress, type MailKind } from "./recipients";
+import { digestItems, kstClock, recipientAddress, type MailKind } from "./recipients";
 
 /** Due rows claimed per tick. */
 export const CLAIM_LIMIT = 20;
@@ -71,7 +71,7 @@ type Row = typeof mailOutbox.$inferSelect;
 type Check = { ok: true; mail?: Mail } | { ok: false; reason: string };
 
 /** Send-time re-check (Review Focus 2 / 5): recipient still valid and unchanged, still allowed to see the target. */
-async function recheck(db: DB, row: Row): Promise<Check> {
+async function recheck(db: DB, row: Row, now: Date): Promise<Check> {
   const to = await recipientAddress(db, row.userId, row.kind);
   if (!to) return { ok: false, reason: "받는 사람 조건이 바뀜 (계정·주소·받기 설정)" };
   if (to !== row.toAddr) return { ok: false, reason: "연락용 이메일이 바뀜" };
@@ -98,6 +98,8 @@ async function recheck(db: DB, row: Row): Promise<Check> {
   if (row.kind === "digest") {
     // a digest can list several projects: rebuilt now, so items of a project the user has left are never sent
     const date = parts[2];
+    // a digest left pending past its day (server down, mail switched off) would arrive labelled "today": drop it
+    if (date !== kstClock(now).date) return { ok: false, reason: "지난 날짜의 아침 알림" };
     const base = appBaseUrl();
     if (!base) return { ok: false, reason: "APP_URL 없음" };
     const items = await digestItems(db, row.userId, date);
@@ -138,11 +140,15 @@ async function claim(db: DB, now: Date): Promise<Row[]> {
 const dead = (db: DB, id: string, reason: string) =>
   db.update(mailOutbox).set({ status: "dead", lastError: reason }).where(eq(mailOutbox.id, id));
 
-/** One worker pass: send due mail, retry failures after 1 / 5 / 30 min, give up on the 4th failure. */
+/**
+ * One worker pass: send due mail, retry failures after 1 / 5 / 30 min, give up on the 4th failure. `shouldStop` is
+ * checked before each row (shutdown): rows not reached stay leased and come due again after the lease.
+ */
 export async function runOutboxOnce(
   db: DB,
   transport: MailTransport,
   now: Date = new Date(),
+  shouldStop: () => boolean = () => false,
 ): Promise<{ sent: number; retried: number; dead: number }> {
   const res = { sent: 0, retried: 0, dead: 0 };
   const cfg = mailConfig();
@@ -163,9 +169,10 @@ export async function runOutboxOnce(
     }
   };
   for (const row of await claim(db, now)) {
+    if (shouldStop()) break;
     let check: Check;
     try {
-      check = await recheck(db, row);
+      check = await recheck(db, row, now);
     } catch (e) {
       await fail(row, e); // a DB hiccup is retried like a send failure, never dropped
       continue;

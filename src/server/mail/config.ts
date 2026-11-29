@@ -60,8 +60,7 @@ export interface MailTransport {
 }
 
 /**
- * A new transport, or null when mail is off. Timeouts stay well under the 8 s shutdown limit so a hung SMTP
- * server cannot hold the process.
+ * A new transport, or null when mail is off. Connecting fails fast; an open connection may wait up to 30 s.
  */
 export function createMailTransport(cfg: MailConfig | null = mailConfig()): MailTransport | null {
   if (!cfg) return null;
@@ -73,7 +72,8 @@ export function createMailTransport(cfg: MailConfig | null = mailConfig()): Mail
     auth: cfg.user ? { user: cfg.user, pass: cfg.pass ?? "" } : undefined,
     connectionTimeout: 5_000,
     greetingTimeout: 5_000,
-    socketTimeout: 5_000,
+    // a server may pause after DATA to scan the message: allow it (shutdown does not wait for a send, worker.ts)
+    socketTimeout: 30_000,
   }) as Transporter;
 }
 

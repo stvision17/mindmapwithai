@@ -9,6 +9,14 @@ export const MAIL_KINDS: readonly MailKind[] = ["invite", "digest", "meeting_rep
 
 export type MailPrefs = Record<MailKind, boolean>;
 
+const KST_OFFSET_MS = 9 * 3_600_000; // Korea has no DST
+
+/** { date: 'YYYY-MM-DD', hour: 0–23 } of `now` in Asia/Seoul. */
+export function kstClock(now: Date): { date: string; hour: number } {
+  const k = new Date(now.getTime() + KST_OFFSET_MS);
+  return { date: k.toISOString().slice(0, 10), hour: k.getUTCHours() };
+}
+
 const DEFAULT_PREFS: MailPrefs = { invite: true, digest: true, meeting_report: true, signup: true };
 
 export async function getMailPrefs(db: DB, userId: string): Promise<MailPrefs> {
