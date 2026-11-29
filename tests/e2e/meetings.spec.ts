@@ -12,7 +12,8 @@ test.use({
 // one recording after another per project (each holds a concurrency slot until it ends)
 test.describe.configure({ mode: "default" });
 
-const SHOTS = process.env.MEETING_SHOTS_DIR ?? "C:\\Users\\STvision\\AppData\\Local\\Temp\\claude\\44af5bae138652a8\\92169485-2097-416c-9a95-865be3ef7675\\scratchpad\\task8m";
+/** Screenshots of the meeting page are written only when MEETING_SHOTS_DIR is set (desktop project). */
+const SHOTS = process.env.MEETING_SHOTS_DIR;
 
 async function login(page: Page, u: { username: string; password: string }) {
   await page.goto("/login");
@@ -69,7 +70,7 @@ async function recordToDone(page: Page, projectId: string, title: string): Promi
 }
 
 function shot(page: Page, name: string) {
-  if (test.info().project.name !== "desktop") return;
+  if (!SHOTS || test.info().project.name !== "desktop") return;
   fs.mkdirSync(SHOTS, { recursive: true });
   return page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: true });
 }
@@ -275,6 +276,52 @@ test.describe("meeting pages", () => {
         return at >= 0 && group === at + 1 && indent(lines[group]) > indent(lines[at]) && memo === group + 1 && indent(lines[memo]) > indent(lines[group]);
       }, { timeout: 10_000 })
       .toBe(true);
+  });
+
+  test("unsent chunks show the banner on the list and the meeting page; 버리기 clears them without a leave prompt", async ({ page }) => {
+    test.skip(test.info().project.name !== "desktop", "one project is enough");
+    await login(page, E2E_USERS.alice);
+    const projectId = await newProject(page, "남은녹음");
+    const id = await newMeeting(page, projectId, "남은 녹음 회의");
+    // one recorded second left on this device (as after a crash before the server acked it)
+    await page.evaluate(async (meetingId) => {
+      await new Promise<void>((resolve, reject) => {
+        const open = indexedDB.open("meeting-chunks", 1);
+        open.onupgradeneeded = () => {
+          const store = open.result.createObjectStore("chunks", { keyPath: ["meetingId", "seq"] });
+          store.createIndex("byMeeting", "meetingId");
+        };
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction("chunks", "readwrite");
+          tx.objectStore("chunks").put({ meetingId, seq: 0, pcm: new ArrayBuffer(32000) });
+          tx.oncomplete = () => {
+            open.result.close();
+            resolve();
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      });
+    }, id);
+    const dialogs: string[] = [];
+    page.on("dialog", (d) => {
+      dialogs.push(d.type());
+      void d.accept();
+    });
+    await page.goto(`/meetings?project=${projectId}`);
+    const listBanner = page.getByTestId("pending-uploads");
+    await expect(listBanner).toContainText("남은 녹음 회의");
+    await listBanner.getByRole("link", { name: "보내기" }).click();
+    await expect(page).toHaveURL(new RegExp(`/meetings/${id}$`));
+    const banner = page.getByTestId("pending-banner");
+    await expect(banner).toContainText("1초");
+    await banner.getByRole("button", { name: "버리기" }).click();
+    await expect(page.getByRole("button", { name: "녹음 시작" })).toBeVisible();
+    await expect(page.getByTestId("pending-banner")).toHaveCount(0);
+    expect(dialogs).toEqual(["confirm"]);
+    await page.goto(`/meetings?project=${projectId}`);
+    await expect(page.getByTestId("meeting-row").first()).toBeVisible();
+    await expect(page.getByTestId("pending-uploads")).toHaveCount(0);
   });
 
   test("narrow screens switch between 받아쓰기 and 맵", async ({ page }) => {

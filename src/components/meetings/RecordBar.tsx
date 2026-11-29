@@ -36,6 +36,8 @@ export function MeetingRecorderPanel({
   const active = capturing || r.state === "finishing";
   const ui = { state: r.state, pendingChunks: r.pendingChunks, error: r.error };
   const guard = mustGuardLeave(ui);
+  // set right before a reload this page asks for itself (after 버리기): no leave prompt then
+  const leaving = useRef(false);
 
   // the server's remaining time (SSE) wins over the local clock while online
   const { syncRemaining } = r;
@@ -57,6 +59,7 @@ export function MeetingRecorderPanel({
   useEffect(() => {
     if (!guard) return;
     const before = (e: BeforeUnloadEvent) => {
+      if (leaving.current) return;
       e.preventDefault();
       e.returnValue = "";
     };
@@ -103,6 +106,7 @@ export function MeetingRecorderPanel({
     if (!confirm(DISCARD_CONFIRM)) return;
     const ok = await discardPending(meetingId).catch(() => false);
     if (!ok) return setActionError("다른 탭에서 이 회의 녹음을 보내는 중이라 지울 수 없어요");
+    leaving.current = true;
     location.reload();
   }
 
