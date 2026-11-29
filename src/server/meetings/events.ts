@@ -33,7 +33,9 @@ export type MeetingEvent =
       note?: string;
     }
   | { type: "warn"; remainingSec: number }
-  | { type: "interim"; report: MeetingReport };
+  | { type: "interim"; report: MeetingReport }
+  /** Last event of a stream whose viewer lost access (events route only, never published). */
+  | { type: "gone" };
 
 type Listener = (e: MeetingEvent) => void;
 

@@ -120,7 +120,9 @@ export function MeetingView({
       } catch {
         return;
       }
-      if (e.type === "status") {
+      if (e.type === "gone") {
+        es.close(); // access lost: stop reconnecting
+      } else if (e.type === "status") {
         setLive((s) => mergeStatus(s, e));
         const was = lastStatus.current;
         lastStatus.current = e.status;

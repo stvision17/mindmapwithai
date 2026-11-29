@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { and, eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/testDb";
 import type { DB } from "@/server/db/client";
 import { createAuth, type Auth } from "@/server/auth/auth";
@@ -10,6 +10,7 @@ import { createProjectFor } from "../helpers/fixtures";
 import { createMeeting } from "@/server/meetings/service";
 import { createFakeSttClient } from "@/server/meetings/stt-client";
 import { GET as audioGET } from "@/app/api/meetings/[id]/audio/route";
+import { GET as eventsGET } from "@/app/api/meetings/[id]/events/route";
 import { POST as warmPOST } from "@/app/api/meetings/warm/route";
 import { resetWarmLimiter, WARM_LIMIT } from "@/server/meetings/warm";
 
@@ -108,5 +109,63 @@ describe("meeting audio and warm routes: access", () => {
     expect(r.status).toBe(429);
     expect((await r.json()).code).toBe("RATE_LIMITED");
     resetWarmLimiter();
+  });
+});
+
+const events = (who: string, ctl?: AbortController) =>
+  eventsGET(
+    new Request(`http://localhost:9194/api/meetings/${meetingId}/events`, { headers: { cookie: cookies[who] }, signal: ctl?.signal }),
+    { params: Promise.resolve({ id: meetingId }) },
+  );
+
+/** Reads SSE text until `pred` holds or the stream ends; `done` tells which. */
+async function readUntil(reader: ReadableStreamDefaultReader<Uint8Array>, pred: (text: string) => boolean) {
+  const dec = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const r = await reader.read();
+    if (r.done) return { text, done: true };
+    text += dec.decode(r.value);
+    if (pred(text)) return { text, done: false };
+  }
+}
+
+describe("meeting events stream: access", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("a non-member gets 404 when opening the stream (M-3)", async () => {
+    const r = await events("mt_stranger");
+    expect(r.status).toBe(404);
+    expect((await r.json()).message).toBe("회의를 찾을 수 없습니다");
+  });
+
+  it("access is re-checked every 60 s: a removed member gets a final `gone` event and the stream closes; a member's stays open (I-4)", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const [p] = await db.select({ projectId: meeting.projectId }).from(meeting).where(eq(meeting.id, meetingId));
+    const leaver = (await createActiveUser(db, auth, { username: "mt_leaver", password: "password-1234", nickname: "mt_leaver" })).userId;
+    await db.insert(projectMember).values({ projectId: p.projectId, userId: leaver, role: "viewer" });
+    cookies.mt_leaver = cookieOf(await auth.api.signInUsername({ body: { username: "mt_leaver", password: "password-1234" }, asResponse: true }));
+
+    const keep = new AbortController();
+    const ownerRes = await events("mt_owner", keep);
+    const leaverRes = await events("mt_leaver");
+    expect(leaverRes.status).toBe(200);
+    const own = ownerRes.body!.getReader();
+    const lv = leaverRes.body!.getReader();
+    expect((await readUntil(lv, (t) => t.includes('"type":"status"'))).done).toBe(false);
+    expect((await readUntil(own, (t) => t.includes('"type":"status"'))).done).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(59_000);
+    await db.delete(projectMember).where(and(eq(projectMember.userId, leaver), eq(projectMember.projectId, p.projectId)));
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const end = await readUntil(lv, () => false);
+    expect(end.done).toBe(true);
+    expect(end.text).toContain('data: {"type":"gone"}');
+    // the owner's stream got its heartbeats and is still open
+    const still = await readUntil(own, (t) => t.includes(": hb"));
+    expect(still.done).toBe(false);
+    keep.abort();
+    expect((await readUntil(own, () => false)).done).toBe(true);
   });
 });

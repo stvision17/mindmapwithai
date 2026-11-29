@@ -69,7 +69,7 @@ export interface MeetingAudioHandle {
  *     (a reused seq is already stored, so it is acked without storing the new audio).
  *   - `{type:"ack",seq}` only once that seq is on disk (or already was). The client deletes a chunk
  *     only on its own ack.
- *   - `{type:"drop",seq,reason}` for a frame that will never be stored: `out_of_range` (seq > hardCapSec + 60),
+ *   - `{type:"drop",seq,reason}` for a frame that will never be stored: `out_of_range` (seq > max(hardCapSec, limitSec) + 60),
  *     `empty` (no PCM), `too_large` (PCM > 2 s), `finished` (reserved: meeting no longer takes audio),
  *     `conflict` (that seq is already stored with different bytes — e.g. another device reused it; the
  *     client keeps its chunk).
@@ -210,10 +210,11 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   /**
    * Highest seq a recording can have: one chunk per second up to the hard cap, plus slack. Independent of
    * the server clock (the browser numbers chunks from its own start and may buffer before connecting).
-   * Keeps a stray seq or `finish:<huge>` from writing gigabytes of silence.
+   * Keeps a stray seq or `finish:<huge>` from writing gigabytes of silence. Bounded by the meeting's own
+   * limit too (I-3): a meeting extended before the admin lowered the cap keeps taking its late chunks.
    */
   function maxSeq(s: State): number {
-    return Math.ceil(s.limits.hardCapSec) + SEQ_SLACK;
+    return Math.ceil(Math.max(s.limits.hardCapSec, s.limitSec)) + SEQ_SLACK;
   }
 
   function remainingSec(s: State): number {
