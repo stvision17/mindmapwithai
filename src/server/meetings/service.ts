@@ -100,7 +100,8 @@ export async function meetingSettings(db: DB): Promise<MeetingSettings> {
     const d = SETTING_DEFAULTS[k];
     if (typeof d === "number") {
       const [lo, hi] = RANGES[k];
-      out[k] = typeof v === "number" && Number.isFinite(v) && v >= lo ? Math.min(hi, Math.round(v)) : d;
+      // below 1 → default, except a key whose range starts at 0 (monthly: 0 = no limit); then clamped into range
+      out[k] = typeof v === "number" && Number.isFinite(v) && v >= Math.min(lo, 1) ? Math.min(hi, Math.max(lo, Math.round(v))) : d;
     } else out[k] = typeof v === "string" ? v : d;
   });
   if (!(STT_MODELS as readonly unknown[]).includes(out.sttModel)) out.sttModel = SETTING_DEFAULTS.sttModel;
