@@ -3,7 +3,7 @@ import { config as loadEnv } from "dotenv";
 import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import * as schema from "../src/server/db/schema";
-import { account, session, user } from "../src/server/db/schema";
+import { account, apiToken, calendarFeed, session, user } from "../src/server/db/schema";
 import { createPool, type DB } from "../src/server/db/client";
 import { createAuth, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from "../src/server/auth/auth";
 import { readNewPassword } from "./readHidden";
@@ -36,6 +36,9 @@ async function main() {
     if (!res.length) throw new Error("비밀번호 계정을 찾을 수 없습니다");
     await db.update(user).set({ mustChangePassword: false }).where(eq(user.id, u.id));
     await db.delete(session).where(eq(session.userId, u.id));
+    // Operator reset is account recovery: revoke API tokens and the calendar feed too.
+    await db.delete(apiToken).where(eq(apiToken.userId, u.id));
+    await db.delete(calendarFeed).where(eq(calendarFeed.userId, u.id));
     console.log("비밀번호를 바꿨습니다. 이 계정의 기존 로그인은 모두 끊겼습니다");
   } finally {
     await pool.end();

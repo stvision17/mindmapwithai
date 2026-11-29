@@ -14,9 +14,13 @@ export interface IcsEvent {
 const MAX_OCTETS = 75;
 const utf8 = new TextEncoder();
 
-/** RFC 5545 TEXT escaping: backslash first, then `;` `,` and every newline form. */
+/**
+ * RFC 5545 TEXT escaping: control characters (C0 except TAB/LF/CR, and DEL) are dropped, then
+ * backslash first, then `;` `,` and every newline form.
+ */
 export function escapeText(s: string): string {
   return s
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
     .replace(/\\/g, "\\\\")
     .replace(/;/g, "\\;")
     .replace(/,/g, "\\,")

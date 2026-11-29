@@ -4,7 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/testDb";
 import { createMapRow, createProjectFor } from "../helpers/fixtures";
 import type { DB } from "@/server/db/client";
-import { calendarFeed, project, projectMember, scheduleItem, user } from "@/server/db/schema";
+import { calendarFeed, map, project, projectMember, scheduleItem, user } from "@/server/db/schema";
 import { createAuth } from "@/server/auth/auth";
 import { changeOwnPassword, createActiveUser, resetPassword, setBanned } from "@/server/services/accounts";
 import { issueToken, listTokens, resolveToken } from "@/server/services/apiTokens";
@@ -215,6 +215,18 @@ describe("feedEvents", () => {
     await addItem(p.id, u, { title: "long", startDate: "2020-01-01", endDate: "2030-01-01" });
     const titles = (await feedEvents(db, u, TODAY)).map((e) => e.summary.replace("[창] ", "")).sort();
     expect(titles).toEqual(["far-in", "long", "old-in"]);
+  });
+
+  it("drops the 맵 line when the linked map was moved to another project", async () => {
+    const u = await newUser();
+    const p = await createProjectFor(db, u, "원래팀");
+    const q = await createProjectFor(db, u, "옮긴팀");
+    const m = await createMapRow(db, p.id, u, "옮길 맵");
+    await addItem(p.id, u, { title: "맵 연결", mapId: m.id });
+    expect((await feedEvents(db, u, TODAY, "https://x.test"))[0].description).toContain(`맵: https://x.test/maps/${m.id}`);
+    await db.update(map).set({ projectId: q.id }).where(eq(map.id, m.id));
+    const [e] = await feedEvents(db, u, TODAY, "https://x.test");
+    expect(e.description).toBe("상태: 예정");
   });
 
   it("omits 담당 and 맵 lines when absent and escapes special characters in the output", async () => {
