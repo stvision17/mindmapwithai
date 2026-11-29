@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useMeetingRecorder } from "@/lib/meetings/useMeetingRecorder";
 import { DISCARD_CONFIRM, discardPending } from "@/lib/meetings/discard";
+import { consumeAutostart } from "@/lib/meetings/autostart";
 import { STT_LIVE_OFF_TEXT, mmss, mustGuardLeave, needsRecovery, type LiveStatus } from "@/lib/meetings/view";
 
 const LEAVE_TEXT = "녹음을 보내는 중이에요. 이 페이지를 나가면 녹음이 멈추고, 보내지 못한 부분은 이 기기에 남아요. 나갈까요?";
@@ -20,14 +21,10 @@ export function MeetingRecorderPanel({
   meetingId,
   live,
   limitSec,
-  autoStart,
-  onAutoStarted,
 }: {
   meetingId: string;
   live: LiveStatus;
   limitSec: number;
-  autoStart: boolean;
-  onAutoStarted: () => void;
 }) {
   const r = useMeetingRecorder(meetingId);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -45,15 +42,15 @@ export function MeetingRecorderPanel({
     if (live.remainingSec !== undefined && capturing) syncRemaining(live.remainingSec);
   }, [live.remainingSec, capturing, syncRemaining]);
 
-  // 「녹음 시작」 on the new-meeting page lands here with ?start=1 (same document, so the click still counts)
+  // 「녹음 시작」 on the new-meeting page lands here with a one-shot sessionStorage marker (same document, so
+  // the click still counts); a URL or a reload alone never starts the microphone
   const auto = useRef(false);
   const { start } = r;
   useEffect(() => {
-    if (!autoStart || auto.current || live.status !== "ready") return;
+    if (auto.current || live.status !== "ready") return;
     auto.current = true;
-    onAutoStarted();
-    void start();
-  }, [autoStart, live.status, start, onAutoStarted]);
+    if (consumeAutostart(meetingId)) void start();
+  }, [live.status, start, meetingId]);
 
   // leave-page guard: closing / reloading the tab, and links inside the app
   useEffect(() => {

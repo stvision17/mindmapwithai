@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -72,16 +71,13 @@ export function MeetingView({
   projectName,
   me,
   canModerate,
-  autoStart,
 }: {
   initial: MeetingDetailDto;
   initialStatus: LiveStatus;
   projectName: string;
   me: { id: string; nickname: string; username: string };
   canModerate: boolean;
-  autoStart: boolean;
 }) {
-  const router = useRouter();
   const id = initial.meeting.id;
   const [detail, setDetail] = useState(initial);
   const [live, setLive] = useState<LiveStatus>(initialStatus);
@@ -90,6 +86,7 @@ export function MeetingView({
   const [sttUp, setSttUp] = useState<boolean | null>(null);
   const [tab, setTab] = useState<"transcript" | "map">("transcript");
   const [requestError, setRequestError] = useState<string | null>(null);
+  const [namesSaved, setNamesSaved] = useState(false);
   const wide = useWide();
   const manage = detail.access === "manage";
   const m = detail.meeting;
@@ -147,7 +144,6 @@ export function MeetingView({
     };
   }, [manage, live.status]);
 
-  const dropStartParam = useCallback(() => router.replace(`/meetings/${id}`, { scroll: false }), [router, id]);
 
   async function requestTranscription() {
     setRequestError(null);
@@ -177,12 +173,19 @@ export function MeetingView({
       <ReportPanel interim={interim} final={detail.report?.final ?? null} />
       {isDone && hasFinal && (
         <SpeakerNamer<MeetingDetailDto>
+          // picks reset when the names change elsewhere or a re-run brings new final segments
+          key={`${JSON.stringify(m.speakerMap)}:${transcript.segments.find((g) => g.kind === "final")?.id ?? ""}`}
           meetingId={id}
           segments={transcript.segments}
           attendees={detail.attendees}
           speakerMap={m.speakerMap}
           canEdit={manage}
-          onDetail={applyDetail}
+          onDetail={(d) => {
+            applyDetail(d);
+            setNamesSaved(true);
+          }}
+          saved={namesSaved}
+          onEdit={() => setNamesSaved(false)}
         />
       )}
       {detail.report?.review && detail.report.review.length > 0 && (
@@ -251,7 +254,7 @@ export function MeetingView({
       )}
 
       {recordingHere && (
-        <MeetingRecorderPanel meetingId={id} live={live} limitSec={m.limitSec} autoStart={autoStart} onAutoStarted={dropStartParam} />
+        <MeetingRecorderPanel meetingId={id} live={live} limitSec={m.limitSec} />
       )}
       {showUpload && (
         <UploadPanel

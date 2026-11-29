@@ -18,6 +18,8 @@ export function SpeakerNamer<D>({
   speakerMap,
   canEdit,
   onDetail,
+  saved = false,
+  onEdit,
 }: {
   meetingId: string;
   segments: SegmentDto[];
@@ -25,10 +27,13 @@ export function SpeakerNamer<D>({
   speakerMap: Record<string, string>;
   canEdit: boolean;
   onDetail: (d: D) => void;
+  /** 「저장했어요」 (kept by the parent: a save changes the speaker map, which remounts this component). */
+  saved?: boolean;
+  onEdit?: () => void;
 }) {
   const speakers = speakerSamples(segments);
   const [pick, setPick] = useState<Record<string, string>>(() => ({ ...speakerMap }));
-  const [state, setState] = useState<{ busy?: boolean; error?: string; saved?: boolean }>({});
+  const [state, setState] = useState<{ busy?: boolean; error?: string }>({});
   const [playing, setPlaying] = useState<number | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
   if (!speakers.length) return null;
@@ -56,8 +61,8 @@ export function SpeakerNamer<D>({
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) return setState({ error: (body as { message?: string } | null)?.message ?? "저장하지 못했어요" });
+      setState({});
       onDetail(body as D);
-      setState({ saved: true });
     } catch {
       setState({ error: "네트워크 오류로 저장하지 못했어요" });
     }
@@ -97,6 +102,7 @@ export function SpeakerNamer<D>({
                   const v = e.target.value;
                   setPick((p) => ({ ...p, [String(s.speaker)]: v }));
                   setState({});
+                  onEdit?.();
                 }}
                 className="min-w-0 flex-1 basis-40"
               >
@@ -116,7 +122,7 @@ export function SpeakerNamer<D>({
           )}
           {canEdit && (
             <div className="flex items-center justify-end gap-3 pt-1">
-              {state.saved && (
+              {saved && (
                 <span role="status" className="text-sm text-muted-foreground">
                   저장했어요
                 </span>

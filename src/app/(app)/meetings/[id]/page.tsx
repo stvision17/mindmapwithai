@@ -13,7 +13,7 @@ import type { LiveStatus } from "@/lib/meetings/view";
 export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "회의" };
 
-export default async function MeetingPage({ params, searchParams }: PageProps<"/meetings/[id]">) {
+export default async function MeetingPage({ params }: PageProps<"/meetings/[id]">) {
   if (!meetingsEnabled()) notFound();
   const me = await requireUser(await headers());
   const { id } = await params;
@@ -38,7 +38,6 @@ export default async function MeetingPage({ params, searchParams }: PageProps<"/
     ...(ev?.type === "status" && ev.deviceConnected !== undefined ? { deviceConnected: ev.deviceConnected } : {}),
     ...(ev?.type === "status" && ev.remainingSec !== undefined ? { remainingSec: ev.remainingSec } : {}),
   };
-  const sp = await searchParams;
   const initial = JSON.parse(JSON.stringify(detail)) as MeetingDetailDto;
   return (
     <MeetingView
@@ -48,7 +47,6 @@ export default async function MeetingPage({ params, searchParams }: PageProps<"/
       projectName={project?.isPersonal ? "개인 프로젝트" : (project?.name ?? "")}
       me={{ id: me.id, nickname: me.nickname, username: me.username }}
       canModerate={me.role === "admin" || role === "owner"}
-      autoStart={sp.start === "1" && detail.access === "manage"}
     />
   );
 }

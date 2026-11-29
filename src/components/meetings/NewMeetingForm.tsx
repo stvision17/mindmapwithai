@@ -6,6 +6,7 @@ import { Mic, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { markAutostart } from "@/lib/meetings/autostart";
 
 type Project = { id: string; name: string; members: { userId: string; name: string }[] };
 
@@ -65,7 +66,9 @@ export function NewMeetingForm({
         setBusy(null);
         return setError(body?.message ?? "회의를 만들지 못했어요");
       }
-      router.push(`/meetings/${body.meeting.id}${source === "live" ? "?start=1" : ""}`);
+      // the meeting page starts recording only with this one-shot marker (never from the URL)
+      if (source === "live") markAutostart(body.meeting.id);
+      router.push(`/meetings/${body.meeting.id}`);
     } catch {
       setBusy(null);
       setError("네트워크 오류로 회의를 만들지 못했어요");

@@ -1162,12 +1162,13 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, embedded
     let moves: CommentMove[] = [];
     // a meeting-map W on a short leaf answers for the leaf's parent (Task 7c): apply there
     const nodeId = (a.kind === "organize" || a.kind === "split") && a.targetId ? a.targetId : picked;
+    // the target was deleted meanwhile (a peer, or the AI refresh): nothing to apply, nothing to select
+    if ((a.kind === "organize" || a.kind === "split") && !findInTree(getTree(doc), nodeId)) return showToast("정리할 가지가 지워졌어요");
     const ok = run(() => {
       if (a.kind === "expand") {
         if (live.current.index.get(nodeId)?.node.collapsed) updateNode(doc, nodeId, { collapsed: false });
         applyExpand(doc, nodeId, a.ideas);
       } else if (a.kind === "organize" || a.kind === "split") {
-        if (!findInTree(getTree(doc), nodeId)) return; // the target was deleted meanwhile
         applyOrganizePart(nodeId, a);
       } else if (a.kind === "batch") {
         // Several nodes, one transaction (one undo step). A node a peer deleted meanwhile is

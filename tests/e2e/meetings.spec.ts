@@ -324,6 +324,21 @@ test.describe("meeting pages", () => {
     await expect(page.getByTestId("pending-uploads")).toHaveCount(0);
   });
 
+  test("a URL alone never starts recording (?start=1 on a cold load)", async ({ page }) => {
+    test.skip(portrait(), "recording runs on desktop and tablet-landscape");
+    await login(page, E2E_USERS.alice);
+    const projectId = await newProject(page, "주소회의");
+    const id = await newMeeting(page, projectId, "주소 회의");
+    await page.goto(`/meetings/${id}?start=1`);
+    await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+    await expect(page.getByRole("button", { name: "녹음 시작" })).toBeVisible();
+    await page.waitForTimeout(1500);
+    await expect(page.getByTestId("record-bar")).toHaveCount(0);
+    await expect(status(page)).toHaveAttribute("data-status", "ready");
+    const detail = await (await page.request.get(`/api/meetings/${id}`)).json();
+    expect(detail.meeting.status).toBe("ready");
+  });
+
   test("narrow screens switch between 받아쓰기 and 맵", async ({ page }) => {
     test.skip(test.info().project.name !== "tablet-portrait", "the tabs are for narrow screens");
     await login(page, E2E_USERS.alice);
