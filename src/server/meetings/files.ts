@@ -7,6 +7,7 @@ import { Readable, Transform } from "node:stream";
 import type { ReadableStream as NodeWebStream } from "node:stream/web";
 import { pipeline } from "node:stream/promises";
 import { AppError } from "@/server/errors";
+import { tooLargeMessage } from "@/lib/meetings/limits";
 
 /** PCM16LE, 16 kHz, mono: 32 000 bytes per second. */
 export const BYTES_PER_SEC = 32_000;
@@ -252,7 +253,7 @@ export async function storeUploadPart(
   limits: { expectedBytes: number; maxPartBytes: number; maxTotalBytes: number },
 ): Promise<number> {
   const dir = uploadDir(id);
-  const tooLarge = () => new AppError("TOO_LARGE", "파일이 너무 커요 (최대 1GB)");
+  const tooLarge = () => new AppError("TOO_LARGE", tooLargeMessage(limits.maxTotalBytes));
   const others = await withUploadLock(id, async () => {
     const old = await readUploadMeta(id);
     if (old && !sameUpload(old, meta)) await clearUpload(id); // another file: start fresh

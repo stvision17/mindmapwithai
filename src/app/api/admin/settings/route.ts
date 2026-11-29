@@ -1,30 +1,51 @@
 import { requireAdmin } from "@/server/auth/session";
 import { errorResponse, readJson } from "@/server/api";
+import type { DB } from "@/server/db/client";
 import { AppError } from "@/server/errors";
 import { getRuntime } from "@/server/runtime";
 import { AI_MONTHLY_LIMIT_KEY, getAiMonthlyLimit, setSetting } from "@/server/services/settings";
+import { meetingsEnabled } from "@/server/meetings/flag";
+import { meetingSettings, saveMeetingSettings, validateMeetingSettings, type MeetingSettings } from "@/server/meetings/service";
 
 export const dynamic = "force-dynamic";
+
+/** `meeting` (all meeting.* settings) only while meetings are enabled: the admin page shows that section from it. */
+async function current(db: DB) {
+  const aiMonthlyLimit = await getAiMonthlyLimit(db);
+  return meetingsEnabled() ? { aiMonthlyLimit, meeting: await meetingSettings(db) } : { aiMonthlyLimit };
+}
 
 export async function GET(req: Request) {
   try {
     await requireAdmin(req.headers);
-    return Response.json({ aiMonthlyLimit: await getAiMonthlyLimit(getRuntime().db) });
+    return Response.json(await current(getRuntime().db));
   } catch (e) {
     return errorResponse(e);
   }
 }
 
+/**
+ * Body: `{ aiMonthlyLimit?, meeting?: Partial<MeetingSettings> }`. Every value is checked before anything is written,
+ * so a rejected request changes nothing. Meeting keys are refused while meetings are off.
+ */
 export async function PUT(req: Request) {
   try {
     await requireAdmin(req.headers);
+    const db = getRuntime().db;
     const b = await readJson(req);
+    if (b.aiMonthlyLimit === undefined && b.meeting === undefined) throw new AppError("VALIDATION", "바꿀 설정이 없습니다");
     const n = b.aiMonthlyLimit;
-    if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 1_000_000) {
+    if (n !== undefined && (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 1_000_000)) {
       throw new AppError("VALIDATION", "월 한도는 0 이상의 정수여야 합니다");
     }
-    await setSetting(getRuntime().db, AI_MONTHLY_LIMIT_KEY, n);
-    return Response.json({ aiMonthlyLimit: n });
+    let meetingValues: Partial<MeetingSettings> = {};
+    if (b.meeting !== undefined) {
+      if (!meetingsEnabled()) throw new AppError("VALIDATION", "회의 기능이 꺼져 있습니다");
+      meetingValues = validateMeetingSettings(b.meeting, await meetingSettings(db));
+    }
+    if (n !== undefined) await setSetting(db, AI_MONTHLY_LIMIT_KEY, n);
+    await saveMeetingSettings(db, meetingValues);
+    return Response.json(await current(db));
   } catch (e) {
     return errorResponse(e);
   }

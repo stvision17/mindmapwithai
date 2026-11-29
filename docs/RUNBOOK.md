@@ -59,6 +59,12 @@
 | `SIGNUP_RATE_LIMIT_MAX` / `SIGNUP_RATE_LIMIT_WINDOW_MIN` | 아니오 | 가입 신청 제한. 기본 IP당 **60분에 5회**. 넘으면 429 "가입 신청이 너무 많습니다" |
 | `SIGNUP_PENDING_MAX` | 아니오 | 승인 대기 계정이 이 수(기본 **50**) 이상이면 초대 없는 새 가입 신청을 받지 않는다. 대기 계정을 승인·정리하면 다시 열린다. 초대 링크 가입은 영향 없음 |
 | `AI_FAKE` | 아니오 | 운영에서는 **넣지 않는다** (테스트 전용) |
+| `MEETINGS_ENABLED` | 아니오 | 회의록 기능. **`1`일 때만 켜진다.** 14장 체크리스트를 마치기 전에는 넣지 않거나 `0`으로 둔다(꺼져 있으면 회의 화면·API는 404, `/meeting-audio` 연결은 거절) |
+| `STT_URL` | 아니오 | STT 서비스 주소. 기본 `http://127.0.0.1:9095`(같은 PC). 바꿀 일이 없으면 넣지 않는다 |
+| `STT_SECRET` | 회의록을 켤 때 예 | 웹 서버와 STT 서비스가 공유하는 비밀값. 웹 서버가 `X-STT-Key` 헤더로 보내고, STT 서비스는 이 값이 설정돼 있으면 헤더 없는 요청을 거절한다. **두 프로세스에 같은 값**(13장). 영문·숫자만(예: 64자리 16진수) |
+| `MEETING_DIR` | 아니오 | 녹음·조각·업로드 저장 폴더. 기본 `runtime/meetings`(앱 폴더 기준). 디스크 여유와 백업은 13장 |
+| `FFMPEG_PATH` | 아니오 | `ffmpeg.exe` 전체 경로(PATH에서 못 찾을 때). 웹 서버(업로드 변환·녹음 합치기)와 STT 서비스가 함께 쓴다 |
+| `STT_FAKE` / `MEETING_INTERIM_SEC` | 아니오 | 운영에서는 **넣지 않는다** (e2e 전용. `STT_FAKE=1`은 가짜 STT를 쓰고 회의록도 켠다) |
 
 키 목록만 확인(값 숨김): Git Bash에서 `sed 's/=.*/=…/' .env.prod`
 
@@ -95,7 +101,7 @@ cd E:\webServer\StvisionMindmap
 
 (탐색기에서 `start-prod.cmd`를 더블클릭해도 된다. `npm run start:prod`도 같은 파일을 부르지만 npm이 중간에 끼므로 권장하지 않는다.)
 
-- 확인: 이 PC에서 `http://localhost:9094/api/health` → `{"ok":true}`, 외부(LTE)에서 `https://stvision.synology.me:9094` 로그인·실시간 편집.
+- 확인: 이 PC에서 `http://localhost:9094/api/health` → `{"ok":true,"stt":false}`(`stt`는 회의록을 켰을 때만 STT 서비스 응답 여부, 13장), 외부(LTE)에서 `https://stvision.synology.me:9094` 로그인·실시간 편집.
 - `start-prod.cmd`는 `NODE_ENV=production`, `ENV_FILE=.env.prod`를 설정하고 `node --import tsx server.ts`를 npm·cross-env 없이 직접 실행한다. cross-env는 Ctrl+C 때 자식 서버를 강제 종료(TerminateProcess)해 저장 절차가 실행되지 않으므로 운영 시작 경로에서 뺐다. 이 창의 Ctrl+C·Ctrl+Break·창 닫기가 서버 프로세스에 직접 전달된다.
 - 시작 로그에 `> trusted proxies (...): 192.168.0.10`이 찍힌다. `WARNING: ignored invalid TRUSTED_PROXY_IPS entries`가 보이면 `.env.prod`의 값을 IP 주소만으로 고친다(호스트 이름·CIDR 불가).
 - **종료는 `start-prod.cmd`를 실행한 그 창에서 Ctrl+C (또는 Ctrl+Break)** — `> shutdown complete`가 보여야 정상이다. 서버는 새 접속을 받지 않고, 실시간 편집 중 아직 저장되지 않은 내용(최대 약 2~10초분)을 DB에 저장한 뒤 DB 연결을 닫고 `> shutdown complete`를 출력하고 끝난다. 8초 안에 끝나지 않으면 강제 종료한다(종료 코드 1, 로그에 `forcing exit`).
@@ -240,3 +246,111 @@ npm.cmd run build
 - [ ] NAS 역방향 프록시 WebSocket 헤더, 방화벽 9094 = 192.168.0.10만
 - [ ] 업로드 폴더 백업 예약(6장)
 - [ ] ServerTray 등록 여부 결정(5장)
+
+## 13. 회의록과 STT 서비스 (`MEETINGS_ENABLED`)
+
+회의록은 **기본으로 꺼져 있다**(dark). 켜기 전에 14장 체크리스트를 모두 마친다. 이 장은 켤 때와 켠 뒤의 운영 절차다.
+
+### 구성
+
+```
+브라우저 ──https──▶ NAS 역방향 프록시 ──▶ 앱 PC :9094  node server.ts
+                     (/collab, /meeting-audio WebSocket)      │ HTTP + WS, 헤더 X-STT-Key
+                                                              ▼
+                                         앱 PC 127.0.0.1:9095  stt\start-stt.cmd (Python, GPU)
+```
+
+- STT 서비스는 **같은 PC의 루프백(127.0.0.1:9095)에서만** 듣는다. 방화벽 규칙은 필요 없다. 브라우저가 직접 붙지 않는다(`Origin` 헤더가 있는 요청은 항상 거절).
+- 녹음 파일: `MEETING_DIR`(기본 `E:\webServer\StvisionMindmap\runtime\meetings\`).
+- 회의 AI는 시스템 사용자 **`meeting-ai`**(마이그레이션 0006이 만듦, 정지 상태, 로그인 불가)로 맵을 고친다. **이 사용자를 지우거나 정지를 풀지 않는다** — 지우면 회의 맵 쓰기가 실패하고, 정지를 풀면 로그인할 수 있는 계정이 된다. AI 사용량은 회의를 만든 사람에게 잡힌다.
+
+### `.env.prod`에 넣을 값 (이 문서에는 값을 적지 않는다)
+
+- `MEETINGS_ENABLED=1` — 체크리스트를 마친 뒤에만.
+- `STT_SECRET=<64자리 16진수 등 영문·숫자>` — 새로 만든다(예: PowerShell `-join ((1..32) | % { '{0:x2}' -f (Get-Random -Max 256) })`).
+- `FFMPEG_PATH=<ffmpeg.exe 전체 경로>` — `where.exe ffmpeg`로 찾을 수 없을 때만.
+- `MEETING_DIR` — 기본 폴더가 아닌 다른 디스크를 쓸 때만.
+- `STT_URL` — 넣지 않는다(기본값).
+
+### STT 서비스 시작
+
+1. **STT 먼저, 웹 서버는 그다음.** 웹 서버가 먼저 떠도 동작은 하지만, STT가 뜨기 전에 끝난 회의는 "대기 중 — 음성 인식 PC가 꺼져 있어요"로 기다렸다가 STT가 뜨면 처리된다.
+2. 새 터미널 창을 열고 제목을 붙인다: `title mindmap stt`
+3. 실행:
+   ```powershell
+   cd E:\webServer\StvisionMindmap\stt
+   .\start-stt.cmd
+   ```
+   - 처음 실행하면 `stt\.venv`를 만들고 패키지를 설치한다(수 분). CUDA 확인에 실패하면 `torch has no CUDA` 메시지를 내고 끝난다 → `requirements.txt` 안내대로 cu128 torch를 다시 설치.
+   - `start-stt.cmd`는 `STT_SECRET`·`FFMPEG_PATH`를 **그 창의 환경변수에 없으면 `..\.env.prod`에서 읽는다.** 그래서 웹 서버와 같은 값이 자동으로 쓰인다(다른 파일을 쓰려면 `STT_ENV_FILE`). `.env.prod`의 그 두 줄은 `키=값` 형식, 따옴표·공백 없이 쓴다.
+   - `WARNING: STT_SECRET is not set`이 보이면 `.env.prod`에 `STT_SECRET`이 없는 것이다 — 회의록을 켠 상태로 두지 않는다.
+4. 확인: 이 PC에서 `curl.exe -s -H "X-STT-Key: <값>" http://127.0.0.1:9095/health`, 웹 서버의 `http://localhost:9094/api/health` → `{"ok":true,"stt":true}` (회의록이 꺼져 있으면 `stt`는 항상 `false`, 결과는 약 10초 캐시).
+5. 종료: 그 창에서 Ctrl+C. 처리 중이던 받아쓰기는 웹 서버가 STT가 다시 뜬 뒤 다시 보낸다.
+
+### ffmpeg
+
+- 웹 서버(업로드 변환, 녹음 조각 합치기)와 STT 서비스 모두 ffmpeg가 필요하다. 설치 후 `where.exe ffmpeg` 또는 `ffmpeg -version`으로 확인. PATH에 없으면 `.env.prod`에 `FFMPEG_PATH`.
+
+### NAS 역방향 프록시
+
+- 녹음은 `wss://…/meeting-audio`로 들어온다. **`/collab`과 같은 WebSocket 헤더(`Upgrade`, `Connection`)가 `/meeting-audio`에도 적용**돼야 한다(규칙이 경로별이면 추가, 전체 규칙이면 그대로). 안 되면 녹음 화면이 "연결 중"에 머문다.
+- 녹음 파일 올리기는 5MB 조각으로 보내므로 본문 크기 제한은 이미지 업로드와 같은 수준이면 된다.
+
+### 관리자 설정 (`/admin/settings` → 회의)
+
+- 회의록이 켜져 있을 때만 보인다. 기본 녹음 시간, 연장 단위, 종료 예고, 최대 녹음 시간, 동시 녹음 수, **1인 월 회의 시간(0 = 제한 없음)**, 중간 정리 주기, 업로드 최대 길이·크기, 음성 인식 모델.
+- 업로드 안내·오류 문구("○시간, ○GB까지")는 이 설정값에서 만들어진다.
+- 최종 보고서는 회의당 최대 5번 만든다(비용 상한). 한도(AI_LIMIT)·크레딧 소진(AI_EXHAUSTED)처럼 **모델에 닿지 않은 실패는 횟수에서 빼 준다.** 서버 재시작으로 끊긴 시도는 돌려주지 않는다(과금됐는지 알 수 없어서).
+
+### 백업
+
+- `MEETING_DIR` 아래 회의별 폴더(`audio.wav`, 조각)가 녹음 원본이다. 6장 업로드 폴더와 같은 방식으로 NAS에 복사한다(예: `robocopy <MEETING_DIR> \\192.168.0.10\backup\mindmap\meetings /E /XO …`). `audio.wav`는 1시간에 약 115MB(16kHz 16bit 모노)이고, 실시간 녹음은 조각(`chunks\*.pcm`)도 같은 크기로 남아 **1시간에 약 230MB** — 디스크 여유를 주기적으로 본다(Opus 압축은 2C 계획).
+- 받아쓰기·보고서는 DB에 있으므로 DB 덤프로 백업된다.
+
+### 문제 해결
+
+| 증상 | 확인할 것 |
+|---|---|
+| 회의 화면이 404 | `MEETINGS_ENABLED=1`이 `.env.prod`에 있고 웹 서버를 다시 시작했는지 |
+| "대기 중 — 음성 인식 PC가 꺼져 있어요" | `mindmap stt` 창이 살아 있는지, `/api/health`의 `stt` |
+| STT 로그에 401/403 | 두 프로세스의 `STT_SECRET`이 다르다 → `.env.prod` 값 확인 후 둘 다 재시작 |
+| 녹음 화면 "연결 중"에서 멈춤 | NAS의 `/meeting-audio` WebSocket 헤더 |
+| 업로드 "변환할 수 없어요" | ffmpeg 설치·`FFMPEG_PATH` |
+| 실시간 받아쓰기가 늦다 | 같은 GPU를 다른 프로그램(예: WanGP)이 쓰고 있지 않은지 |
+
+## 14. Meetings launch checklist (회의록 켜기 전 — `MEETINGS_ENABLED=1` 전에 모두 확인)
+
+배포(코드 반영)는 회의록이 꺼진 채로 해도 된다. 아래는 **운영에서 `MEETINGS_ENABLED=1`을 넣기 전에** 확인할 항목이다. 배포·켜기는 사용자 승인 후에만 한다.
+
+**배포 순서**
+- [ ] 그날 DB 덤프가 있는지 확인 → 서버 종료 → `npm.cmd ci` → **`npm.cmd run db:migrate:prod`**(0006 `meeting-ai` 사용자·맵 키, 0007 최종 보고서 횟수 — **새 코드를 띄우기 전에** 적용) → `npm.cmd run build` → 시작
+- [ ] 이전 0007을 적용했던 개발·e2e DB는 새로 만든다(0007이 다시 생성됨)
+- [ ] `meeting-ai` 사용자가 DB에 있고 정지 상태인지(`/admin/users`에서 지우거나 정지 해제하지 않기)
+
+**STT PC (이 PC)**
+- [ ] STT 서비스 설치(`stt\start-stt.cmd` 첫 실행) 성공, `torch ... cuda True`
+- [ ] STT를 상시 실행 방식으로 등록(별도 창 `mindmap stt` 또는 ServerTray/작업 스케줄러 — 결정 필요), 웹 서버보다 먼저 시작
+- [ ] `.env.prod`에 `STT_SECRET` 설정, STT 시작 로그에 `STT_SECRET is not set` 경고 없음, `/api/health` → `"stt":true`
+- [ ] GPU 공유: 다른 GPU 작업(WanGP 등)이 돌 때 실시간 받아쓰기 지연 확인. large-v3 로드 전 VRAM 확인(부족하면 turbo로 대체되는지 `/health`에서)
+- [ ] ffmpeg 설치(`ffmpeg -version`), 필요하면 `FFMPEG_PATH`
+
+**실제 API·실제 Postgres 스모크 (가짜 STT/AI로는 검증되지 않은 것)**
+- [ ] 긴 회의(1시간 이상) 실제 녹음 → 실제 STT 전체 받아쓰기(`run_job`)와 실제 Anthropic API 최종 보고서. **큐 막힘 시간**(최종 보고서가 도는 동안 다음 회의가 기다리는 시간, 최악 부분당 약 10분)을 재고, 최종 호출 제한 시간 **300초**(`FINAL_TIMEOUT_MS`, 재시도 1회)가 맞는지 조정
+- [ ] 실제 PostgreSQL에서 화자 이름 바꾸기와 최종 보고서 저장(`saveFinal`의 행 잠금)이 겹칠 때 새 보고서가 덮어써지지 않는지(테스트는 PGlite)
+- [ ] 화자 수 추정: 혼자 녹음한 메모가 화자 2명으로 나뉘면 이름 붙이기로 합칠 수 있는지(R3/R11)
+
+**비용**
+- [ ] 회의 AI 예산을 따로 둘지 결정(지금은 회의를 만든 사람의 월 AI 한도·전체 예산을 같이 씀). `/admin/ai`에서 첫 몇 회의의 비용 확인
+- [ ] `/admin/settings` → 회의: 1인 월 회의 시간(기본 600분, 0 = 제한 없음), 동시 녹음 수(기본 3) 확인
+
+**저장소**
+- [ ] `MEETING_DIR` 디스크 여유(실시간 녹음 1시간 ≈ 230MB(wav + 조각), 업로드는 변환 뒤 원본 삭제로 ≈ 115MB), NAS 백업 예약(13장)
+
+**네트워크**
+- [ ] NAS 역방향 프록시에서 `/meeting-audio` WebSocket 허용(`/collab`과 같게). 외부(LTE)에서 녹음 → 받아쓰기 확인
+- [ ] 외부에서 큰 녹음 파일(수백 MB) 업로드가 NAS를 거쳐 끝까지 가는지(조각 5MB)
+
+**화면·기타**
+- [ ] 회의 → 한글(.hwpx) 내보내기를 실제 한글에서 열어 확인(11장과 같은 이유로 미검증)
+- [ ] 마이크 권한 거부·탭 두 개·네트워크 끊김 후 재연결에서 녹음 조각이 사라지지 않는지 실제 기기(태블릿 포함)에서 한 번
+- [ ] 위 항목을 마친 뒤 `.env.prod`에 `MEETINGS_ENABLED=1` → 웹 서버 재시작 → `/api/health` `"stt":true`, 짧은 회의 하나로 녹음·받아쓰기·보고서·맵 확인

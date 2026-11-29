@@ -534,6 +534,16 @@ describe("meeting audio socket", () => {
     expect(await c.closed).toEqual({ code: 4429, reason: "MONTHLY_LIMIT" });
   });
 
+  it("monthly limit 0 means unlimited (R14): 10,000 minutes used still starts recording", async () => {
+    await setSetting(db, "meeting.monthlyMinutesPerUser", 0);
+    const used = await newMeeting("earlier");
+    await db.update(meeting).set({ status: "done", durationMs: 10_000 * 60_000, createdAt: new Date(clock) }).where(eq(meeting.id, used));
+    await start();
+    const c = await connect(await newMeeting());
+    const h = await c.waitMsg((m) => m.type === "hello");
+    expect(h).toMatchObject({ type: "hello", mode: "recording" });
+  });
+
   it("hello and the audio token tell the recorder the next seq; ended carries lastSeq and missing", async () => {
     await start();
     const id = await newMeeting();

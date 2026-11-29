@@ -5,7 +5,7 @@ import { meeting, meetingAttendee, meetingReport, meetingSegment, projectMember,
 import { canCreateMapInProject } from "@/server/authz/permissions";
 import { AppError } from "@/server/errors";
 import { getActiveProject, getProjectRole, type ProjectRole } from "@/server/services/projects";
-import { getSetting } from "@/server/services/settings";
+import { getSetting, setSetting } from "@/server/services/settings";
 import { getRuntime } from "@/server/runtime";
 import { publish, type SegmentDto } from "./events";
 import { hasAssembledAudio, removeMeetingFiles } from "./files";
@@ -56,16 +56,38 @@ const SETTING_DEFAULTS: MeetingSettings = {
   sttModel: "large-v3-turbo",
 };
 
+export const STT_MODELS = ["large-v3-turbo", "large-v3"] as const;
+
+/**
+ * Read-side sanity bounds: a stored value outside them is clamped, a non-number falls back to the default. Wider
+ * than the admin ranges below (tests and older rows may hold smaller values); the admin route enforces those.
+ * `monthlyMinutesPerUser` 0 means "no limit" (R14), so its lower bound is 0.
+ */
 const RANGES: Record<string, [number, number]> = {
   maxMinutes: [1, 720],
   extendMinutes: [1, 120],
   warnBeforeMinutes: [1, 60],
   hardCapMinutes: [1, 720],
   maxConcurrent: [1, 10],
-  monthlyMinutesPerUser: [1, 100000],
+  monthlyMinutesPerUser: [0, 100000],
   interimMinutes: [1, 60],
   uploadMaxMinutes: [1, 720],
   uploadMaxBytes: [1024 * 1024, 10 * 1024 * 1024 * 1024],
+};
+
+type NumericSetting = Exclude<keyof MeetingSettings, "sttModel">;
+
+/** What an administrator may set (PUT /api/admin/settings), inclusive integer ranges. */
+export const MEETING_SETTING_LIMITS: Record<NumericSetting, [number, number]> = {
+  maxMinutes: [10, 180],
+  extendMinutes: [5, 60],
+  warnBeforeMinutes: [1, 15],
+  hardCapMinutes: [60, 600],
+  maxConcurrent: [1, 6],
+  monthlyMinutesPerUser: [0, 100000],
+  interimMinutes: [1, 30],
+  uploadMaxMinutes: [10, 600],
+  uploadMaxBytes: [10 * 1024 * 1024, 4 * 1024 * 1024 * 1024],
 };
 
 /** All `meeting.*` admin settings, each falling back to its default. */
@@ -78,11 +100,47 @@ export async function meetingSettings(db: DB): Promise<MeetingSettings> {
     const d = SETTING_DEFAULTS[k];
     if (typeof d === "number") {
       const [lo, hi] = RANGES[k];
-      out[k] = typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.min(hi, Math.max(lo, Math.round(v))) : d;
+      out[k] = typeof v === "number" && Number.isFinite(v) && v >= lo ? Math.min(hi, Math.round(v)) : d;
     } else out[k] = typeof v === "string" ? v : d;
   });
-  if (out.sttModel !== "large-v3-turbo" && out.sttModel !== "large-v3") out.sttModel = SETTING_DEFAULTS.sttModel;
+  if (!(STT_MODELS as readonly unknown[]).includes(out.sttModel)) out.sttModel = SETTING_DEFAULTS.sttModel;
   return out as MeetingSettings;
+}
+
+/**
+ * Checks an admin's partial update against MEETING_SETTING_LIMITS (integers only, known keys only) and the
+ * combined result (the hard cap may not be below the recording length). Throws VALIDATION; writes nothing.
+ */
+export function validateMeetingSettings(input: unknown, current: MeetingSettings): Partial<MeetingSettings> {
+  const bad = (msg: string) => new AppError("VALIDATION", msg);
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw bad("회의 설정 형식이 올바르지 않습니다");
+  const out: Partial<MeetingSettings> = {};
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    if (k === "sttModel") {
+      if (!(STT_MODELS as readonly unknown[]).includes(v)) throw bad("음성 인식 모델이 올바르지 않습니다");
+      out.sttModel = v as MeetingSettings["sttModel"];
+      continue;
+    }
+    const range = (MEETING_SETTING_LIMITS as Record<string, [number, number] | undefined>)[k];
+    if (!range) throw bad(`알 수 없는 회의 설정입니다: ${k.slice(0, 40)}`);
+    const [lo, hi] = range;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < lo || v > hi) {
+      throw bad(`${k} 값은 ${lo}~${hi} 사이의 정수여야 합니다`);
+    }
+    out[k as NumericSetting] = v;
+  }
+  const merged = { ...current, ...out };
+  if (merged.hardCapMinutes < merged.maxMinutes) throw bad("최대 녹음 시간은 기본 녹음 시간보다 짧을 수 없습니다");
+  return out;
+}
+
+/** Writes a validated partial update (one transaction). */
+export async function saveMeetingSettings(db: DB, values: Partial<MeetingSettings>): Promise<void> {
+  const entries = Object.entries(values);
+  if (!entries.length) return;
+  await db.transaction(async (tx) => {
+    for (const [k, v] of entries) await setSetting(tx as unknown as DB, `meeting.${k}`, v);
+  });
 }
 
 type Who = Pick<SessionUser, "id" | "role">;
@@ -410,4 +468,15 @@ export async function monthlyMinutesUsed(db: DB, userId: string, now: Date): Pro
     .from(meeting)
     .where(and(eq(meeting.createdBy, userId), gte(meeting.createdAt, from), lt(meeting.createdAt, to)));
   return Math.round((r?.ms ?? 0) / 60000);
+}
+
+/**
+ * Whether starting (addMinutes 0: the limit must not be used up yet) or adding a recording of `addMinutes` (it must
+ * fit) goes over `meeting.monthlyMinutesPerUser`. A limit of 0 means no limit (R14): never reached.
+ */
+export async function monthlyLimitReached(db: DB, userId: string, now: Date, addMinutes: number): Promise<boolean> {
+  const { monthlyMinutesPerUser: limit } = await meetingSettings(db);
+  if (limit === 0) return false;
+  const used = await monthlyMinutesUsed(db, userId, now);
+  return addMinutes > 0 ? used + addMinutes > limit : used >= limit;
 }

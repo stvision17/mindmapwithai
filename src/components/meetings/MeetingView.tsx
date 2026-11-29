@@ -22,6 +22,7 @@ import { ReportPanel } from "./ReportPanel";
 import { ReviewList } from "./ReviewList";
 import { SpeakerNamer } from "./SpeakerNamer";
 import { UploadPanel } from "./UploadPanel";
+import type { UploadLimits } from "@/lib/meetings/limits";
 import { MeetingRecorderPanel } from "./RecordBar";
 import { MeetingMapPane } from "./MeetingMapPane";
 
@@ -71,8 +72,10 @@ export function MeetingView({
   projectName,
   me,
   canModerate,
+  uploadLimits,
 }: {
   initial: MeetingDetailDto;
+  uploadLimits: UploadLimits;
   initialStatus: LiveStatus;
   projectName: string;
   me: { id: string; nickname: string; username: string };
@@ -131,18 +134,26 @@ export function MeetingView({
     return () => es.close();
   }, [id, refetch]);
 
-  // warms the STT model for people who can record, and tells whether the STT PC is up (「받아쓰기 요청」)
+  // asks whether the STT PC is up (「받아쓰기 요청」 on done / failed) and, for a live meeting that is ready or
+  // recording, has the server warm the STT model; other states never ask. A refused answer (429) keeps the last value.
+  const asksStt = manage && (live.status === "ready" || live.status === "recording" || live.status === "done" || live.status === "failed");
   useEffect(() => {
-    if (!manage) return;
+    if (!asksStt) return;
     let alive = true;
-    fetch("/api/meetings/warm", { method: "POST" })
+    fetch("/api/meetings/warm", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ meetingId: id }),
+    })
       .then((r) => (r.ok ? r.json() : null))
-      .then((b: { sttUp?: boolean } | null) => alive && setSttUp(b?.sttUp ?? null))
-      .catch(() => alive && setSttUp(null));
+      .then((b: { sttUp?: boolean } | null) => {
+        if (alive && typeof b?.sttUp === "boolean") setSttUp(b.sttUp);
+      })
+      .catch(() => {});
     return () => {
       alive = false;
     };
-  }, [manage, live.status]);
+  }, [asksStt, id, live.status]);
 
 
   async function requestTranscription() {
@@ -259,6 +270,7 @@ export function MeetingView({
       {showUpload && (
         <UploadPanel
           meetingId={id}
+          limits={uploadLimits}
           status={live.status}
           onUploaded={() => setLive((s) => (s.status === "ready" || s.status === "uploading" ? { ...s, status: "queued", progress: 0 } : s))}
           readStatus={async () => (await refetch())?.meeting.status ?? null}

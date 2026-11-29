@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTOSTART_KEY, consumeAutostart, markAutostart } from "@/lib/meetings/autostart";
+import { AUTOSTART_KEY, AUTOSTART_MAX_AGE_MS, consumeAutostart, markAutostart } from "@/lib/meetings/autostart";
 
 function memStorage(): Storage {
   const m = new Map<string, string>();
@@ -18,10 +18,26 @@ function memStorage(): Storage {
 describe("one-shot recording autostart marker", () => {
   it("starts only once, for the meeting the new-meeting page just created", () => {
     const s = memStorage();
-    markAutostart("m1", s);
-    expect(s.getItem(AUTOSTART_KEY)).toBe("m1");
-    expect(consumeAutostart("m1", s)).toBe(true);
-    expect(consumeAutostart("m1", s)).toBe(false); // consumed: a reload does not start again
+    markAutostart("m1", s, 1_000);
+    expect(JSON.parse(s.getItem(AUTOSTART_KEY)!)).toEqual({ id: "m1", at: 1_000 });
+    expect(consumeAutostart("m1", s, 3_000)).toBe(true);
+    expect(consumeAutostart("m1", s, 3_000)).toBe(false); // consumed: a reload does not start again
+  });
+
+  it("a marker older than 30 s, from the future, or in the old plain-id form never starts recording", () => {
+    const s = memStorage();
+    markAutostart("m1", s, 1_000);
+    expect(consumeAutostart("m1", s, 1_000 + AUTOSTART_MAX_AGE_MS + 1)).toBe(false);
+    expect(s.getItem(AUTOSTART_KEY)).toBeNull();
+    markAutostart("m1", s, 1_000);
+    expect(consumeAutostart("m1", s, 1_000 + AUTOSTART_MAX_AGE_MS)).toBe(true);
+    markAutostart("m1", s, 10_000);
+    expect(consumeAutostart("m1", s, 5_000)).toBe(false); // clock went back far: ignored
+    s.setItem(AUTOSTART_KEY, "m1");
+    expect(consumeAutostart("m1", s, 5_000)).toBe(false);
+    s.setItem(AUTOSTART_KEY, '{"id":"m1","at":"x"}');
+    expect(consumeAutostart("m1", s, 5_000)).toBe(false);
+    expect(s.getItem(AUTOSTART_KEY)).toBeNull();
   });
 
   it("a URL alone (no marker) or another meeting's marker never starts recording; the marker is used up either way", () => {

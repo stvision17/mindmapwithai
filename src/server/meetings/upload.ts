@@ -12,7 +12,8 @@ import {
   removeMeetingFiles, sameUpload, storeUploadPart, UPLOAD_FORMAT_MESSAGE, uploadBytes, uploadExtension, uploadParts,
   uploadTouchedAt, wavDurationMs, withConvertSlot, withUploadLock,
 } from "./files";
-import { getMeetingAccess, meetingSettings, monthlyMinutesUsed, type Meeting } from "./service";
+import { getMeetingAccess, meetingSettings, monthlyLimitReached, type Meeting } from "./service";
+import { tooLargeMessage, tooLongMessage } from "@/lib/meetings/limits";
 
 /** One browser part is 5 MB; the server allows 64 KB more (the body is raw bytes, no multipart overhead). */
 export const UPLOAD_PART_BYTES = 5 * 1024 * 1024;
@@ -72,7 +73,7 @@ function checkQuery(q: UploadQuery, uploadMaxBytes: number): string {
   if (!ext) throw new AppError("VALIDATION", UPLOAD_FORMAT_MESSAGE);
   if (!Number.isInteger(q.total) || q.total < 1 || q.total > maxParts(uploadMaxBytes)) throw bad();
   if (!Number.isInteger(q.size) || q.size < 1 || !Number.isInteger(q.lastModified) || q.lastModified < 0) throw bad();
-  if (q.size > uploadMaxBytes) throw new AppError("TOO_LARGE", "파일이 너무 커요 (최대 1GB)");
+  if (q.size > uploadMaxBytes) throw new AppError("TOO_LARGE", tooLargeMessage(uploadMaxBytes));
   return ext;
 }
 
@@ -175,9 +176,9 @@ export async function completeUpload(db: DB, u: SessionUser, id: string): Promis
     if (rejected) return await reject(db, id, rejected);
     const durationMs = await wavDurationMs(out);
     if (durationMs <= 0) return await reject(db, id, new AppError("VALIDATION", "음성이 없는 파일이에요"));
-    if (durationMs > limitMs) return await reject(db, id, new AppError("VALIDATION", "3시간이 넘는 파일은 올릴 수 없어요"));
+    if (durationMs > limitMs) return await reject(db, id, new AppError("VALIDATION", tooLongMessage(s.uploadMaxMinutes)));
     const minutes = Math.ceil(durationMs / 60_000);
-    if ((await monthlyMinutesUsed(db, m.createdBy ?? u.id, new Date())) + minutes > s.monthlyMinutesPerUser) {
+    if (await monthlyLimitReached(db, m.createdBy ?? u.id, new Date(), minutes)) {
       return await reject(db, id, new AppError("MEETING_LIMIT", "이번 달 회의록 시간을 모두 사용했어요"));
     }
 
