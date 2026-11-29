@@ -730,6 +730,18 @@ test("desktop: a selected branch whose text is cut off shows the whole text", as
   const full = node.getByTestId("node-full-text");
   await expect(full).toBeVisible();
   await expect(full).toHaveText(long.trim());
+  // It stays clear of the bottom toolbar.
+  const bar = page.locator(".react-flow__panel.bottom.center");
+  await expect(bar).toBeVisible();
+  await expect
+    .poll(async () => {
+      const f = (await full.boundingBox())!;
+      return f.y + f.height <= (await bar.boundingBox())!.y;
+    })
+    .toBe(true);
+  // Multi-select hides it.
+  await rootNode(page).click({ modifiers: ["ControlOrMeta"] });
+  await expect(page.getByTestId("node-full-text")).toHaveCount(0);
   // Short branches never show the bubble; deselecting hides it.
   await rootNode(page).click();
   await expect(page.getByTestId("node-full-text")).toHaveCount(0);

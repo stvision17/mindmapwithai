@@ -26,6 +26,8 @@ export type MindNodeData = {
   selected: boolean;
   /** The primary selected node: keyboard, AI and the toolbar act on it. */
   primary: boolean;
+  /** The primary node is the only one selected (no multi-select). */
+  solo: boolean;
   editing: boolean;
   editable: boolean;
   childCount: number;
