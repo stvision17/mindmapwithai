@@ -408,9 +408,9 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, embedded
 
   // Latest values for event handlers registered once.
   const aiOpen = !!ai;
-  const live = useRef({ sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel });
+  const live = useRef({ sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel, pressing });
   useLayoutEffect(() => {
-    live.current = { sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel };
+    live.current = { sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel, pressing };
   });
 
   const focusCanvas = useCallback(() => wrapRef.current?.focus({ preventScroll: true }), []);
@@ -1088,33 +1088,52 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, embedded
   // ---- viewport: fit once on load, keep the selection in view
   useEffect(() => {
     if (!sel) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    type Box = { left: number; right: number; top: number; bottom: number };
+    const outside = (r: Box, w: Box, m: number, bottom: number) =>
+      r.left < w.left + m || r.right > w.right - m || r.top < w.top + m || r.bottom > bottom;
     const raf = requestAnimationFrame(() => {
       const wrap = wrapRef.current;
       const el = wrap?.querySelector(`[data-node-id="${CSS.escape(sel)}"]`);
       if (!wrap || !el) return;
-      const n = el.getBoundingClientRect();
-      // the full-text bubble of a cut-off branch counts as part of the node
-      const b = el.querySelector('[data-testid="node-full-text"]')?.getBoundingClientRect();
-      const r = b
-        ? { left: Math.min(n.left, b.left), right: Math.max(n.right, b.right), top: Math.min(n.top, b.top), bottom: Math.max(n.bottom, b.bottom) }
-        : n;
       const w = wrap.getBoundingClientRect();
-      const m = 64;
-      // the bottom toolbar covers the canvas, so the visible area ends above it
-      const bar = wrap.querySelector(".react-flow__panel.bottom.center")?.getBoundingClientRect();
-      const bottom = Math.min(w.bottom - m, bar ? bar.top - 12 : Infinity);
-      if (r.left < w.left + m || r.right > w.right - m || r.top < w.top + m || r.bottom > bottom) {
+      /** Centres `r` (the node, or node plus bubble) in the canvas area above the bottom toolbar. */
+      const pan = (n: Box, r: Box, bar: Box | undefined) => {
         const p = live.current.positions[sel];
-        if (p) {
-          const z = rf.getZoom();
-          // centre the node plus its bubble in the area above the toolbar
-          const dx = ((r.left + r.right) / 2 - (n.left + n.right) / 2) / z;
-          const dy = ((r.top + r.bottom) / 2 - (n.top + n.bottom) / 2) / z + (w.bottom - Math.min(w.bottom, bar ? bar.top : w.bottom)) / 2 / z;
-          void rf.setCenter(p.x + p.w / 2 + dx, p.y + p.h / 2 + dy, { zoom: z, duration: 220 });
-        }
+        if (!p) return;
+        const z = rf.getZoom();
+        const dx = ((r.left + r.right) / 2 - (n.left + n.right) / 2) / z;
+        const covered = bar ? w.bottom - Math.min(w.bottom, bar.top) : 0;
+        const dy = ((r.top + r.bottom) / 2 - (n.top + n.bottom) / 2) / z + covered / 2 / z;
+        void rf.setCenter(p.x + p.w / 2 + dx, p.y + p.h / 2 + dy, { zoom: z, duration: 220 });
+      };
+      const n = el.getBoundingClientRect();
+      const m = 64;
+      if (outside(n, w, m, w.bottom - m)) {
+        pan(n, n, undefined);
+        return;
       }
+      // The node is in view but the full-text bubble of a cut-off branch may not be (or sit under the
+      // bottom toolbar). Pan for it only after a double tap / long press could have started, and not
+      // while one is under way, so the node does not move under the second tap.
+      timer = setTimeout(() => {
+        const cur = live.current;
+        if (cur.sel !== sel || cur.drag || cur.pressing || cur.edit) return;
+        const b = el.querySelector('[data-testid="node-full-text"]')?.getBoundingClientRect();
+        if (!b) return;
+        const n2 = el.getBoundingClientRect();
+        const bar = wrap.querySelector(".react-flow__panel.bottom.center")?.getBoundingClientRect();
+        const e = 8;
+        const bottom = Math.min(w.bottom - e, bar ? bar.top - e : Infinity);
+        if (!outside(b, w, e, bottom)) return;
+        const r = { left: Math.min(n2.left, b.left), right: Math.max(n2.right, b.right), top: Math.min(n2.top, b.top), bottom: Math.max(n2.bottom, b.bottom) };
+        pan(n2, r, bar);
+      }, DOUBLE_TAP_MS + 50);
     });
-    return () => cancelAnimationFrame(raf);
+    return () => {
+      cancelAnimationFrame(raf);
+      if (timer) clearTimeout(timer);
+    };
   }, [sel, edit?.id, rf]);
 
   const selInfo = sel ? index.get(sel) : undefined;
