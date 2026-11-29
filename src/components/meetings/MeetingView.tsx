@@ -170,7 +170,7 @@ export function MeetingView({
         attendees={detail.attendees}
         live={live.status === "recording"}
       />
-      <ReportPanel interim={interim} final={detail.report?.final ?? null} />
+      <ReportPanel meetingId={m.id} interim={interim} final={detail.report?.final ?? null} />
       {isDone && hasFinal && (
         <SpeakerNamer<MeetingDetailDto>
           // picks reset when the names change elsewhere or a re-run brings new final segments

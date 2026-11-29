@@ -1,7 +1,14 @@
 import type { MeetingReport } from "@/server/meetings/types";
 
 /** The AI report: the final one once written, else the latest interim one (every few minutes while recording). */
-export function ReportPanel({ interim, final }: { interim: MeetingReport | null; final: MeetingReport | null }) {
+const FORMATS = [
+  ["docx", "Word"],
+  ["pptx", "PPT"],
+  ["md", "Markdown"],
+  ["hwpx", "한글"],
+] as const;
+
+export function ReportPanel({ meetingId, interim, final }: { meetingId: string; interim: MeetingReport | null; final: MeetingReport | null }) {
   const r = final ?? interim;
   return (
     <section aria-labelledby="report-title" data-testid="report-panel" className="rounded-tile border border-border bg-card shadow-card">
@@ -10,6 +17,22 @@ export function ReportPanel({ interim, final }: { interim: MeetingReport | null;
           {final ? "회의 보고서" : "중간 보고서"}
         </h2>
         {!final && interim && <span className="text-xs text-muted-foreground">녹음하는 동안 몇 분마다 새로 써요</span>}
+        {final && (
+          <nav aria-label="보고서 내려받기" data-testid="report-export" className="ml-auto flex flex-wrap items-center gap-1">
+            <span className="mr-1 text-xs text-muted-foreground">내려받기</span>
+            {FORMATS.map(([f, label]) => (
+              <a
+                key={f}
+                href={`/api/meetings/${encodeURIComponent(meetingId)}/export?format=${f}`}
+                download
+                data-testid={`export-${f}`}
+                className="inline-flex h-11 items-center rounded-control border border-border px-3 text-sm hover:bg-muted"
+              >
+                {label}
+              </a>
+            ))}
+          </nav>
+        )}
       </div>
       {!r ? (
         <p className="px-4 py-6 text-center text-sm text-muted-foreground">녹음이 쌓이면 AI가 보고서를 써요</p>
