@@ -1118,7 +1118,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, embedded
       // while one is under way, so the node does not move under the second tap.
       timer = setTimeout(() => {
         const cur = live.current;
-        if (cur.sel !== sel || cur.drag || cur.pressing || cur.edit) return;
+        if (cur.sel !== sel || cur.drag || cur.pressing || cur.edit || cur.menuFor) return;
         const b = el.querySelector('[data-testid="node-full-text"]')?.getBoundingClientRect();
         if (!b) return;
         const n2 = el.getBoundingClientRect();
