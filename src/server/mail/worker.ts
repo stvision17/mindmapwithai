@@ -5,6 +5,8 @@ import { purgeOutbox, runOutboxOnce } from "./outbox";
 
 export const MAIL_TICK_MS = 30_000;
 const PURGE_EVERY_MS = 3_600_000;
+/** How long stop() waits for the row being sent (the shutdown limit is 8 s; unsent rows are retried after restart). */
+export const STOP_WAIT_MS = 3_000;
 
 export interface MailWorker {
   stop(): Promise<void>;
@@ -18,7 +20,7 @@ export interface MailWorker {
  */
 export function startMailWorker(
   db: DB,
-  o: { transport?: MailTransport; now?: () => Date; tickMs?: number } = {},
+  o: { transport?: MailTransport; now?: () => Date; tickMs?: number; stopWaitMs?: number } = {},
 ): MailWorker | null {
   const cfg = mailConfig();
   if (!cfg) return null;
@@ -36,12 +38,12 @@ export function startMailWorker(
       console.error("[mail] digest failed", e instanceof Error ? e.message : e);
     }
     try {
-      const r = await runOutboxOnce(db, transport, t);
+      const r = await runOutboxOnce(db, transport, t, () => stopped);
       if (r.sent || r.retried || r.dead) console.log(`[mail] sent ${r.sent}, retry ${r.retried}, gave up ${r.dead}`);
     } catch (e) {
       console.error("[mail] outbox pass failed", e instanceof Error ? e.message : e);
     }
-    if (t.getTime() - lastPurge >= PURGE_EVERY_MS) {
+    if (!stopped && t.getTime() - lastPurge >= PURGE_EVERY_MS) {
       lastPurge = t.getTime();
       await purgeOutbox(db, t).catch((e) => console.error("[mail] purge failed", e instanceof Error ? e.message : e));
     }
@@ -62,7 +64,10 @@ export function startMailWorker(
     async stop() {
       stopped = true;
       clearInterval(timer);
-      await running;
+      // no new rows after the current one; a hung send is abandoned (its row stays leased, then comes due again)
+      let timer2: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([running, new Promise<void>((r) => (timer2 = setTimeout(r, o.stopWaitMs ?? STOP_WAIT_MS)))]);
+      clearTimeout(timer2);
       transport.close?.();
     },
   };

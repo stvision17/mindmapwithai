@@ -4,7 +4,7 @@ import { user } from "@/server/db/schema";
 import { getSetting, setSetting } from "@/server/services/settings";
 import { appBaseUrl, mailConfig, warnNoAppUrl } from "./config";
 import { composeDigest } from "./compose";
-import { digestItems } from "./recipients";
+import { digestItems, kstClock } from "./recipients";
 import { digestKey, enqueueMail } from "./outbox";
 
 export const DIGEST_LAST_DATE_KEY = "mail.digest.lastDate";
@@ -12,13 +12,7 @@ export const DIGEST_LAST_DATE_KEY = "mail.digest.lastDate";
 export const DIGEST_HOUR = 8;
 export const DIGEST_CATCHUP_UNTIL_HOUR = 12;
 
-const KST_OFFSET_MS = 9 * 3_600_000; // Korea has no DST
-
-/** { date: 'YYYY-MM-DD', hour: 0–23 } of `now` in Asia/Seoul. */
-export function kstClock(now: Date): { date: string; hour: number } {
-  const k = new Date(now.getTime() + KST_OFFSET_MS);
-  return { date: k.toISOString().slice(0, 10), hour: k.getUTCHours() };
-}
+export { kstClock };
 
 /**
  * Queues today's morning digest once a day: from 08:00 to before 12:00 KST, if `mail.digest.lastDate` is not today.

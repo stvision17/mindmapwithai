@@ -211,3 +211,43 @@ describe("digest send-time re-check", () => {
     expect(t.sent).toHaveLength(0);
   });
 });
+
+describe("stale digest", () => {
+  it("a digest still pending on a later day is dropped, never sent as today's", async () => {
+    const u = await person();
+    const p = await createProjectFor(db, u, "어제");
+    await item(p.id, u);
+    await runDigestIfDue(db, kst("08:00"));
+    const t = stub();
+    expect(await runOutboxOnce(db, t, kst("08:00", "2026-12-01"))).toEqual({ sent: 0, retried: 0, dead: 1 });
+    expect(t.sent).toHaveLength(0);
+  });
+});
+
+describe("worker stop", () => {
+  it("stop() during a hung send returns promptly; rows not reached stay pending", async () => {
+    const owner = await person({ email: null });
+    const p = await createProjectFor(db, owner, "멈춤");
+    for (let i = 0; i < 3; i++) {
+      const u = await person();
+      await db.insert(projectMember).values({ projectId: p.id, userId: u, role: "viewer" });
+    }
+    await item(p.id, owner);
+    let entered!: () => void;
+    const started = new Promise<void>((r) => (entered = r));
+    const hung: MailTransport = {
+      sendMail: () => {
+        entered();
+        return new Promise(() => {}); // never answers
+      },
+    };
+    const w = startMailWorker(db, { transport: hung, now: () => kst("08:30"), tickMs: 3_600_000, stopWaitMs: 200 })!;
+    await started;
+    const t0 = Date.now();
+    await w.stop();
+    expect(Date.now() - t0).toBeLessThan(1_000);
+    const r = await rows();
+    expect(r).toHaveLength(3);
+    expect(r.every((x) => x.status === "pending")).toBe(true);
+  });
+});
