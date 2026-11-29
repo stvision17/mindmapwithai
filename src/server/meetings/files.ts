@@ -446,26 +446,61 @@ export async function convertToWav(src: string, dest: string, opts: { ext: strin
 export async function wavDurationMs(file: string): Promise<number> {
   const { size } = await fs.stat(file);
   const fh = await fs.open(file, "r");
-  let dataAt = -1;
+  let dataAt: number;
   try {
-    const head = Buffer.alloc(Math.min(size, 4096));
-    await fh.read(head, 0, head.length, 0);
-    if (head.length >= 12 && head.toString("ascii", 0, 4) === "RIFF" && head.toString("ascii", 8, 12) === "WAVE") {
-      let at = 12;
-      while (at + 8 <= head.length) {
-        const len = head.readUInt32LE(at + 4);
-        if (head.toString("ascii", at, at + 4) === "data") {
-          dataAt = at + 8;
-          break;
-        }
-        at += 8 + len + (len % 2);
-      }
-    }
+    dataAt = await wavDataOffset(fh, size);
   } finally {
     await fh.close();
   }
-  if (dataAt < 0) dataAt = Math.min(size, 44);
   return Math.max(0, Math.floor((size - dataAt) / (BYTES_PER_SEC / 1000)));
+}
+
+/** Byte offset of the samples in a WAV (the chunks before `data` are walked); 44 (or the size) when not found. */
+async function wavDataOffset(fh: fs.FileHandle, size: number): Promise<number> {
+  const head = Buffer.alloc(Math.min(size, 4096));
+  await fh.read(head, 0, head.length, 0);
+  if (head.length >= 12 && head.toString("ascii", 0, 4) === "RIFF" && head.toString("ascii", 8, 12) === "WAVE") {
+    let at = 12;
+    while (at + 8 <= head.length) {
+      const len = head.readUInt32LE(at + 4);
+      if (head.toString("ascii", at, at + 4) === "data") return at + 8;
+      at += 8 + len + (len % 2);
+    }
+  }
+  return Math.min(size, 44);
+}
+
+/** Longest slice `readWavSlice` returns (a speaker sample in SpeakerNamer is 3 s). */
+export const MAX_SLICE_MS = 10_000;
+
+/**
+ * A short WAV cut from the meeting's audio.wav (16 kHz mono PCM16): [startMs, endMs) clamped to the file and to
+ * MAX_SLICE_MS. Null when there is no audio.wav or the range holds no samples.
+ */
+export async function readWavSlice(id: string, startMs: number, endMs: number): Promise<Buffer | null> {
+  const file = path.join(meetingDir(id), "audio.wav");
+  let fh: fs.FileHandle;
+  try {
+    fh = await fs.open(file, "r");
+  } catch (e) {
+    if (isNotFound(e)) return null;
+    throw e;
+  }
+  try {
+    const { size } = await fh.stat();
+    const dataAt = await wavDataOffset(fh, size);
+    const perMs = BYTES_PER_SEC / 1000;
+    const from = Math.max(0, Math.floor(startMs)) * perMs;
+    const to = Math.min(Math.floor(endMs), Math.floor(startMs) + MAX_SLICE_MS) * perMs;
+    const begin = dataAt + from;
+    const end = Math.min(size, dataAt + to);
+    if (end <= begin) return null;
+    const pcm = Buffer.alloc((end - begin) & ~1);
+    await fh.read(pcm, 0, pcm.length, begin);
+    return Buffer.concat([wavHeader(pcm.length), pcm]);
+  } finally {
+    await fh.close();
+  }
 }
 
 declare global {

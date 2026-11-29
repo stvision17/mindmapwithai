@@ -7,7 +7,7 @@ import { AppError } from "@/server/errors";
 import { getActiveProject, getProjectRole, type ProjectRole } from "@/server/services/projects";
 import { getSetting } from "@/server/services/settings";
 import { getRuntime } from "@/server/runtime";
-import { publish } from "./events";
+import { publish, type SegmentDto } from "./events";
 import { hasAssembledAudio, removeMeetingFiles } from "./files";
 import { renameSpeakersInReport } from "./speakers";
 
@@ -201,7 +201,23 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
   const [r] = await db.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
   // the meeting map is `meeting.mapId`; the report is null until the first interim or final report
   const report = r ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review } : null;
-  return { meeting: m, attendees, access, report };
+  return { meeting: m, attendees, access, report, segments: await transcriptOf(db, meetingId) };
+}
+
+/** The transcript shown on the meeting page: the final segments once the final pass wrote any, else the live ones. */
+async function transcriptOf(db: DB, meetingId: string): Promise<SegmentDto[]> {
+  const cols = {
+    id: meetingSegment.id, kind: meetingSegment.kind, seq: meetingSegment.seq, startMs: meetingSegment.startMs,
+    endMs: meetingSegment.endMs, text: meetingSegment.text, speaker: meetingSegment.speaker,
+  };
+  const of = (kind: "live" | "final") =>
+    db
+      .select(cols)
+      .from(meetingSegment)
+      .where(and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, kind)))
+      .orderBy(asc(meetingSegment.seq));
+  const final = await of("final");
+  return final.length ? final : of("live");
 }
 
 async function requireManage(db: DB, u: SessionUser, meetingId: string): Promise<Meeting> {
