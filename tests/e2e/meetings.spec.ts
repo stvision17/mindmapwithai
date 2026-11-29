@@ -96,6 +96,7 @@ test.describe("meeting pages", () => {
     await expect(page.getByTestId("transcript")).toContainText("테스트 문장 1");
     await expect(page.getByTestId("report-panel")).toContainText("테스트 중간 요약", { timeout: 15_000 });
     await expect(mapNode(page, "테스트 주제 1")).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId("report-export")).toHaveCount(0); // no download until the final report exists
     await shot(page, "meeting-recording");
 
     await endRecording(page);
@@ -104,6 +105,17 @@ test.describe("meeting pages", () => {
     await expect(page.getByTestId("report-panel")).toContainText("회의 보고서");
     await expect(page.getByTestId("report-panel")).toContainText("테스트 최종 요약");
     await expect(page.getByTestId("speaker-label").first()).toHaveText("화자1");
+    // the export buttons: each link downloads a real file named after the meeting (Korean-safe header)
+    for (const [f, label] of [["docx", "Word"], ["pptx", "PPT"], ["md", "Markdown"], ["hwpx", "한글"]] as const) {
+      const link = page.getByTestId(`export-${f}`);
+      await expect(link).toHaveText(label);
+      const res = await page.request.get((await link.getAttribute("href"))!);
+      expect(res.status()).toBe(200);
+      expect(res.headers()["content-disposition"]).toContain(encodeURIComponent("주간 기획 회의"));
+      const body = await res.body();
+      if (f === "md") expect(body.toString("utf8")).toContain("테스트 최종 요약");
+      else expect(body.subarray(0, 2).toString()).toBe("PK");
+    }
     await expect(page.getByTestId("review-item")).toHaveCount(1);
     await expect(mapNode(page, "테스트 주제 1 (정리)")).toBeVisible({ timeout: 15_000 });
     await shot(page, "meeting-done");
