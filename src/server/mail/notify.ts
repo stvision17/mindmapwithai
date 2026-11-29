@@ -2,9 +2,10 @@ import { and, eq } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import { map, meeting, meetingReport, project, user } from "@/server/db/schema";
 import { toKstDay } from "@/server/time";
-import { appBaseUrl, mailConfig, warnNoAppUrl } from "./config";
+import { appBaseUrl, errInfo, mailConfig, warnNoAppUrl } from "./config";
 import { composeInvite, composeMeetingReport, composeSignup } from "./compose";
 import { enqueueMail, inviteKey, reportKey, signupKey } from "./outbox";
+import { canReceiveMeetingReport } from "./recipients";
 
 /**
  * Event hooks. Each is best-effort: it never throws (a mail problem must not fail an invite, a signup or a meeting
@@ -17,7 +18,7 @@ async function guarded(what: string, fn: (base: string) => Promise<void>): Promi
     if (!base) return warnNoAppUrl();
     await fn(base);
   } catch (e) {
-    console.error(`[mail] ${what} not queued`, e instanceof Error ? e.message : e);
+    console.error(`[mail] ${what} not queued: ${errInfo(e)}`);
   }
 }
 
@@ -76,6 +77,7 @@ export function notifyMeetingReport(db: DB, meetingId: string, now: Date = new D
       .where(eq(meeting.id, meetingId))
       .limit(1);
     if (!m?.createdBy || m.deletedAt) return;
+    if (!(await canReceiveMeetingReport(db, meetingId, m.createdBy))) return; // left the project (re-checked at send)
     await enqueueMail(
       db,
       {

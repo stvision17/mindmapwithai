@@ -72,7 +72,7 @@ describe("mail prefs route", () => {
   it("PUT rejects non-boolean values; mail off reports enabled: false", async () => {
     expect((await put({ invite: "no" })).status).toBe(400);
     delete process.env.MAIL_FAKE;
-    expect((await (await get()).json()).enabled).toBe(false);
+    expect(await (await get()).json()).toEqual({ enabled: false, prefs: null });
   });
 });
 

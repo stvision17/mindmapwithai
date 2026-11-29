@@ -3,7 +3,8 @@ import type { Transporter } from "nodemailer";
 
 /**
  * Mail settings from the environment, read at call time. Mail is ON only when SMTP_HOST and MAIL_FROM are set;
- * MAIL_FAKE=1 (development / tests) turns it on with nodemailer's jsonTransport, which never opens a connection.
+ * MAIL_FAKE=1 (development / tests) turns it on with nodemailer's jsonTransport, which never opens a connection —
+ * only outside NODE_ENV=production and only when no real SMTP is configured (a real config always wins).
  * SMTP_PASS is never logged.
  */
 export interface MailConfig {
@@ -18,13 +19,26 @@ export interface MailConfig {
 
 const env = (k: string) => (process.env[k] ?? "").trim();
 
+const warned = new Set<string>();
+function warnOnce(key: string, msg: string): void {
+  if (warned.has(key)) return;
+  warned.add(key);
+  console.warn(msg);
+}
+
 export function mailConfig(): MailConfig | null {
-  if (env("MAIL_FAKE") === "1") {
-    return { host: "", port: 0, secure: false, from: env("MAIL_FROM") || "mindmap@example.test", fake: true };
-  }
   const host = env("SMTP_HOST");
   const from = env("MAIL_FROM");
-  if (!host || !from) return null;
+  const fakeAsked = env("MAIL_FAKE") === "1";
+  if (!host || !from) {
+    if (!fakeAsked) return null;
+    if (process.env.NODE_ENV === "production") {
+      warnOnce("fake-prod", "[mail] MAIL_FAKE=1 is ignored in production (mail stays off)");
+      return null;
+    }
+    return { host: "", port: 0, secure: false, from: from || "mindmap@example.test", fake: true };
+  }
+  if (fakeAsked) warnOnce("fake-real", "[mail] MAIL_FAKE=1 is ignored: SMTP_HOST and MAIL_FROM are set (real mail is sent)");
   const port = Number.parseInt(env("SMTP_PORT"), 10);
   return {
     host,
@@ -38,6 +52,15 @@ export function mailConfig(): MailConfig | null {
 }
 
 export const mailEnabled = (): boolean => mailConfig() !== null;
+/** True when mail runs on the fake (jsonTransport) path: nothing leaves the server. */
+export const mailFakeActive = (): boolean => mailConfig()?.fake === true;
+
+/** Error name and code only, for logs (an SMTP server's message can carry internals or addresses). */
+export function errInfo(e: unknown): string {
+  const name = e instanceof Error ? e.name : typeof e;
+  const code = (e as { code?: unknown } | null)?.code;
+  return typeof code === "string" || typeof code === "number" ? `${name} (${code})` : name;
+}
 
 /** APP_URL without trailing slashes, or null (links cannot be built → nothing is enqueued). */
 export function appBaseUrl(): string | null {
@@ -69,6 +92,8 @@ export function createMailTransport(cfg: MailConfig | null = mailConfig()): Mail
     host: cfg.host,
     port: cfg.port,
     secure: cfg.secure,
+    // port 587 etc.: STARTTLS is mandatory, never a plain-text fallback (the password and addresses travel)
+    requireTLS: !cfg.secure,
     auth: cfg.user ? { user: cfg.user, pass: cfg.pass ?? "" } : undefined,
     connectionTimeout: 5_000,
     greetingTimeout: 5_000,

@@ -30,7 +30,9 @@ export default async function MySettingsPage() {
     lastUsedAt: t.lastUsedAt?.toISOString() ?? null,
   }));
   const fs = await feedStatus(db, me.id);
-  const mailPrefs = await getMailPrefs(db, me.id);
+  const mailOn = mailEnabled();
+  // no mail_pref query while mail is off (the section only shows the off notice)
+  const mailPrefs = mailOn ? await getMailPrefs(db, me.id) : { invite: true, digest: true, meeting_report: true, signup: true };
   const feed = fs ? { createdAt: fs.createdAt.toISOString(), lastUsedAt: fs.lastUsedAt?.toISOString() ?? null } : null;
   return (
     <div className="space-y-6">
@@ -54,7 +56,7 @@ export default async function MySettingsPage() {
           </Panel>
           <Panel title="메일 알림">
             <MailSection
-              enabled={mailEnabled()}
+              enabled={mailOn}
               isAdmin={me.role === "admin"}
               hasAddress={isValidContactEmail(profile.contactEmail)}
               prefs={mailPrefs}
