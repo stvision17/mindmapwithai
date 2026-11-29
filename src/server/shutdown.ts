@@ -11,6 +11,8 @@ export interface ShutdownDeps {
   getMeetingAudio?: () => { destroy(): Promise<void> } | null | undefined;
   /** The meeting final-pass queue, if started; `stop` ends polling and timers (a running job is requeued at next start). */
   getMeetingQueue?: () => { stop(): Promise<void> } | null | undefined;
+  /** The mail worker, if started; `stop` ends its timer and waits for a running pass (before the DB closes). */
+  getMailWorker?: () => { stop(): Promise<void> } | null | undefined;
   /** Ends the DB pool (after the collab flush, which still writes). */
   closeDb: () => Promise<void>;
   exit?: (code: number) => void;
@@ -51,6 +53,9 @@ export function createGracefulShutdown(deps: ShutdownDeps): (signal: string) => 
         const queueStopped = Promise.resolve()
           .then(() => deps.getMeetingQueue?.()?.stop())
           .then(() => true, (e: unknown) => (console.error("[shutdown] meeting queue stop failed", e), false));
+        const mailStopped = Promise.resolve()
+          .then(() => deps.getMailWorker?.()?.stop())
+          .then(() => true, (e: unknown) => (console.error("[shutdown] mail worker stop failed", e), false));
         try {
           await deps.getCollab()?.destroy();
         } catch (e) {
@@ -64,6 +69,7 @@ export function createGracefulShutdown(deps: ShutdownDeps): (signal: string) => 
           console.error("[shutdown] meeting audio close failed", e);
         }
         if (!(await queueStopped)) code = 1;
+        if (!(await mailStopped)) code = 1;
         deps.server.closeAllConnections?.();
         // Upgraded sockets the realtime server does not own (e.g. dev HMR, a stray upgrade)
         // keep `close` pending; exiting destroys them, so wait only briefly.

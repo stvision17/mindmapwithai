@@ -64,6 +64,13 @@
       "when": 1795958219797,
       "tag": "0008_calendar_feed",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1795960565911,
+      "tag": "0009_mail",
+      "breakpoints": true
     }
   ]
 }

@@ -13,6 +13,7 @@ import {
 } from "@/server/services/projects";
 import type { MapRole } from "@/server/authz/permissions";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
+import { notifyInvite } from "@/server/mail/notify";
 
 const PROJECT_ROLES: readonly ProjectRole[] = ["owner", "editor", "viewer"];
 const MAP_ROLES: readonly MapRole[] = ["editor", "viewer"];
@@ -55,7 +56,14 @@ export async function inviteToProject(
 ): Promise<void> {
   if (!PROJECT_ROLES.includes(role)) throw new AppError("VALIDATION", "잘못된 역할입니다");
   const target = await activeUserByUsername(db, username);
+  const [was] = await db
+    .select({ role: projectMember.role })
+    .from(projectMember)
+    .where(and(eq(projectMember.projectId, projectId), eq(projectMember.userId, target.id)))
+    .limit(1);
   await setMemberRole(db, actorId, projectId, target.id, role);
+  // a role change of an existing member is not an invite; best-effort, never throws
+  if (!was) await notifyInvite(db, { actorId, inviteeId: target.id, target: "project", targetId: projectId });
 }
 
 /** Active map whose project the actor owns; NOT_FOUND / FORBIDDEN otherwise. */
@@ -78,11 +86,17 @@ export async function inviteToMap(db: DB, actorId: string, mapId: string, userna
   const m = await requireMapProjectOwner(db, actorId, mapId);
   if (m.isPersonal) throw new AppError("PERSONAL_PROJECT", "개인 프로젝트의 맵에는 초대할 수 없습니다");
   const target = await activeUserByUsername(db, username);
+  const [was] = await db
+    .select({ role: mapMember.role })
+    .from(mapMember)
+    .where(and(eq(mapMember.mapId, mapId), eq(mapMember.userId, target.id)))
+    .limit(1);
   await db
     .insert(mapMember)
     .values({ mapId, userId: target.id, role })
     .onConflictDoUpdate({ target: [mapMember.mapId, mapMember.userId], set: { role } });
   emitAccessChanged({ userId: target.id, mapId });
+  if (!was) await notifyInvite(db, { actorId, inviteeId: target.id, target: "map", targetId: mapId });
 }
 
 export async function removeMapInvite(db: DB, actorId: string, mapId: string, userId: string): Promise<void> {

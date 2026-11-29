@@ -55,6 +55,8 @@ export interface Runtime {
   onSpeakersNamed?: (meetingId: string) => void;
   /** The final-pass queue, set by server.ts when meetings are on (shutdown stops it). */
   meetingQueue?: { kick(meetingId?: string): void; stop(): Promise<void> } | null;
+  /** The mail worker (src/server/mail/worker.ts), set by server.ts when mail is configured (shutdown stops it). */
+  mailWorker?: { stop(): Promise<void> } | null;
   /**
    * One per-map write queue for every server-side map writer (MCP tools and the meeting AI), set by server.ts when
    * meetings are on, so their writes to one map run one after another (carry-in e).

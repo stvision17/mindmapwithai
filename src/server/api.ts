@@ -21,6 +21,7 @@ const STATUS: Partial<Record<AppErrorCode, number>> = {
   LIMIT: 409,
   STT_UNAVAILABLE: 503,
   TOO_LARGE: 413,
+  MAIL_FAILED: 502,
 };
 
 /** Maps thrown errors to a JSON response `{ code, message }`. */

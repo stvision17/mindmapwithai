@@ -12,6 +12,7 @@ import { EFFORT, SYSTEM_PROMPTS } from "@/server/ai/branch";
 import { MAX_OUTLINE_CHARS, modelFor, runAiCall } from "@/server/ai/service";
 import { currentState } from "@/server/services/versions";
 import { getTree, type TreeNode } from "@/lib/mindmap/doc";
+import { notifyMeetingReport } from "@/server/mail/notify";
 import { publish } from "./events";
 import { ensureMeetingMap, meetingMapRow } from "./map";
 import { isAiOwned, MapDeltaSchema, type MapDelta } from "./map-delta";
@@ -529,6 +530,8 @@ async function runFinal(
     report = cleanReport(out.report);
   }
   await saveFinal(db, meetingId, report, review.slice(0, MAX_REVIEW_ITEMS), hash);
+  // the model-made report is saved: mail the creator (best-effort, never throws; keyed by the run count)
+  await notifyMeetingReport(db, meetingId);
   // M-1: names saved while this pass ran (it read speakerMap at its start) reach the report and its map branches.
   // A rename failure never fails the report.
   try {

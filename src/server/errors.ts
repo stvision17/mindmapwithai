@@ -22,6 +22,7 @@ export type AppErrorCode =
   | "LIMIT"
   | "STT_UNAVAILABLE"
   | "TOO_LARGE"
+  | "MAIL_FAILED"
   | "VALIDATION";
 
 export class AppError extends Error {
