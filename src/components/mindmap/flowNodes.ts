@@ -89,6 +89,7 @@ function sameData(a: MindNodeData, b: MindNodeData): boolean {
     a.height === b.height &&
     a.selected === b.selected &&
     a.primary === b.primary &&
+    a.solo === b.solo &&
     a.editing === b.editing &&
     a.editable === b.editable &&
     a.childCount === b.childCount &&
@@ -132,6 +133,7 @@ export function buildFlowNodes(input: BuildInput, cache: NodeCache): MindFlowNod
       height,
       selected,
       primary,
+      solo: primary && (input.selectedIds?.size ?? 0) <= 1,
       editing: id === input.editingId,
       editable: input.editable,
       childCount: info.descendants,

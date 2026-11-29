@@ -31,7 +31,7 @@ const KNOB: Record<Side, string> = {
 
 function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
   const a = useEditorActions();
-  const { n, depth, inSide, grow, hue, width, height, selected, primary, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments, recent, recentTip } =
+  const { n, depth, inSide, grow, hue, width, height, selected, primary, solo, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments, recent, recentTip } =
     data;
   const isRoot = depth === 0;
   const Icon = n.icon ? NODE_ICONS[n.icon]?.Icon : undefined;
@@ -46,11 +46,13 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
   // (a tooltip needs a mouse, so phones and tablets could not read long branches).
   const textRef = useRef<HTMLSpanElement>(null);
   const [cut, setCut] = useState(false);
+  // Measured on every render of the selected node (no deps): size, weight and fonts all change the cut.
   useLayoutEffect(() => {
+    if (!primary) return;
     const el = textRef.current;
     setCut(!!el && el.scrollWidth > el.clientWidth + 1);
-  }, [label, width, height, n.emoji, n.icon, image, link, n.note, n.checked]);
-  const showFull = primary && !editing && !dragging && cut && !!label;
+  });
+  const showFull = primary && solo && !editing && !dragging && cut && !!label;
   // The stripe marks the side the line comes in on; the collapse button sits where the children grow.
   const knob = KNOB[grow];
 
@@ -232,7 +234,11 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         <span
           data-testid="node-full-text"
           role="tooltip"
-          className="pointer-events-none absolute top-[calc(100%+0.6rem)] left-1/2 z-30 w-max max-w-[min(24rem,80vw)] -translate-x-1/2 rounded-lg border border-border bg-popover px-3 py-2 text-left text-[0.875rem] leading-snug font-normal break-words whitespace-pre-wrap text-popover-foreground shadow-raised"
+          className={cn(
+            "pointer-events-none absolute left-1/2 z-30 w-max max-w-[min(24rem,80vw)] -translate-x-1/2 rounded-lg border border-border bg-popover px-3 py-2 text-left text-[0.875rem] leading-snug font-normal break-words whitespace-pre-wrap text-popover-foreground shadow-raised",
+            // above the branch when its children (and the add button) grow downward
+            grow === "bottom" ? "bottom-[calc(100%+0.9rem)]" : "top-[calc(100%+0.9rem)]",
+          )}
         >
           {n.text.trim()}
         </span>

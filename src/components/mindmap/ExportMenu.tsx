@@ -73,6 +73,8 @@ export function ExportMenu({ mapId, title }: { mapId: string; title: string }) {
       throw new Error("맵이 너무 커서 이미지로 만들 수 없어요. Markdown이나 Word로 내보내 보세요");
     }
     const url = await toPng(el, {
+      // the selected branch's full-text bubble is a screen aid, never part of the picture
+      filter: (n) => !(n instanceof HTMLElement && n.dataset.testid === "node-full-text"),
       backgroundColor,
       width,
       height,

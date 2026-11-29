@@ -1092,12 +1092,26 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, embedded
       const wrap = wrapRef.current;
       const el = wrap?.querySelector(`[data-node-id="${CSS.escape(sel)}"]`);
       if (!wrap || !el) return;
-      const r = el.getBoundingClientRect();
+      const n = el.getBoundingClientRect();
+      // the full-text bubble of a cut-off branch counts as part of the node
+      const b = el.querySelector('[data-testid="node-full-text"]')?.getBoundingClientRect();
+      const r = b
+        ? { left: Math.min(n.left, b.left), right: Math.max(n.right, b.right), top: Math.min(n.top, b.top), bottom: Math.max(n.bottom, b.bottom) }
+        : n;
       const w = wrap.getBoundingClientRect();
       const m = 64;
-      if (r.left < w.left + m || r.right > w.right - m || r.top < w.top + m || r.bottom > w.bottom - m) {
+      // the bottom toolbar covers the canvas, so the visible area ends above it
+      const bar = wrap.querySelector(".react-flow__panel.bottom.center")?.getBoundingClientRect();
+      const bottom = Math.min(w.bottom - m, bar ? bar.top - 12 : Infinity);
+      if (r.left < w.left + m || r.right > w.right - m || r.top < w.top + m || r.bottom > bottom) {
         const p = live.current.positions[sel];
-        if (p) void rf.setCenter(p.x + p.w / 2, p.y + p.h / 2, { zoom: rf.getZoom(), duration: 220 });
+        if (p) {
+          const z = rf.getZoom();
+          // centre the node plus its bubble in the area above the toolbar
+          const dx = ((r.left + r.right) / 2 - (n.left + n.right) / 2) / z;
+          const dy = ((r.top + r.bottom) / 2 - (n.top + n.bottom) / 2) / z + (w.bottom - Math.min(w.bottom, bar ? bar.top : w.bottom)) / 2 / z;
+          void rf.setCenter(p.x + p.w / 2 + dx, p.y + p.h / 2 + dy, { zoom: z, duration: 220 });
+        }
       }
     });
     return () => cancelAnimationFrame(raf);
