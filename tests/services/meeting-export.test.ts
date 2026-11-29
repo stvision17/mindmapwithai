@@ -6,6 +6,7 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { meetingAttendee, meetingReport, meetingSegment, projectMember } from "@/server/db/schema";
 import { createMeeting, getMeetingDetail, setSpeakerNames } from "@/server/meetings/service";
+import { contentDisposition } from "@/server/export/filename";
 import { exportMeeting, reportToTree } from "@/server/meetings/report-export";
 import type { MeetingReport } from "@/server/meetings/types";
 import { GET as exportGET } from "@/app/api/meetings/[id]/export/route";
@@ -121,6 +122,31 @@ describe("meeting report export", () => {
     await expect(exportMeeting(db, owner, m.id, "pdf" as never)).rejects.toMatchObject({ code: "VALIDATION" });
   });
 
+  it("a speakerless segment is never folded into a named speaker's turn", async () => {
+    const m = await seed(REPORT);
+    await db.insert(meetingSegment).values(
+      Array.from({ length: 2500 }, (_, i) => ({ meetingId: m.id, kind: "final" as const, seq: 10 + i, startMs: 100_000 + i * 1000, endMs: 100_500 + i * 1000, text: `발언 ${i}`, speaker: i % 3 === 2 ? null : i % 2 })),
+    );
+    const d = await getMeetingDetail(db, owner, m.id);
+    const lines = reportToTree(d.meeting, d.attendees, REPORT, d.segments).children[4].children.map((c) => c.text);
+    const t = lines.find((l) => l.includes("발언 2")) ?? "";
+    // wherever a speakerless text sits, a "화자 미상:" label precedes it
+    expect(t).toContain("화자 미상: 발언 2");
+  });
+
+  it("long titles keep the file extension in the download name", async () => {
+    const long = "가".repeat(120);
+    const m = await createMeeting(db, owner, { projectId, title: long, source: "live", attendees: [] });
+    await db.insert(meetingReport).values({ meetingId: m.id, final: REPORT });
+    for (const f of ["docx", "md"] as const) {
+      const r = await exportMeeting(db, owner, m.id, f);
+      const cd = contentDisposition(r.filename);
+      expect(decodeURIComponent(cd.split("filename*=UTF-8''")[1])).toMatch(f === "md" ? /\.md$/ : /\.docx$/);
+    }
+    expect(contentDisposition(`${"나".repeat(200)}.hwpx`)).toContain(".hwpx");
+    expect(decodeURIComponent(contentDisposition(`${"😀".repeat(200)}.docx`).split("filename*=UTF-8''")[1])).toMatch(/\.docx$/);
+  });
+
   it("a very long transcript stays under the exporter node limit", async () => {
     const m = await seed(REPORT);
     await db.insert(meetingSegment).values(
@@ -128,7 +154,10 @@ describe("meeting report export", () => {
     );
     const d = await getMeetingDetail(db, owner, m.id);
     const count = (t: { children: unknown[] }): number => 1 + t.children.reduce<number>((n, c) => n + count(c as { children: unknown[] }), 0);
-    expect(count(reportToTree(d.meeting, d.attendees, REPORT, d.segments))).toBeLessThanOrEqual(2000);
+    const tree = reportToTree(d.meeting, d.attendees, REPORT, d.segments);
+    expect(count(tree)).toBeLessThanOrEqual(2000);
+    const minutes = tree.children[4].children.map((c) => c.text).join(" | ");
+    for (const g of d.segments) expect(minutes).toContain(g.text);
     await expect(exportMeeting(db, owner, m.id, "md")).resolves.toBeTruthy();
   });
 });

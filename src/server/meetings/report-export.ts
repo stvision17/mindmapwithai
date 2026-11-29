@@ -55,7 +55,7 @@ function dateText(d: Date): string {
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
 }
 
-type Turn = { startMs: number; who: string | null; text: string };
+type Turn = { startMs: number; who: string | null; text: string; mixed?: boolean };
 
 /** Consecutive segments of one speaker form a turn; the speaker is the mapped attendee name (else 화자n). */
 function turnsOf(m: Meeting, attendees: MeetingAttendee[], segments: SegmentDto[]): Turn[] {
@@ -83,7 +83,9 @@ export function reportToTree(m: Meeting, attendees: MeetingAttendee[], report: M
     for (let i = 0; i < turns.length; i += 2) {
       const a = turns[i];
       const b = turns[i + 1];
-      merged.push(b ? { startMs: a.startMs, who: a.who === b.who ? a.who : null, text: a.who === b.who ? `${a.text} ${b.text}` : `${a.who ? `${a.who}: ` : ""}${a.text} ${b.who ? `${b.who}: ` : ""}${b.text}` } : a);
+      // differing speakers: the joined turn has no speaker of its own and every part keeps its own label
+      const part = (t: Turn) => `${t.who ?? "화자 미상"}: ${t.text}`;
+      merged.push(b ? (a.who === b.who && !a.mixed && !b.mixed ? { startMs: a.startMs, who: a.who, text: `${a.text} ${b.text}` } : { startMs: a.startMs, who: null, mixed: true, text: `${a.mixed ? a.text : part(a)} ${b.mixed ? b.text : part(b)}` }) : a);
     }
     turns = merged;
   }
@@ -116,5 +118,6 @@ export async function exportMeeting(db: DB, user: SessionUser, meetingId: string
     : format === "docx" ? await mapToDocx(title, tree)
     : format === "pptx" ? await mapToPptx(title, tree)
     : await mapToHwpx(title, tree);
-  return { filename: `${title} 회의록.${format}`, contentType: CONTENT_TYPES[format], body };
+  const name = [...title].slice(0, 100).join("");
+  return { filename: `${name} 회의록.${format}`, contentType: CONTENT_TYPES[format], body };
 }
