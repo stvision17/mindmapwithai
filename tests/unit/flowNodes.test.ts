@@ -164,11 +164,13 @@ describe("buildFlowNodes keeps unchanged nodes identical", () => {
     expect(changed(b, c)).toBe(1);
   });
 
-  it("multi-select marks every selected node, the primary once, and re-renders only the toggled node", () => {
+  it("multi-select marks every selected node, the primary once, and re-renders only the toggled node and the primary (it leaves solo)", () => {
     const cache: NodeCache = new Map();
     const a = buildFlowNodes(input({ selectedId: "n5", selectedIds: new Set(["n5"]) }), cache);
     const b = buildFlowNodes(input({ selectedId: "n5", selectedIds: new Set(["n5", "n9"]) }), cache);
-    expect(changed(a, b)).toBe(1);
+    expect(changed(a, b)).toBe(2); // n9 joins; n5 is no longer the only one (its full-text bubble hides)
+    expect(b.find((n) => n.id === "n5")!.data.solo).toBe(false);
+    expect(a.find((n) => n.id === "n5")!.data.solo).toBe(true);
     expect(b.filter((n) => n.data.selected).map((n) => n.id).sort()).toEqual(["n5", "n9"]);
     expect(b.filter((n) => n.data.primary).map((n) => n.id)).toEqual(["n5"]);
     // The primary moves to the other node: both change, nothing else.
