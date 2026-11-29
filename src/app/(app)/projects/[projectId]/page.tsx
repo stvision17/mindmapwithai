@@ -15,6 +15,7 @@ import { filterMaps, parseFilters, tagsOf } from "@/lib/mapFilters";
 import { MapListView, ViewSwitch } from "@/components/maps/MapListView";
 import { NewMapDialog } from "@/components/maps/NewMapDialog";
 import { ROLE_LABEL } from "@/lib/format";
+import { meetingsEnabled } from "@/server/meetings/flag";
 
 export const dynamic = "force-dynamic";
 
@@ -75,6 +76,14 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           >
             일정
           </Link>
+          {meetingsEnabled() && (
+            <Link
+              href={`/meetings?project=${p.id}`}
+              className="inline-flex h-10 min-w-20 items-center justify-center rounded-[calc(var(--control-radius)-2px)] px-3 text-sm font-semibold text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:h-11"
+            >
+              회의
+            </Link>
+          )}
         </nav>
       )}
 

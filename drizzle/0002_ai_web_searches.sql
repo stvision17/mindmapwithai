@@ -1,0 +1,1 @@
+ALTER TABLE "ai_call_log" ADD COLUMN "web_searches" integer DEFAULT 0 NOT NULL;

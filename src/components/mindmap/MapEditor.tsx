@@ -1,7 +1,7 @@
 "use client";
 
 import "@xyflow/react/dist/base.css";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import Link from "next/link";
 import * as Y from "yjs";
 import {
@@ -14,10 +14,12 @@ import {
   ReactFlowProvider,
   useReactFlow,
   type Edge,
+  type EdgeTypes,
   type NodeTypes,
 } from "@xyflow/react";
 import {
   ArrowLeft,
+  CircleHelp,
   CloudCheck,
   CloudOff,
   Eye,
@@ -28,27 +30,39 @@ import {
   Plus,
   Redo2,
   Sparkles,
+  SquareDashedMousePointer,
+  Trash2,
   Undo2,
+  X,
   ZoomIn,
   ZoomOut,
+  Clock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AppError } from "@/server/errors";
 import {
   addChild,
   addSibling,
+  clearFlag,
+  deleteNodes,
   deleteSubtree,
   getTree,
   moveNode,
+  outdentNode,
+  reorderSibling,
   updateNode,
+  type LayoutKind,
   type NodeData,
   type TreeNode,
 } from "@/lib/mindmap/doc";
-import { layoutTree, type Position as LayoutPosition } from "@/lib/mindmap/layout";
+import { effectiveLayout, layoutMap, shownLayout, type MapLayout, type Side } from "@/lib/mindmap/layouts";
 import { resolveKey, type EditorCommand } from "@/lib/mindmap/keyboard";
+import { endEditAction } from "@/lib/mindmap/editRules";
+import { findInTree } from "@/lib/mindmap/outline";
+import { NO_SELECTION, selectionReducer } from "@/lib/mindmap/selection";
 import { useCollabDoc, type CollabDoc, type CollabStatus } from "./useCollabDoc";
 import { MindNode, type MindFlowNode } from "./MindNode";
-import { NodeToolbar } from "./NodeToolbar";
+import { NodeToolbar, type Section } from "./NodeToolbar";
 import { NodeMenu, type NodeMenuAction } from "./NodeMenu";
 import { PresenceAvatars, RemoteCursors, usePresence, type RemotePeer } from "./Presence";
 import { EditorActionsContext, type EditorActions } from "./editorContext";
@@ -57,17 +71,25 @@ import { NoAccess } from "./NoAccess";
 import { CommentsPanel, type CommentItem } from "./CommentsPanel";
 import { VersionsPanel } from "./VersionsPanel";
 import { ExportMenu } from "./ExportMenu";
-import { buildFlowNodes, remoteMarks, type NodeCache } from "./flowNodes";
-import { AiPreviewDialog, type AiApply, type AiKind } from "./AiPreviewDialog";
-import { applyExpand, applyOrganize } from "@/lib/mindmap/aiApply";
+import { buildFlowEdges, buildFlowNodes, remoteMarks, type NodeCache } from "./flowNodes";
+import { EDGE_TYPES as EDGE_COMPONENTS } from "./MindEdges";
+import { AiPreviewDialog, MAX_BATCH, type AiApply, type AiKind, type AiTarget, type OrganizeApply } from "./AiPreviewDialog";
+import { ShortcutHelp } from "./ShortcutHelp";
+import { applyExpand, applyOrganize, applyReduce, applySplit, type CommentMove } from "@/lib/mindmap/aiApply";
+import { canOrganizeNode, organizeBatchOrder } from "@/lib/mindmap/organizeTarget";
 
 /** Transaction origin of this user's edits; the undo manager tracks only these. */
 const LOCAL = "mindmap-local-edit";
 const LONG_PRESS_MS = 480;
 const DOUBLE_TAP_MS = 350;
 const NODE_TYPES: NodeTypes = { mind: MindNode };
+const EDGE_TYPES: EdgeTypes = EDGE_COMPONENTS;
 const noop = () => {};
 const FIT = { padding: 0.15, maxZoom: 1, minZoom: 0.35 };
+const TOAST_MS = 2600;
+const NEEDS_CHILDREN = "하위 가지가 있어야 해요";
+const NO_LAYOUT: MapLayout = { positions: {}, edges: [], spines: [], grow: {} };
+const EDGE_POS: Record<Side, Position> = { left: Position.Left, right: Position.Right, top: Position.Top, bottom: Position.Bottom };
 
 export interface MapEditorProps {
   mapId: string;
@@ -78,6 +100,11 @@ export interface MapEditorProps {
   me: { id: string; nickname: string; username: string };
   /** Project owner or admin: may delete anyone's comment. */
   canModerate: boolean;
+  /**
+   * Inside another page (the meeting page's map pane): no back link or title, fills its container, and canvas
+   * shortcuts only while focus is inside the canvas (never from the page around it). Toolbar and collab unchanged.
+   */
+  embedded?: boolean;
 }
 
 export function MapEditor(props: MapEditorProps) {
@@ -144,7 +171,7 @@ function useDocVersion(doc: Y.Doc): number {
   return v;
 }
 
-/** Root font size relative to 16px (the kids theme is larger), re-read once web fonts load. */
+/** Root font size relative to 16px, re-read once web fonts load. */
 function readTypeScale(): number {
   if (typeof document === "undefined") return 1;
   return (parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) / 16;
@@ -158,12 +185,9 @@ function useTypeScale(): { scale: number; fontsTick: number } {
     // Web fonts load lazily per glyph range; re-measure whenever more of them arrive.
     void document.fonts?.ready.then(bump);
     document.fonts?.addEventListener("loadingdone", bump);
-    const mo = new MutationObserver(bump);
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => {
       alive = false;
       document.fonts?.removeEventListener("loadingdone", bump);
-      mo.disconnect();
     };
   }, []);
   return s;
@@ -182,9 +206,25 @@ type Gesture = {
 
 type DragState = { id: string; subtree: Set<string>; dx: number; dy: number; target: string | null };
 
+/** Shift+drag on empty canvas: the selection box, in client pixels. */
+type BoxState = {
+  pointerId: number;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  /** Ctrl/⌘ held too: add to the current selection instead of replacing it. */
+  add: boolean;
+  /** The canvas's client offset when the box started (to draw it inside the canvas). */
+  ox: number;
+  oy: number;
+};
+
 // ---------------------------------------------------------------- editor
 
-function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }: MapEditorProps & { collab: CollabDoc }) {
+const RECENT_KEY = "mindmap.recentEdits";
+
+function Editor({ mapId, title, projectName, backHref, me, canModerate, embedded = false, collab }: MapEditorProps & { collab: CollabDoc }) {
   const { doc, status, readOnly, awareness, unsynced } = collab;
   const editable = !readOnly;
   const rf = useReactFlow<MindFlowNode>();
@@ -204,34 +244,75 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     return w;
   }, [index, scale, fontsTick]);
 
-  const positions = useMemo<Record<string, LayoutPosition>>(() => {
-    if (!tree) return {};
-    return layoutTree(tree, {
+  // Top-left boxes (the root's at 0,0), edges and spines from the region layout engine. Each
+  // branch is drawn in its own shape (its `layout`, else its nearest ancestor's).
+  const layout = useMemo<MapLayout>(() => {
+    if (!tree) return NO_LAYOUT;
+    return layoutMap(tree, {
       nodeWidth: (n) => widths.get(n.id) ?? BASE.minWidth * scale,
       nodeHeight: BASE.height * scale,
+      rootHeight: BASE.rootHeight * scale,
       hGap: BASE.hGap * scale,
       vGap: BASE.vGap * scale,
-    }).positions;
+    });
   }, [tree, widths, scale]);
+  const positions = layout.positions;
 
   // ---- selection, editing, menus
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // `setSelectedId` keeps its old single-select meaning (a value or an updater); the object
+  // actions add multi-select. A reducer, so the dispatcher is stable for every callback.
+  const [selection, setSelectedId] = useReducer(selectionReducer, NO_SELECTION);
+  // 선택 모드 (touch): taps toggle nodes in the selection instead of selecting one.
+  const [selectMode, setSelectMode] = useState(false);
+  const [box, setBox] = useState<BoxState | null>(null);
   const [editing, setEditing] = useState<{ id: string; fresh: boolean } | null>(null);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   // Bumped by the menu's 꾸미기: reopens the toolbar with the colour section showing.
-  const [decor, setDecor] = useState<{ id: string; nonce: number } | null>(null);
+  const [decor, setDecor] = useState<{ id: string; nonce: number; section: Section } | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [pressing, setPressing] = useState<string | null>(null);
   const [pointerKind, setPointerKind] = useState<"mouse" | "touch">("mouse");
   // AI preview dialog (editors only); while it is open the canvas shortcuts are off.
-  const [ai, setAi] = useState<{ kind: AiKind; nodeId?: string } | null>(null);
+  // `ready`: opened by a key, so it waits for Enter / 「실행」 before calling (no credit spent).
+  // `targets` (W on several nodes): one 정리하기 call per node, one combined preview.
+  const [ai, setAi] = useState<{
+    kind: AiKind;
+    nodeId?: string;
+    ready?: boolean;
+    targets?: AiTarget[];
+    skipped?: number;
+    over?: number;
+  } | null>(null);
+  const [help, setHelp] = useState(false);
+  const [toast, setToast] = useState<{ text: string; n: number } | null>(null);
+  const showToast = useCallback((text: string) => setToast((t) => ({ text, n: (t?.n ?? 0) + 1 })), []);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), TOAST_MS);
+    return () => clearTimeout(t);
+  }, [toast]);
 
-  const sel = selectedId && positions[selectedId] ? selectedId : null;
+  const selIds = useMemo(() => {
+    const out = new Set<string>();
+    for (const id of selection.ids) if (positions[id]) out.add(id);
+    return out;
+  }, [selection.ids, positions]);
+  // If the primary disappears (undo, a peer's delete) while others stay selected, the last
+  // remaining one takes over, so the selection is never outlined without a primary. The
+  // effect makes the stored selection match, so updaters and a redo never see a ghost id.
+  useEffect(() => {
+    if (tree) setSelectedId({ keep: positions });
+  }, [tree, positions]);
+  const sel =
+    selection.primary && positions[selection.primary] ? selection.primary : ([...selIds].pop() ?? null);
+  const multi = selIds.size > 1;
   const edit = editable && editing && positions[editing.id] ? editing : null;
   const menuFor = menu && index.has(menu.id) ? menu : null;
 
   // ---- comments & version panels
   const [panel, setPanel] = useState<"comments" | "versions" | null>(null);
+  // Bumped by the C shortcut / menu 댓글: the comments panel focuses its input.
+  const [commentFocus, setCommentFocus] = useState(0);
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [commentsLoaded, setCommentsLoaded] = useState(false);
   const [commentsTick, setCommentsTick] = useState(0);
@@ -256,6 +337,45 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     for (const c of comments) if (!c.resolvedAt) m.set(c.nodeId, (m.get(c.nodeId) ?? 0) + 1);
     return m;
   }, [comments]);
+
+  // ---- recent-edit highlight (off by default, remembered per browser)
+  const [recentOn, setRecentOn] = useState(false);
+  const [recentNow, setRecentNow] = useState(() => Date.now());
+  const [people, setPeople] = useState<ReadonlyMap<string, string>>(() => new Map());
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(RECENT_KEY) === "1") setRecentOn(true);
+    } catch {}
+  }, []);
+  const toggleRecent = () => {
+    const next = !recentOn;
+    setRecentOn(next);
+    try {
+      localStorage.setItem(RECENT_KEY, next ? "1" : "0");
+    } catch {}
+  };
+  // While on: fetch nicknames and keep "n분 전" fresh once a minute.
+  useEffect(() => {
+    if (!recentOn) return;
+    let alive = true;
+    const load = () => {
+      setRecentNow(Date.now());
+      fetch(`/api/maps/${encodeURIComponent(mapId)}/people`, { cache: "no-store" })
+        .then(async (res) => {
+          if (!res.ok || !alive) return;
+          const body = (await res.json()) as { people: { id: string; nickname: string }[] };
+          if (alive) setPeople(new Map(body.people.map((p) => [p.id, p.nickname])));
+        })
+        .catch(() => {});
+    };
+    load();
+    const t = setInterval(load, 60_000);
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [recentOn, mapId]);
+  const recent = useMemo(() => (recentOn ? { now: recentNow, people } : null), [recentOn, recentNow, people]);
 
   // ---- undo (only my own edits)
   // Lives as long as the document (one per page); not destroyed on effect cleanup so a
@@ -288,9 +408,9 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
 
   // Latest values for event handlers registered once.
   const aiOpen = !!ai;
-  const live = useRef({ sel, edit, index, positions, editable, um, rootId, drag, widths, scale, menuFor, aiOpen });
+  const live = useRef({ sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel });
   useLayoutEffect(() => {
-    live.current = { sel, edit, index, positions, editable, um, rootId, drag, widths, scale, menuFor, aiOpen };
+    live.current = { sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel };
   });
 
   const focusCanvas = useCallback(() => wrapRef.current?.focus({ preventScroll: true }), []);
@@ -351,11 +471,50 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       const next = siblings[i + 1]?.id ?? siblings[i - 1]?.id ?? info.parentId;
       if (run(() => deleteSubtree(doc, id))) {
         live.current.um.stopCapturing();
-        setSelectedId(next);
+        // Only move the selection if it was on the deleted node (a click-away may have moved it).
+        setSelectedId((s) => (s === id || s === null ? next : s));
       }
     },
     [doc, run],
   );
+
+  /**
+   * Deletes every selected node (each with its subtree) as one undo step; the root stays.
+   * The selection lands next to where the primary was.
+   */
+  const removeSelected = useCallback(() => {
+    const { index: idx, selIds: ids, sel: primary } = live.current;
+    let tops: string[] = [];
+    if (!run(() => (tops = deleteNodes(doc, ids))) || !tops.length) return;
+    live.current.um.stopCapturing();
+    const gone = new Set(tops);
+    // The deleted branch that held the primary, if any (the root survives everything).
+    let top: string | null = null;
+    for (let cur = primary; cur; cur = idx.get(cur)?.parentId ?? null) if (gone.has(cur)) top = cur;
+    const keep = primary && !top ? primary : null;
+    let next: string | null = keep;
+    if (top) {
+      const parentId = idx.get(top)?.parentId ?? null;
+      const siblings = parentId ? idx.get(parentId)!.node.children : [];
+      const i = siblings.findIndex((x) => x.id === top);
+      next =
+        siblings.slice(i + 1).find((x) => !gone.has(x.id))?.id ??
+        siblings.slice(0, i).reverse().find((x) => !gone.has(x.id))?.id ??
+        parentId;
+    }
+    setSelectedId(next);
+  }, [doc, run]);
+
+  /** Takes back a brand-new node (its creation is the newest undo step), leaving no undo step. */
+  const takeBackFresh = useCallback((id: string, parentId: string | null) => {
+    const u = live.current.um;
+    if (u.undoStack.length) {
+      u.undo();
+      u.redoStack.pop();
+      setStacks({ undo: u.undoStack.length > 0, redo: u.redoStack.length > 0 });
+    }
+    setSelectedId((s) => (s === id ? parentId : s));
+  }, []);
 
   const patchNode = useCallback(
     (id: string, patch: Partial<Omit<NodeData, "id" | "parentId">>) => {
@@ -384,9 +543,10 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   }, []);
 
   const navigate = useCallback((cmd: EditorCommand) => {
-    const { sel: cur, positions: pos, widths: w, rootId: root } = live.current;
+    const { sel: cur, positions: pos, rootId: root } = live.current;
     if (!cur) return root && setSelectedId(root);
-    const center = (id: string) => ({ x: pos[id].x + (w.get(id) ?? 0) / 2, y: pos[id].y });
+    // Box centres: an arrow moves to the nearest node in its direction, whatever the map's shape.
+    const center = (id: string) => ({ x: pos[id].x + pos[id].w / 2, y: pos[id].y + pos[id].h / 2 });
     const c = center(cur);
     let best: string | null = null;
     let bestScore = Infinity;
@@ -408,17 +568,124 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     if (best) setSelectedId(best);
   }, []);
 
+  const openComments = useCallback(
+    (id: string) => {
+      setSelectedId(id);
+      setMenu(null);
+      setPanel("comments");
+      setCommentFocus((n) => n + 1);
+      refreshComments();
+    },
+    [refreshComments],
+  );
+
+  /**
+   * A click on 가지 늘리기 for a node whose text has 검색 would start a paid web search, so it
+   * opens the ready state (which says it searches the web) like Q; other clicks call at once.
+   * Mirrors the server's `wantsSearch`.
+   */
+  const paidSearch = useCallback(
+    (kind: AiKind, id: string) => kind === "expand" && (live.current.index.get(id)?.node.text ?? "").includes("검색"),
+    [],
+  );
+
+  /** Q/W/E: opens the AI preview in its ready state (the call waits for Enter / 「실행」). */
+  const openAiReady = useCallback(
+    (kind: "expand" | "organize" | "reduce", id: string) => {
+      if (!live.current.editable) return showToast("보기 전용 맵에서는 AI를 쓸 수 없어요");
+      const info = live.current.index.get(id);
+      if (!info) return;
+      // 정리하기 on long text splits it into sub-branches, so it needs no children (spec 2.6); on a meeting
+      // map a short leaf organizes its parent with the transcript (Task 7c).
+      const lookup = (x: string) => live.current.index.get(x);
+      const canRun = kind === "expand" || info.node.children.length > 0 || (kind === "organize" && canOrganizeNode(lookup, id));
+      if (!canRun) return showToast(NEEDS_CHILDREN);
+      setSelectedId(id);
+      setMenu(null);
+      setAi({ kind, nodeId: id, ready: true });
+    },
+    [showToast],
+  );
+
+  /**
+   * W with several nodes selected: every selected node that 정리하기 can work on (long text, or
+   * children) gets its own call, one after another (at most MAX_BATCH), in one preview. Short
+   * childless nodes are skipped and the dialog says how many. The selection stays as it is.
+   */
+  const openOrganizeMany = useCallback(() => {
+    const { index: idx, selIds: ids, editable: canEdit } = live.current;
+    if (!canEdit) return showToast("보기 전용 맵에서는 AI를 쓸 수 없어요");
+    // Long nodes first, so the MAX_BATCH cap never drops a long node for a short one; meeting leaves last.
+    const { picked: usable, skipped } = organizeBatchOrder((x) => idx.get(x), ids);
+    if (!usable.length) return showToast(NEEDS_CHILDREN);
+    const over = Math.max(0, usable.length - MAX_BATCH);
+    const picked = usable.slice(0, MAX_BATCH);
+    setMenu(null);
+    if (picked.length === 1 && !skipped && !over) return setAi({ kind: "organize", nodeId: picked[0].id, ready: true });
+    setAi({ kind: "organize", ready: true, targets: picked.map((n) => ({ id: n.id, label: n.text })), skipped, over });
+  }, [showToast]);
+
+  /**
+   * Alt+up/down. Under a `both` root the children alternate right/left, so they swap within
+   * their own side (±2); everywhere else it is the next sibling (±1).
+   */
+  const moveAmongSiblings = useCallback(
+    (id: string, dir: -1 | 1) => {
+      const { index: idx, rootId: root } = live.current;
+      const info = idx.get(id);
+      if (!info?.parentId) return;
+      const parent = idx.get(info.parentId)?.node;
+      const stride = parent && info.parentId === root && effectiveLayout(parent, true) === "both" ? 2 : 1;
+      run(() => {
+        reorderSibling(doc, id, dir * stride);
+      });
+      live.current.um.stopCapturing();
+    },
+    [doc, run],
+  );
+
   const exec = useCallback(
     (cmd: EditorCommand) => {
       const { sel: cur, rootId: root } = live.current;
       const target = cur ?? root;
       if (!target) return;
       switch (cmd) {
+        case "aiExpand":
+          return openAiReady("expand", target);
+        case "aiOrganize":
+          if (live.current.selIds.size > 1) return openOrganizeMany();
+          return openAiReady("organize", target);
+        case "aiReduce":
+          return openAiReady("reduce", target);
+        case "comment":
+          return openComments(target);
+        case "help":
+          return setHelp(true);
+        case "clearSelection":
+          if (live.current.panel) return setPanel(null);
+          return setSelectedId(null);
+        case "moveUp":
+        case "moveDown":
+          return cur && moveAmongSiblings(cur, cmd === "moveUp" ? -1 : 1);
+        case "outdent":
+          if (cur) {
+            run(() => {
+              outdentNode(doc, cur);
+            });
+            live.current.um.stopCapturing();
+          }
+          return;
+        case "toggleCollapse": {
+          const n = cur ? live.current.index.get(cur)?.node : undefined;
+          if (!cur || !n || cur === root || n.children.length === 0) return;
+          return patchNode(cur, { collapsed: !n.collapsed });
+        }
         case "addChild":
           return addChildTo(target);
         case "addSibling":
           return addSiblingOf(target);
         case "delete":
+          if (live.current.selIds.size > 1) return removeSelected();
           return cur && removeNode(cur);
         case "startEdit":
           return startEdit(target);
@@ -435,22 +702,36 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           return;
       }
     },
-    [addChildTo, addSiblingOf, navigate, redo, removeNode, startEdit, undo],
+    [addChildTo, addSiblingOf, doc, moveAmongSiblings, navigate, openAiReady, openComments, openOrganizeMany, patchNode, redo, removeNode, removeSelected, run, startEdit, undo],
   );
 
   // ---- keyboard (select mode; the node text field handles edit mode itself)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || live.current.menuFor || live.current.aiOpen) return;
+      if (e.defaultPrevented || live.current.menuFor || live.current.aiOpen || live.current.help) return;
       const t = e.target as HTMLElement | null;
       if (t && t !== document.body && !wrapRef.current?.contains(t)) return;
+      // embedded beside other content: keys typed on the page around the map are not map shortcuts
+      if (embedded && !(t && wrapRef.current?.contains(t))) return;
       if (t?.closest("input, textarea, select, button, a, [contenteditable='true'], [role=menu]")) return;
-      const cmd = resolveKey(
-        { key: e.key, isComposing: e.isComposing || e.keyCode === 229, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey },
-        "select",
-      );
+      // No text field has focus here, so only a real composition counts: with the Korean IME
+      // on, a plain letter arrives as key "Process" / keyCode 229 and must still be a shortcut
+      // (resolveKey matches letters on `code`). The node's text field keeps the 229 check.
+      const input = {
+        key: e.key,
+        code: e.code,
+        isComposing: e.isComposing,
+        shiftKey: e.shiftKey,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey,
+        repeat: e.repeat,
+      };
+      const cmd = resolveKey(input, "select");
       if (!cmd) {
-        if (e.key === "Escape") setSelectedId(null);
+        // A held shortcut does nothing more, but its repeats stay ours: otherwise a held
+        // Shift+Tab moves focus off the canvas and a held Ctrl+E reaches the address bar.
+        if (e.repeat && resolveKey({ ...input, repeat: false }, "select")) e.preventDefault();
         return;
       }
       e.preventDefault();
@@ -458,7 +739,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [exec]);
+  }, [exec, embedded]);
 
   // ---- pointer gestures on nodes: tap/click select, double tap edit, long-press menu, drag to reparent
   const gesture = useRef<Gesture | null>(null);
@@ -496,6 +777,13 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
 
   const tapNode = useCallback(
     (id: string) => {
+      if (live.current.selectMode) {
+        lastTap.current = null; // in 선택 모드 a tap only toggles (no double-tap edit)
+        setSelectedId({ toggle: id });
+        setMenu(null);
+        focusCanvas();
+        return;
+      }
       const now = Date.now();
       const prev = lastTap.current;
       lastTap.current = { id, t: now };
@@ -599,6 +887,62 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     };
   }, [cancelGesture, doc, hitTest, rf, run, subtreeOf, tapNode]);
 
+  // ---- Shift+drag on empty canvas: selection box (a plain drag still pans)
+  const boxRef = useRef<BoxState | null>(null);
+  const suppressPaneClickUntil = useRef(0);
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const set = (b: BoxState | null) => {
+      boxRef.current = b;
+      setBox(b);
+    };
+    const down = (e: PointerEvent) => {
+      if (e.pointerType !== "mouse" || e.button !== 0 || !e.shiftKey || !live.current.editable) return;
+      const t = e.target as HTMLElement | null;
+      if (!t?.closest(".react-flow__pane")) return;
+      if (t.closest(".react-flow__node, .react-flow__panel, .react-flow__node-toolbar, button, a, input, textarea")) return;
+      // Ours, not React Flow's: no pan (the compatibility mousedown is suppressed) and no text selection.
+      e.preventDefault();
+      e.stopPropagation();
+      const r = wrap.getBoundingClientRect();
+      set({ pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, x1: e.clientX, y1: e.clientY, add: e.ctrlKey || e.metaKey, ox: r.left, oy: r.top });
+    };
+    const move = (e: PointerEvent) => {
+      const b = boxRef.current;
+      if (b && e.pointerId === b.pointerId) set({ ...b, x1: e.clientX, y1: e.clientY });
+    };
+    const up = (e: PointerEvent) => {
+      const b = boxRef.current;
+      if (!b || e.pointerId !== b.pointerId) return;
+      set(null);
+      const [l, r] = [Math.min(b.x0, e.clientX), Math.max(b.x0, e.clientX)];
+      const [t, btm] = [Math.min(b.y0, e.clientY), Math.max(b.y0, e.clientY)];
+      if (r - l < 4 && btm - t < 4) return; // a Shift+click: the pane click behaves as usual
+      suppressPaneClickUntil.current = Date.now() + 300; // the click that ends the drag must not clear it
+      const inside: string[] = [];
+      wrap.querySelectorAll<HTMLElement>('[data-testid="mind-node"]').forEach((el) => {
+        const n = el.getBoundingClientRect();
+        const id = el.dataset.nodeId;
+        if (id && n.left >= l && n.right <= r && n.top >= t && n.bottom <= btm) inside.push(id);
+      });
+      if (inside.length || !b.add) setSelectedId({ many: inside, add: b.add });
+      setMenu(null);
+      focusCanvas();
+    };
+    const cancel = () => set(null);
+    wrap.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    return () => {
+      wrap.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+    };
+  }, [focusCanvas]);
+
   const actions = useMemo<EditorActions>(
     () => ({
       nodePointerDown(e, id) {
@@ -610,6 +954,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
         if (kind === "mouse") {
           if (e.button !== 0) return;
           e.preventDefault(); // no canvas pan and no text selection: this press belongs to the node
+          if (e.ctrlKey || e.metaKey) return; // Ctrl/⌘+click toggles the node (in nodeClick), never drags
           gesture.current = { kind, id, pointerId: e.pointerId, x0: e.clientX, y0: e.clientY, armed: true, active: false, timer: null };
           return;
         }
@@ -620,7 +965,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           g.armed = true;
           g.timer = null;
           setPressing(id);
-          setSelectedId(id);
+          if (!live.current.selectMode) setSelectedId(id); // 선택 모드 keeps the picked set
           navigator.vibrate?.(12);
         }, LONG_PRESS_MS);
         gesture.current = g;
@@ -628,13 +973,13 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       nodeClick(e, id) {
         e.stopPropagation();
         if (lastPointer.current === "touch" || Date.now() < suppressClickUntil.current) return;
-        setSelectedId(id);
+        setSelectedId(e.ctrlKey || e.metaKey || live.current.selectMode ? { toggle: id } : id);
         setMenu(null);
         focusCanvas();
       },
       nodeDoubleClick(e, id) {
         e.stopPropagation();
-        if (lastPointer.current === "touch") return;
+        if (lastPointer.current === "touch" || e.ctrlKey || e.metaKey || live.current.selectMode) return;
         startEdit(id);
       },
       nodeContextMenu(e, id) {
@@ -644,12 +989,26 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
         setSelectedId(id);
         setMenu({ id, x: e.clientX, y: e.clientY });
       },
+      // Enter and blur/click-away both end here. An empty node is a deleted node: a fresh one
+      // is taken back (no undo step), an existing leaf is deleted (one undo step), and the
+      // root or a node with children keeps its previous text.
       commitEdit(id, text) {
         const e = live.current.edit;
         setEditing(null);
         const info = live.current.index.get(id);
-        const value = text.replace(/\s+$/, "");
-        if (info && value !== info.node.text) run(() => updateNode(doc, id, { text: value }), !!e?.fresh && e.id === id);
+        const fresh = !!e?.fresh && e.id === id;
+        if (info) {
+          const act = endEditAction({
+            text,
+            previous: info.node.text,
+            fresh,
+            isRoot: id === live.current.rootId,
+            hasChildren: info.node.children.length > 0,
+          });
+          if (act.kind === "removeFresh") takeBackFresh(id, info.parentId);
+          else if (act.kind === "delete") removeNode(id);
+          else if (act.kind === "write") run(() => updateNode(doc, id, { text: act.text }), fresh);
+        }
         live.current.um.stopCapturing();
         focusCanvas();
       },
@@ -657,17 +1016,9 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
         const e = live.current.edit;
         setEditing(null);
         const info = live.current.index.get(id);
-        if (e?.fresh && e.id === id && info) {
-          // Escape on a brand-new node takes it back (no empty orphans), leaving no undo step.
-          // On an existing node nothing was written, so its text simply stays as it was.
-          const u = live.current.um;
-          if (u.undoStack.length) {
-            u.undo();
-            u.redoStack.pop();
-            setStacks({ undo: u.undoStack.length > 0, redo: u.redoStack.length > 0 });
-          }
-          setSelectedId(info.parentId);
-        }
+        // Escape on a brand-new node takes it back (no empty orphans), leaving no undo step.
+        // On an existing node nothing was written, so its text simply stays as it was.
+        if (e?.fresh && e.id === id && info) takeBackFresh(id, info.parentId);
         focusCanvas();
       },
       toggleChecked(id) {
@@ -682,10 +1033,12 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
         setSelectedId(id);
         setMenu(null);
         setPanel("comments");
+        // Only C / the menu's 댓글 focus the comment box.
+        setCommentFocus(0);
         refreshComments();
       },
     }),
-    [doc, focusCanvas, patchNode, refreshComments, run, startEdit],
+    [doc, focusCanvas, patchNode, refreshComments, removeNode, run, startEdit, takeBackFresh],
   );
 
   // ---- cursor presence (mouse/pen only; a finger isn't a cursor)
@@ -707,51 +1060,30 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       buildFlowNodes(
         {
           positions,
+          edges: layout.edges,
+          grow: layout.grow,
           index,
-          widths,
-          rootHeight: BASE.rootHeight * scale,
-          nodeHeight: BASE.height * scale,
-          fallbackWidth: BASE.minWidth * scale,
           selectedId: sel,
+          selectedIds: selIds,
           editingId: edit?.id ?? null,
           editable,
           remoteByNode,
           drag,
           pressingId: pressing,
           commentCounts,
+          recent,
         },
         nodeCache,
       ),
-    [positions, index, widths, scale, drag, sel, edit, editable, remoteByNode, pressing, commentCounts, nodeCache],
+    [positions, layout.edges, layout.grow, index, drag, sel, selIds, edit, editable, remoteByNode, pressing, commentCounts, recent, nodeCache],
   );
 
   // Edges only care which subtree is being dragged, not every pointer move.
   const dragSubtree = drag?.subtree ?? null;
-  const edges = useMemo<Edge[]>(() => {
-    const out: Edge[] = [];
-    for (const [id, p] of Object.entries(positions)) {
-      const info = index.get(id);
-      if (!info?.parentId) continue;
-      const left = p.side === "left";
-      out.push({
-        id: `e-${id}`,
-        source: info.parentId,
-        target: id,
-        sourceHandle: left ? "l-src" : "r-src",
-        targetHandle: left ? "r-tgt" : "l-tgt",
-        selectable: false,
-        focusable: false,
-        interactionWidth: 0,
-        style: {
-          stroke: info.hue,
-          strokeWidth: (info.depth === 1 ? 3 : 2) * scale,
-          strokeLinecap: "round",
-          opacity: dragSubtree?.has(id) ? 0.45 : 1,
-        },
-      });
-    }
-    return out;
-  }, [positions, index, scale, dragSubtree]);
+  const edges = useMemo<Edge[]>(
+    () => buildFlowEdges(layout.edges, index, scale, dragSubtree, { positions, spines: layout.spines }),
+    [layout.edges, layout.spines, positions, index, scale, dragSubtree],
+  );
 
   // ---- viewport: fit once on load, keep the selection in view
   useEffect(() => {
@@ -765,22 +1097,36 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       const m = 64;
       if (r.left < w.left + m || r.right > w.right - m || r.top < w.top + m || r.bottom > w.bottom - m) {
         const p = live.current.positions[sel];
-        if (p) void rf.setCenter(p.x + (live.current.widths.get(sel) ?? 0) / 2, p.y, { zoom: rf.getZoom(), duration: 220 });
+        if (p) void rf.setCenter(p.x + p.w / 2, p.y + p.h / 2, { zoom: rf.getZoom(), duration: 220 });
       }
     });
     return () => cancelAnimationFrame(raf);
   }, [sel, edit?.id, rf]);
 
   const selInfo = sel ? index.get(sel) : undefined;
-  const showTools = editable && !!sel && !edit && !drag && !menuFor && !ai;
-  const plusSide = positions[sel ?? ""]?.side === "left" ? Position.Left : Position.Right;
+  // The shape the selected node is drawn in (its own layout, else the nearest ancestor's).
+  const selShape = useMemo<LayoutKind | undefined>(() => {
+    if (!sel || !index.has(sel)) return undefined;
+    const chain: NodeData[] = [];
+    for (let id: string | null = sel; id; id = index.get(id)?.parentId ?? null) {
+      const info = index.get(id);
+      if (!info) break;
+      chain.push(info.node);
+    }
+    return shownLayout(chain);
+  }, [sel, index]);
+  const showTools = editable && !!sel && !edit && !drag && !menuFor && !ai && !help && !box;
+  // Several nodes selected: a count bar with 삭제 replaces the node toolbar.
+  const showMulti = showTools && multi;
+  // 자식 추가 sits where the children grow.
+  const plusSide = EDGE_POS[(sel && layout.grow[sel]) || "right"];
 
   const jumpToNode = useCallback(
     (id: string) => {
       const p = live.current.positions[id];
       if (!p) return;
       setSelectedId(id);
-      void rf.setCenter(p.x + (live.current.widths.get(id) ?? 0) / 2, p.y, { zoom: Math.max(rf.getZoom(), 0.8), duration: 250 });
+      void rf.setCenter(p.x + p.w / 2, p.y + p.h / 2, { zoom: Math.max(rf.getZoom(), 0.8), duration: 250 });
     },
     [rf],
   );
@@ -790,51 +1136,94 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     const id = menuFor?.id;
     setMenu(null);
     if (!id) return;
-    if (a === "comment") {
-      setSelectedId(id);
-      setPanel("comments");
-      refreshComments();
-    } else if (a === "addChild") addChildTo(id);
+    if (a === "comment") openComments(id);
+    else if (a === "addChild") addChildTo(id);
     else if (a === "addSibling") addSiblingOf(id);
     else if (a === "delete") removeNode(id);
-    else if (a === "aiExpand" || a === "aiOrganize") {
+    else if (a === "aiExpand" || a === "aiOrganize" || a === "aiReduce") {
       setSelectedId(id);
-      if (editable) setAi({ kind: a === "aiExpand" ? "expand" : "organize", nodeId: id });
+      const kind = a === "aiExpand" ? "expand" : a === "aiOrganize" ? "organize" : "reduce";
+      if (editable) setAi({ kind, nodeId: id, ready: paidSearch(kind, id) });
     }
-    else if (a === "decorate") {
+    else if (a === "decorate" || a === "layout") {
       setSelectedId(id);
-      setDecor((d) => ({ id, nonce: (d?.nonce ?? 0) + 1 }));
+      setDecor((d) => ({ id, nonce: (d?.nonce ?? 0) + 1, section: a === "layout" ? "layout" : "color" }));
     }
   };
 
+  /** One node's 정리하기 result: tidied children, or long text split into branches. */
+  const applyOrganizePart = (nodeId: string, a: OrganizeApply) => {
+    if (a.kind === "split") applySplit(doc, nodeId, a);
+    else applyOrganize(doc, nodeId, a.items);
+  };
+
   /** Applies a confirmed AI result as one undoable edit of this user. */
-  const applyAi = (nodeId: string, a: AiApply) => {
+  const applyAi = (picked: string, a: AiApply) => {
+    let moves: CommentMove[] = [];
+    // a meeting-map W on a short leaf answers for the leaf's parent (Task 7c): apply there
+    const nodeId = (a.kind === "organize" || a.kind === "split") && a.targetId ? a.targetId : picked;
+    // the target was deleted meanwhile (a peer, or the AI refresh): nothing to apply, nothing to select
+    if ((a.kind === "organize" || a.kind === "split") && !findInTree(getTree(doc), nodeId)) return showToast("정리할 가지가 지워졌어요");
     const ok = run(() => {
       if (a.kind === "expand") {
         if (live.current.index.get(nodeId)?.node.collapsed) updateNode(doc, nodeId, { collapsed: false });
         applyExpand(doc, nodeId, a.ideas);
+      } else if (a.kind === "organize" || a.kind === "split") {
+        applyOrganizePart(nodeId, a);
+      } else if (a.kind === "batch") {
+        // Several nodes, one transaction (one undo step). A node a peer deleted meanwhile is
+        // skipped; the others still apply.
+        for (const part of a.parts) {
+          if (!findInTree(getTree(doc), part.nodeId)) continue;
+          applyOrganizePart(part.nodeId, part.apply);
+        }
       } else {
-        applyOrganize(doc, nodeId, a.outline);
+        moves = applyReduce(doc, nodeId, a.items);
       }
     });
     live.current.um.stopCapturing();
-    if (ok) setSelectedId(nodeId);
+    if (ok && a.kind !== "batch") setSelectedId(nodeId); // a batch keeps the multi-selection
+    // 가지 줄이기: the merged-away nodes' comments follow their survivor. Not undone by Ctrl+Z
+    // (comments live on the server, the undo stack only covers the map).
+    if (ok && moves.length) {
+      fetch("/api/comments/move", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ mapId, moves }),
+      })
+        .then((res) => {
+          if (!res.ok) showToast("지워진 노드의 댓글을 옮기지 못했어요");
+        })
+        .catch(() => showToast("지워진 노드의 댓글을 옮기지 못했어요"))
+        .finally(refreshComments);
+    }
   };
 
-  return (
-    <EditorActionsContext.Provider value={actions}>
-      <header className="z-30 flex h-16 shrink-0 items-center gap-2 border-b border-border bg-background/90 px-2 backdrop-blur-md sm:gap-3 sm:px-4">
-        <Link
-          href={backHref}
-          aria-label="목록으로"
-          className="grid size-11 shrink-0 place-items-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <ArrowLeft aria-hidden className="size-5" />
-        </Link>
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-base leading-tight sm:text-lg">{title}</h1>
-          <p className="truncate text-xs text-muted-foreground">{projectName}</p>
-        </div>
+  const body = (
+    <>
+      <header
+        className={cn(
+          "z-30 flex shrink-0 items-center gap-2 border-b border-border bg-background/90 px-2 backdrop-blur-md sm:gap-3",
+          embedded ? "h-14 overflow-x-auto sm:px-2" : "h-16 sm:px-4",
+        )}
+      >
+        {embedded ? (
+          <div className="min-w-0 flex-1" />
+        ) : (
+          <>
+            <Link
+              href={backHref}
+              aria-label="목록으로"
+              className="grid size-11 shrink-0 place-items-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <ArrowLeft aria-hidden className="size-5" />
+            </Link>
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-base leading-tight sm:text-lg">{title}</h1>
+              <p className="truncate text-xs text-muted-foreground">{projectName}</p>
+            </div>
+          </>
+        )}
         <PresenceAvatars peers={peers} />
         <StatusBadge status={status} unsynced={unsynced} readOnly={readOnly} />
         {readOnly && (
@@ -844,7 +1233,14 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           </span>
         )}
         <div className="flex shrink-0 items-center">
-          <IconButton label="댓글" onClick={() => setPanel((p) => (p === "comments" ? null : "comments"))}>
+          <IconButton
+            label="댓글"
+            onClick={() => {
+              // Only C / the menu's 댓글 focus the comment box; the header button leaves focus alone.
+              setCommentFocus(0);
+              setPanel((p) => (p === "comments" ? null : "comments"));
+            }}
+          >
             <MessageCircle aria-hidden className="size-5" />
           </IconButton>
           <IconButton label="버전 기록" onClick={() => setPanel((p) => (p === "versions" ? null : "versions"))}>
@@ -852,6 +1248,34 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           </IconButton>
           <ExportMenu mapId={mapId} title={title} />
           {editable && <MapAiMenu onPick={(kind) => setAi({ kind })} />}
+          <button
+            type="button"
+            aria-label="최근 수정"
+            title="최근 수정 — 3일 안에 고친 노드를 표시 (보라: AI, 주황: 사람)"
+            aria-pressed={recentOn}
+            onClick={toggleRecent}
+            className="grid size-11 cursor-pointer place-items-center rounded-control text-foreground transition-colors hover:bg-accent aria-pressed:bg-primary-soft aria-pressed:text-primary-soft-foreground"
+          >
+            <Clock aria-hidden className="size-5" />
+          </button>
+          {editable && (
+            <button
+              type="button"
+              aria-label="선택 모드"
+              title="선택 모드 — 탭해서 여러 노드 고르기"
+              aria-pressed={selectMode}
+              onClick={() => {
+                setSelectMode((m) => !m);
+                focusCanvas();
+              }}
+              className="grid size-11 cursor-pointer place-items-center rounded-control text-foreground transition-colors hover:bg-accent aria-pressed:bg-primary-soft aria-pressed:text-primary-soft-foreground"
+            >
+              <SquareDashedMousePointer aria-hidden className="size-5" />
+            </button>
+          )}
+          <IconButton label="단축키 도움말" onClick={() => setHelp(true)}>
+            <CircleHelp aria-hidden className="size-5" />
+          </IconButton>
         </div>
         {editable && (
           <div className="flex shrink-0 items-center">
@@ -886,6 +1310,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
             nodes={flowNodes}
             edges={edges}
             nodeTypes={NODE_TYPES}
+            edgeTypes={EDGE_TYPES}
             nodesDraggable={false}
             nodesConnectable={false}
             nodesFocusable={false}
@@ -909,15 +1334,24 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
             // Any node handler makes React Flow give nodes pointer events; ours live in MindNode.
             onNodeClick={noop}
             onPaneClick={() => {
-              setSelectedId(null);
+              if (Date.now() < suppressPaneClickUntil.current) return;
+              // In 선택 모드 a stray tap on the canvas keeps the picked set (Esc or 「선택 해제」 clears it).
+              if (!live.current.selectMode) setSelectedId(null);
               setMenu(null);
               focusCanvas();
             }}
           >
             <Background variant={BackgroundVariant.Dots} gap={22} size={1.6} color="var(--input)" />
+            {selectMode && (
+              <Panel position="top-center" className="!mt-3 pointer-events-none">
+                <p className="rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground shadow-card">
+                  선택 모드 — 노드를 탭해서 고르고 빼요
+                </p>
+              </Panel>
+            )}
             <RemoteCursors peers={peers} />
 
-            {showTools && sel && (
+            {showTools && !multi && sel && (
               <FlowNodeToolbar
                 nodeId={sel}
                 isVisible
@@ -941,18 +1375,35 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
             <Panel position="bottom-right" className="!m-3 sm:!m-4">
               <ZoomControls />
             </Panel>
-            {showTools && sel && selInfo ? (
+            {showMulti ? (
+              <Panel position="bottom-center" className="!mb-3 sm:!mb-4">
+                <MultiSelectBar
+                  count={selIds.size}
+                  onDelete={removeSelected}
+                  onClear={() => {
+                    setSelectedId(null);
+                    focusCanvas();
+                  }}
+                />
+              </Panel>
+            ) : showTools && sel && selInfo ? (
               <Panel position="bottom-center" className="!mb-3 sm:!mb-4">
                 <NodeToolbar
                   key={`${sel}:${decor?.id === sel ? decor.nonce : 0}`}
                   node={selInfo.node}
                   mapId={mapId}
                   isRoot={sel === rootId}
-                  initialSection={decor?.id === sel ? "color" : null}
+                  initialSection={decor?.id === sel ? decor.section : null}
                   onPatch={(p) => patchNode(sel, p)}
                   onDelete={() => removeNode(sel)}
-                  onAi={(kind) => setAi({ kind, nodeId: sel })}
+                  onAi={(kind) => setAi({ kind, nodeId: sel, ready: paidSearch(kind, sel) })}
                   hasChildren={selInfo.node.children.length > 0}
+                  canOrganize={canOrganizeNode((x) => index.get(x), sel)}
+                  layout={selShape}
+                  onConfirmFlag={() => {
+                    run(() => clearFlag(doc, sel));
+                    live.current.um.stopCapturing();
+                  }}
                 />
               </Panel>
             ) : (
@@ -960,12 +1411,25 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
               pointerKind === "mouse" && (
                 <Panel position="bottom-center" className="!mb-4 max-md:hidden">
                   <p className="rounded-full border border-border bg-card/90 px-3 py-1.5 text-xs text-muted-foreground shadow-card backdrop-blur">
-                    <Kbd>Space</Kbd> 자식 · <Kbd>Tab</Kbd> 형제 · <Kbd>Enter</Kbd> 고치기 · <Kbd>Del</Kbd> 지우기 · 끌어서 옮기기
+                    <Kbd>Space</Kbd> 자식 · <Kbd>Tab</Kbd> 형제 · <Kbd>Enter</Kbd> 고치기 · <Kbd>Del</Kbd> 지우기 · <Kbd>?</Kbd> 단축키
                   </p>
                 </Panel>
               )
             )}
           </ReactFlow>
+        )}
+        {box && (
+          <div
+            aria-hidden
+            data-testid="selection-box"
+            className="pointer-events-none absolute z-40 rounded-sm border-[1.5px] border-dashed border-primary bg-primary/10"
+            style={{
+              left: Math.min(box.x0, box.x1) - box.ox,
+              top: Math.min(box.y0, box.y1) - box.oy,
+              width: Math.abs(box.x1 - box.x0),
+              height: Math.abs(box.y1 - box.y0),
+            }}
+          />
         )}
       </div>
 
@@ -975,6 +1439,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           y={menuFor.y}
           isRoot={menuFor.id === rootId}
           hasChildren={(index.get(menuFor.id)?.node.children.length ?? 0) > 0}
+          canOrganize={canOrganizeNode((x) => index.get(x), menuFor.id)}
           editable={editable}
           onAction={onMenuAction}
           onClose={() => setMenu(null)}
@@ -992,7 +1457,11 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           canModerate={canModerate}
           onJump={jumpToNode}
           onChanged={refreshComments}
-          onClose={() => setPanel(null)}
+          onClose={() => {
+            setPanel(null);
+            focusCanvas();
+          }}
+          focusComposer={commentFocus}
         />
       )}
       {panel === "versions" && <VersionsPanel mapId={mapId} canEdit={editable} onClose={() => setPanel(null)} />}
@@ -1003,8 +1472,13 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           nodeId={ai.nodeId}
           nodeLabel={ai.nodeId ? (index.get(ai.nodeId)?.node.text ?? "") : undefined}
           mapTitle={title}
+          labelOf={(id) => index.get(id)?.node.text}
+          ready={ai.ready}
+          targets={ai.targets}
+          skipped={ai.skipped}
+          over={ai.over}
           onApply={(a) => {
-            const nodeId = ai.nodeId;
+            const nodeId = ai.nodeId ?? (a.kind === "batch" ? a.parts[0]?.nodeId : undefined);
             setAi(null);
             if (nodeId) applyAi(nodeId, a);
             focusCanvas();
@@ -1014,6 +1488,38 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
             focusCanvas();
           }}
         />
+      )}
+      {help && (
+        <ShortcutHelp
+          onClose={() => {
+            setHelp(false);
+            focusCanvas();
+          }}
+        />
+      )}
+      {toast && (
+        <div
+          key={toast.n}
+          role="status"
+          data-testid="editor-toast"
+          className="pointer-events-none fixed inset-x-0 top-20 z-50 flex justify-center px-4"
+        >
+          <p className="animate-in rounded-full bg-foreground px-4 py-2 text-sm font-semibold text-background shadow-raised duration-150 fade-in slide-in-from-top-2">
+            {toast.text}
+          </p>
+        </div>
+      )}
+    </>
+  );
+
+  return (
+    <EditorActionsContext.Provider value={actions}>
+      {embedded ? (
+        <div data-testid="embedded-map" className="flex h-full min-h-0 flex-col overflow-hidden">
+          {body}
+        </div>
+      ) : (
+        body
       )}
     </EditorActionsContext.Provider>
   );
@@ -1026,6 +1532,36 @@ function Kbd({ children }: { children: React.ReactNode }) {
     <kbd className="rounded border border-border bg-muted px-1 py-px font-sans text-[0.6875rem] font-semibold text-foreground">
       {children}
     </kbd>
+  );
+}
+
+/** Shown instead of the node toolbar while several nodes are selected. */
+function MultiSelectBar({ count, onDelete, onClear }: { count: number; onDelete: () => void; onClear: () => void }) {
+  const btn = "grid size-11 shrink-0 cursor-pointer place-items-center rounded-control transition-colors duration-150";
+  return (
+    <div
+      role="toolbar"
+      aria-label="여러 노드 선택"
+      onPointerDown={(e) => e.stopPropagation()}
+      className="nodrag nopan flex items-center gap-1 rounded-2xl border border-border bg-popover p-1 pl-4 text-popover-foreground shadow-raised"
+    >
+      <span data-testid="selection-count" className="pr-1 text-[0.9375rem] font-semibold whitespace-nowrap">
+        {count}개 선택
+      </span>
+      <span aria-hidden className="mx-0.5 h-6 w-px shrink-0 bg-border" />
+      <button
+        type="button"
+        title="선택한 노드 삭제 (Delete)"
+        aria-label="선택한 노드 삭제"
+        onClick={onDelete}
+        className={cn(btn, "text-destructive hover:bg-destructive-soft")}
+      >
+        <Trash2 aria-hidden className="size-[1.125rem]" />
+      </button>
+      <button type="button" title="선택 해제 (Esc)" aria-label="선택 해제" onClick={onClear} className={cn(btn, "text-foreground hover:bg-accent")}>
+        <X aria-hidden className="size-[1.125rem]" />
+      </button>
+    </div>
   );
 }
 

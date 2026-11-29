@@ -3,9 +3,10 @@
 @import "shadcn/tailwind.css";
 
 /*
- * Design tokens. Two themes switch on <html data-theme="…">:
- *   default — calm, paper-white workspace, deep teal ink for actions
- *   kids    — warm cream, tangerine actions, chunkier corners and larger type
+ * Design tokens. Three themes switch on <html data-theme="…">:
+ *   white — calm light workspace, blue ink for actions
+ *   dark  — night canvas, light text
+ *   mix   — dark canvas with light-sky menus, sidebar and cards
  * Components only use the semantic names below (bg-primary, text-muted-foreground, …),
  * never raw colours, so a theme is a pure variable swap.
  */
@@ -66,35 +67,48 @@
   --shadow-raised: var(--elev-raised);
 }
 
+/* Shared by every theme: shape, weight and the recent-edit marks sit outside the colour palette. */
 :root,
-[data-theme="default"] {
-  --background: #f6f6f3;
-  --foreground: #1b1d21;
+[data-theme] {
+  --radius: 0.625rem;
+  --control-radius: 0.625rem; /* buttons, inputs, nav items */
+  --tile-radius: 0.625rem; /* icon tiles, avatars' square cousins */
+  --stripe: 3px;
+  --heading-weight: 700;
+  --heading-tracking: -0.02em;
+  font-size: 100%;
+}
+
+:root,
+[data-theme="white"] {
+  color-scheme: light;
+  --background: #f4f6fa;
+  --foreground: #1d2433;
   --card: #ffffff;
-  --card-foreground: #1b1d21;
+  --card-foreground: #1d2433;
   --popover: #ffffff;
-  --popover-foreground: #1b1d21;
-  --primary: #0e6b5f;
+  --popover-foreground: #1d2433;
+  --primary: #2f5bd3;
   --primary-foreground: #ffffff;
-  --primary-soft: #e3f0ec;
-  --primary-soft-foreground: #0a5047;
-  --secondary: #ecece6;
-  --secondary-foreground: #1b1d21;
-  --muted: #efefea;
-  --muted-foreground: #5b5f66;
-  --accent: #ecece6;
-  --accent-foreground: #1b1d21;
+  --primary-soft: #e8eefc;
+  --primary-soft-foreground: #1d2a4d;
+  --secondary: #eceff5;
+  --secondary-foreground: #1d2433;
+  --muted: #eef1f6;
+  --muted-foreground: #5b6475;
+  --accent: #e3e8f2;
+  --accent-foreground: #1d2433;
   --destructive: #b83227;
-  --destructive-soft: #fbe9e7;
+  --destructive-soft: #fde2e1;
   --success: #2f7d46;
-  --border: #e2e2db;
-  --input: #cfcfc6;
-  --ring: #0e6b5f;
-  --sidebar: #fbfbf9;
-  --sidebar-foreground: #3b3e44;
-  --sidebar-accent: #e3f0ec;
-  --sidebar-accent-foreground: #0a5047;
-  --sidebar-border: #e2e2db;
+  --border: #dde2ec;
+  --input: #c3cad8;
+  --ring: #2f5bd3;
+  --sidebar: #f7f8fb;
+  --sidebar-foreground: #2a3140;
+  --sidebar-accent: #e3e8f2;
+  --sidebar-accent-foreground: #1d2a4d;
+  --sidebar-border: #dde2ec;
 
   /* mind-map branch hues: project/map identity marks (never text) */
   --branch-1: #2a9d8f;
@@ -104,64 +118,121 @@
   --branch-5: #9a5ba6;
   --branch-6: #6a994e;
 
-  --radius: 0.625rem;
-  --control-radius: 0.625rem; /* buttons, inputs, nav items */
-  --tile-radius: 0.625rem; /* icon tiles, avatars' square cousins */
-  --stripe: 3px;
+  /* recent-edit highlight: who last touched a node */
+  --edit-ai: #8b5cf6;
+  --edit-human: #f97316;
+  /* meeting map 「확인 필요」: a light-red fill (distinct from the purple/orange recent-edit rings) */
+  --node-flag-bg: #fde4e4;
+  --node-flag-border: #e8a3a3;
+
   --star: #d99a2b;
-  --elev-card: 0 1px 2px rgb(27 29 33 / 0.05), 0 0 0 1px rgb(27 29 33 / 0.02);
-  --elev-raised: 0 12px 32px -12px rgb(27 29 33 / 0.22), 0 2px 6px rgb(27 29 33 / 0.06);
-  --heading-weight: 700;
-  --heading-tracking: -0.02em;
-  font-size: 100%;
+  --elev-card: 0 1px 2px rgb(29 36 51 / 0.05), 0 0 0 1px rgb(29 36 51 / 0.02);
+  --elev-raised: 0 12px 32px -12px rgb(29 36 51 / 0.22), 0 2px 6px rgb(29 36 51 / 0.06);
 }
 
-[data-theme="kids"] {
-  --background: #fff6e9;
-  --foreground: #2b2620;
-  --card: #ffffff;
-  --card-foreground: #2b2620;
-  --popover: #ffffff;
-  --popover-foreground: #2b2620;
-  --primary: #c2470a;
-  --primary-foreground: #ffffff;
-  --primary-soft: #ffe7d2;
-  --primary-soft-foreground: #8a3206;
-  --secondary: #fdebd2;
-  --secondary-foreground: #2b2620;
-  --muted: #fcefdc;
-  --muted-foreground: #6b5b49;
-  --accent: #fde8c8;
-  --accent-foreground: #2b2620;
-  --destructive: #c92a2a;
-  --destructive-soft: #ffe3e3;
-  --success: #237a35;
-  --border: #f0dcc0;
-  --input: #e3c9a6;
-  --ring: #e8590c;
-  --sidebar: #fffcf6;
-  --sidebar-foreground: #4a3f33;
-  --sidebar-accent: #ffe7d2;
-  --sidebar-accent-foreground: #8a3206;
-  --sidebar-border: #f0dcc0;
+/* dark and mix share the same night canvas; mix then lays light-sky menus over it (see below). */
+[data-theme="dark"],
+[data-theme="mix"] {
+  color-scheme: dark;
+  --background: #11151d;
+  --foreground: #e8ecf4;
+  --secondary: #232b3b;
+  --secondary-foreground: #e8ecf4;
+  --muted: #1c2332;
+  --muted-foreground: #a3adc0;
+  --accent: #2a3347;
+  --accent-foreground: #e8ecf4;
+  --destructive: #f2877f;
+  --destructive-soft: #5a2326;
+  --success: #6fcf8a;
 
-  --branch-1: #f59f00;
-  --branch-2: #1c7ed6;
-  --branch-3: #37b24d;
-  --branch-4: #e64980;
-  --branch-5: #7950f2;
-  --branch-6: #0ca678;
+  /* brighter than white-theme hues so every mark holds 3:1 against the dark canvas */
+  --branch-1: #3ec5b4;
+  --branch-2: #e8b04a;
+  --branch-3: #ee7d5b;
+  --branch-4: #8c9bf0;
+  --branch-5: #c383d1;
+  --branch-6: #8fc46f;
+  --edit-ai: #a78bfa;
+  --edit-human: #fb923c;
+  --star: #e8b04a;
+  --elev-card: 0 1px 2px rgb(0 0 0 / 0.4), 0 0 0 1px rgb(255 255 255 / 0.04);
+  --elev-raised: 0 12px 32px -12px rgb(0 0 0 / 0.7), 0 2px 6px rgb(0 0 0 / 0.4);
+}
 
-  --radius: 1.125rem;
-  --control-radius: 999px; /* pill buttons and fields */
-  --tile-radius: 999px; /* round icon bubbles */
-  --stripe: 6px;
-  --star: #f59f00;
-  --elev-card: 0 3px 0 #f0dcc0, 0 8px 18px -12px rgb(150 95 30 / 0.35);
-  --elev-raised: 0 4px 0 #ecd2ae, 0 18px 36px -16px rgb(150 95 30 / 0.45);
-  --heading-weight: 800;
-  --heading-tracking: -0.01em;
-  font-size: 106.25%; /* 17px base: everything in rem grows with it */
+[data-theme="dark"] {
+  --card: #1a1f2b;
+  --card-foreground: #e8ecf4;
+  --popover: #1f2533;
+  --popover-foreground: #e8ecf4;
+  --primary: #5b86f0;
+  --primary-foreground: #0d1220;
+  --primary-soft: #243049;
+  --primary-soft-foreground: #e3e9f8;
+  --border: #2c3342;
+  --input: #3d4659;
+  --ring: #7d9ff5;
+  --sidebar: #161b26;
+  --sidebar-foreground: #d9deea;
+  --sidebar-accent: #2a3142;
+  --sidebar-accent-foreground: #e3e9f8;
+  --sidebar-border: #2c3342;
+  --node-flag-bg: #4a2428;
+  --node-flag-border: #a8545b;
+}
+
+/*
+ * mix: dark canvas and page, light-sky (연한 하늘) menus, sidebar and cards with dark text.
+ * The surface tokens below are what the light surfaces use; the rule further down hands the
+ * same set to everything drawn on a light surface so nested text keeps its contrast.
+ */
+[data-theme="mix"] {
+  --card: #e0f2fe;
+  --card-foreground: #1d3347;
+  --popover: #e0f2fe;
+  --popover-foreground: #1d3347;
+  --primary: #7fb3e6; /* on the dark canvas */
+  --primary-foreground: #0e1a27;
+  --primary-soft: #26364b;
+  --primary-soft-foreground: #e2ecf8;
+  --border: #2f3a4e;
+  --input: #475671;
+  --ring: #7fb3e6;
+  --sidebar: #dcebf7;
+  --sidebar-foreground: #1d3347;
+  --sidebar-accent: #c3dcf0;
+  --sidebar-accent-foreground: #0f2a40;
+  --sidebar-border: #b9d3e8;
+  /* nodes are light-sky cards with dark text in mix */
+  --node-flag-bg: #fbd9d9;
+  --node-flag-border: #d98c8c;
+}
+
+@layer components {
+  /* Light-sky surfaces inside mix: re-point the general tokens at their light-surface values. */
+  [data-theme="mix"] :is(.bg-card, .bg-popover, .bg-sidebar, [class*="bg-card/"], [class*="bg-popover/"]) {
+    --foreground: #1d3347;
+    --secondary: #cfe4f5;
+    --secondary-foreground: #1d3347;
+    --muted: #cfe4f5;
+    --muted-foreground: #4a6075;
+    --accent: #c3dcf0;
+    --accent-foreground: #0f2a40;
+    --primary: #1f5f99;
+    --primary-foreground: #ffffff;
+    --primary-soft: #c3dcf0;
+    --primary-soft-foreground: #0f2a40;
+    --destructive: #b83227;
+    --destructive-soft: #fde2e1;
+    --success: #1f7a3a;
+    --border: #b9d3e8;
+    --input: #8fb2cf;
+    --ring: #1f5f99;
+    color: var(--card-foreground);
+  }
+  [data-theme="mix"] .bg-sidebar {
+    color: var(--sidebar-foreground);
+  }
 }
 
 @layer base {

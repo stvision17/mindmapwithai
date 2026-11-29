@@ -1,3 +1,4 @@
+import { safeLink } from "@/lib/mindmap/links";
 import {
   Bookmark,
   CalendarDays,
@@ -42,16 +43,7 @@ export const NODE_EMOJI = [
   "🍎", "🎨", "📚", "⚽", "🏠", "✈️", "🎵", "🧩",
 ];
 
-/** Only http(s) links are rendered as links. */
-export function safeLink(link: string | null): string | null {
-  if (!link) return null;
-  try {
-    const u = new URL(link);
-    return u.protocol === "http:" || u.protocol === "https:" ? u.toString() : null;
-  } catch {
-    return null;
-  }
-}
+export { safeLink };
 
 /** Only images uploaded to this app are shown (no remote tracking pixels, no data: URLs). */
 const UPLOAD_URL = /^\/api\/uploads\/[A-Za-z0-9_-]{1,64}\/[a-f0-9]{32}\.(png|jpg|gif|webp)$/;
@@ -59,7 +51,7 @@ export const safeImage = (url: string | null): string | null => (url && UPLOAD_U
 
 // ---------------------------------------------------------------- sizing
 
-/** Base metrics in CSS px at a 16px root; scaled by the theme's root font size (kids is larger). */
+/** Base metrics in CSS px at a 16px root; scaled by the root font size (1 at the default 16px). */
 export const BASE = {
   height: 44,
   rootHeight: 58,

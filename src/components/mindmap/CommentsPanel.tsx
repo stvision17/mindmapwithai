@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, MessageCircle, RotateCcw, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { relativeTime } from "@/lib/format";
@@ -41,6 +41,7 @@ export function CommentsPanel({
   onJump,
   onChanged,
   onClose,
+  focusComposer = 0,
 }: {
   mapId: string;
   comments: CommentItem[];
@@ -55,8 +56,15 @@ export function CommentsPanel({
   onJump: (nodeId: string) => void;
   onChanged: () => void;
   onClose: () => void;
+  /** Bumped by the C shortcut: puts the cursor in the comment box (0 = leave focus alone). */
+  focusComposer?: number;
 }) {
   const [body, setBody] = useState("");
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  // Runs after SidePanel's own mount focus (child effects first), so the box wins.
+  useEffect(() => {
+    if (focusComposer > 0) boxRef.current?.focus({ preventScroll: true });
+  }, [focusComposer]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
@@ -185,6 +193,7 @@ export function CommentsPanel({
           )}
         </p>
         <textarea
+          ref={boxRef}
           aria-label="댓글 쓰기"
           value={body}
           maxLength={MAX}

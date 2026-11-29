@@ -1,19 +1,21 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CornerDownRight, ListPlus, ListTree, MessageCircle, Palette, Sparkles, Trash2, type LucideIcon } from "lucide-react";
+import { CornerDownRight, ListMinus, ListPlus, ListTree, MessageCircle, Network, Palette, Sparkles, Trash2, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export type NodeMenuAction = "addChild" | "addSibling" | "decorate" | "comment" | "aiExpand" | "aiOrganize" | "delete";
+export type NodeMenuAction = "addChild" | "addSibling" | "decorate" | "layout" | "comment" | "aiExpand" | "aiOrganize" | "aiReduce" | "delete";
 
 const ITEMS: { key: NodeMenuAction; label: string; Icon: LucideIcon; hint?: string }[] = [
-  { key: "addChild", label: "자식 추가", Icon: CornerDownRight },
-  { key: "addSibling", label: "형제 추가", Icon: ListPlus },
+  { key: "addChild", label: "자식 추가", Icon: CornerDownRight, hint: "Space" },
+  { key: "addSibling", label: "형제 추가", Icon: ListPlus, hint: "Tab" },
   { key: "decorate", label: "꾸미기", Icon: Palette },
-  { key: "comment", label: "댓글", Icon: MessageCircle },
-  { key: "aiExpand", label: "AI 가지 확장", Icon: Sparkles },
-  { key: "aiOrganize", label: "AI 가지 정리", Icon: ListTree },
-  { key: "delete", label: "삭제", Icon: Trash2 },
+  { key: "layout", label: "디자인 적용 방식", Icon: Network },
+  { key: "comment", label: "댓글", Icon: MessageCircle, hint: "C" },
+  { key: "aiExpand", label: "AI 가지 늘리기", Icon: Sparkles, hint: "Q" },
+  { key: "aiOrganize", label: "AI 가지 정리하기", Icon: ListTree, hint: "W" },
+  { key: "aiReduce", label: "AI 가지 줄이기", Icon: ListMinus, hint: "E" },
+  { key: "delete", label: "삭제", Icon: Trash2, hint: "Del" },
 ];
 
 /** Node menu for long-press (touch) and right-click (mouse), placed at the pointer. */
@@ -22,6 +24,7 @@ export function NodeMenu({
   y,
   isRoot,
   hasChildren = false,
+  canOrganize = hasChildren,
   editable = true,
   onAction,
   onClose,
@@ -30,6 +33,8 @@ export function NodeMenu({
   y: number;
   isRoot: boolean;
   hasChildren?: boolean;
+  /** 정리하기 also works on a childless node with long text (it splits the text). */
+  canOrganize?: boolean;
   /** Viewers only get 댓글 (AI items are hidden for them). */
   editable?: boolean;
   onAction: (a: NodeMenuAction) => void;
@@ -71,8 +76,8 @@ export function NodeMenu({
   }, [onClose]);
 
   const disabled = (k: NodeMenuAction) =>
-    k !== "comment" && (!editable || (isRoot && (k === "addSibling" || k === "delete")) || (k === "aiOrganize" && !hasChildren));
-  const items = editable ? ITEMS : ITEMS.filter((i) => i.key !== "aiExpand" && i.key !== "aiOrganize");
+    k !== "comment" && (!editable || (isRoot && (k === "addSibling" || k === "delete")) || (k === "aiOrganize" && !canOrganize) || (k === "aiReduce" && !hasChildren));
+  const items = editable ? ITEMS : ITEMS.filter((i) => !i.key.startsWith("ai"));
 
   return (
     <div

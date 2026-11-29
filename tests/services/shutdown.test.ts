@@ -92,6 +92,22 @@ describe("graceful shutdown", () => {
     client.destroy();
   });
 
+  it("stops the meeting queue before closing the DB", async () => {
+    const order: string[] = [];
+    const exit = vi.fn();
+    const shutdown = createGracefulShutdown({
+      server: httpServer,
+      getCollab: () => null,
+      getMeetingQueue: () => ({ stop: async () => void order.push("queue") }),
+      closeDb: async () => void order.push("db"),
+      exit,
+      log: () => {},
+    });
+    await shutdown("SIGTERM");
+    expect(order).toEqual(["queue", "db"]);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
   it("exits 1 after the hard timeout when flushing hangs", async () => {
     const exit = vi.fn();
     const shutdown = createGracefulShutdown({

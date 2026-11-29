@@ -54,6 +54,8 @@ export default async function globalSetup() {
     try {
       await migrate(drizzle(pool), { migrationsFolder: path.resolve(process.cwd(), "drizzle") });
       await seedUsers(drizzle(pool, { schema }) as unknown as DB);
+      // meetings.spec records on several projects at once: room for parallel workers (default 3)
+      await drizzle(pool).insert(schema.appSetting).values({ key: "meeting.maxConcurrent", value: 10 });
     } finally {
       await pool.end();
     }

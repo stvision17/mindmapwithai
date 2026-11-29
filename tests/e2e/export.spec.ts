@@ -1,7 +1,8 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import JSZip from "jszip";
-import { E2E_USERS } from "./seed";
+import { E2E_USERS, writeMapDoc } from "./seed";
+import { TEMPLATES } from "@/lib/mindmap/templates";
 
 type Cred = { username: string; password: string };
 const unique = (p: string) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -206,4 +207,27 @@ test("viewer can export and the API sets an RFC 5987 filename", async ({ page, b
   const anon = await browser.newContext();
   expect((await anon.request.get(`/api/maps/${mapId}/export?format=md`)).status()).toBe(401);
   await anon.close();
+});
+
+test("png of an 업무 흐름 map is valid and its frame covers every node", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const mapId = await createMap(page, unique("흐름 이미지 "));
+  await writeMapDoc(mapId, TEMPLATES.brainstorm.outline, { layout: "flow" });
+  await openMap(page, mapId);
+  await expect(page.locator('[data-testid="mind-node"]')).toHaveCount(14);
+  const rects = await page.evaluate(() =>
+    Array.from(document.querySelectorAll<HTMLElement>(".react-flow__node")).flatMap((el) => {
+      const m = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px\)/.exec(el.style.transform);
+      return m ? [{ x: parseFloat(m[1]), y: parseFloat(m[2]), w: el.offsetWidth, h: el.offsetHeight }] : [];
+    }),
+  );
+  expect(rects).toHaveLength(14);
+  const bw = Math.max(...rects.map((r) => r.x + r.w)) - Math.min(...rects.map((r) => r.x));
+  const bh = Math.max(...rects.map((r) => r.y + r.h)) - Math.min(...rects.map((r) => r.y));
+  // A flow map is taller than wide: items go down, steps go right.
+  expect(bh).toBeGreaterThan(bw * 0.5);
+  const { data } = await download(page, "png");
+  expect(data.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  expect(Math.abs(data.readUInt32BE(16) - (bw + 96) * 2)).toBeLessThanOrEqual(8);
+  expect(Math.abs(data.readUInt32BE(20) - (bh + 96) * 2)).toBeLessThanOrEqual(8);
 });

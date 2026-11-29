@@ -27,14 +27,14 @@ test("cross-origin API writes are rejected; same-origin writes work", async ({ p
   await apiLogin(request);
   // foreign Origin
   const evil = await request.patch("/api/account/profile", {
-    data: { theme: "kids" },
+    data: { theme: "dark" },
     headers: { origin: "https://evil.example" },
   });
   expect(evil.status()).toBe(403);
   expect((await evil.json()).message).toBe("CROSS_ORIGIN_REQUEST");
   // a browser's cross-site fetch metadata, even without Origin
   const site = await request.patch("/api/account/profile", {
-    data: { theme: "kids" },
+    data: { theme: "dark" },
     headers: { "sec-fetch-site": "cross-site" },
   });
   expect(site.status()).toBe(403);
@@ -61,7 +61,7 @@ test("cross-origin API writes are rejected; same-origin writes work", async ({ p
     const patch = await fetch("/api/account/profile", {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ theme: "default" }),
+      body: JSON.stringify({ theme: "white" }),
     });
     return { login: login.status, patch: patch.status };
   }, E2E_USERS.alice);

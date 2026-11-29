@@ -6,14 +6,16 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Panel } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { visibleModelFeatures } from "@/lib/meetings/ai-features";
 
-type Row = { calls: number; cliCalls: number; costUsd: number };
+type Row = { calls: number; cliCalls: number; webSearches: number; costUsd: number };
 type Snapshot = {
   report: {
     month: string;
     totalCostUsd: number;
     apiCalls: number;
     cliCalls: number;
+    webSearches: number;
     byUser: (Row & { userId: string | null; nickname: string | null; username: string | null })[];
     byFeature: (Row & { feature: string })[];
   };
@@ -23,17 +25,23 @@ type Snapshot = {
   models: Record<string, string>;
   defaultModels: Record<string, string>;
   selectableModels: string[];
+  searchModels: string[];
   apiConfigured: boolean;
   fake: boolean;
+  meetingsEnabled: boolean;
 };
 type AdminUser = { id: string; username: string | null; nickname: string; role: string | null };
 
 const FEATURE_LABEL: Record<string, string> = {
-  expand: "가지 확장",
-  organize: "가지 정리",
+  expand: "가지 늘리기",
+  search: "가지 늘리기 (웹 검색)",
+  organize: "가지 정리하기",
+  reduce: "가지 줄이기",
   summarize: "맵 요약",
   document: "문서화",
   recheck: "충전 확인",
+  meeting_interim: "회의 중간 보고",
+  meeting_final: "회의 최종 보고",
 };
 const MODEL_LABEL: Record<string, string> = {
   "claude-haiku-5-5": "Claude Haiku 5.5",
@@ -159,7 +167,8 @@ export default function AdminAiPage() {
             <div className={cn("h-full rounded-full", ratio >= 0.9 ? "bg-destructive" : "bg-primary")} style={{ width: `${pct}%` }} />
           </div>
           <p className="mt-2 text-sm text-muted-foreground">
-            예산 {usd(data.budgetUsd)}의 {Math.round(ratio * 100)}% · API {data.report.apiCalls}회 · CLI {data.report.cliCalls}회
+            예산 {usd(data.budgetUsd)}의 {Math.round(ratio * 100)}% · API {data.report.apiCalls}회 · CLI {data.report.cliCalls}회 · 웹 검색{" "}
+            {data.report.webSearches}회 (1,000회당 $10)
           </p>
           <form
             className="mt-4 flex flex-wrap items-end gap-3"
@@ -178,7 +187,7 @@ export default function AdminAiPage() {
 
         <Panel title="기능별 모델" description="바꾸면 다음 요청부터 적용돼요">
           <div className="space-y-3">
-            {Object.keys(data.defaultModels).map((f) => (
+            {visibleModelFeatures(data.defaultModels, data.meetingsEnabled).map((f) => (
               <label key={f} className="flex flex-wrap items-center gap-3">
                 <span className="w-24 text-sm font-medium">{FEATURE_LABEL[f] ?? f}</span>
                 <select
@@ -187,7 +196,7 @@ export default function AdminAiPage() {
                   onChange={(e) => void put({ models: { [f]: e.target.value } })}
                   className={cn(fieldCls, "min-w-48 flex-1")}
                 >
-                  {data.selectableModels.map((m) => (
+                  {(f === "search" ? data.searchModels : data.selectableModels).map((m) => (
                     <option key={m} value={m}>
                       {MODEL_LABEL[m] ?? m}
                       {m === data.defaultModels[f] ? " (기본)" : ""}
@@ -258,6 +267,7 @@ function UsageTable({ title, head, rows }: { title: string; head: string; rows: 
                 <th className="py-2 pr-3 font-medium">{head}</th>
                 <th className="py-2 pr-3 text-right font-medium">API</th>
                 <th className="py-2 pr-3 text-right font-medium">CLI</th>
+                <th className="py-2 pr-3 text-right font-medium">검색</th>
                 <th className="py-2 text-right font-medium">예상 비용</th>
               </tr>
             </thead>
@@ -267,6 +277,7 @@ function UsageTable({ title, head, rows }: { title: string; head: string; rows: 
                   <td className="py-2 pr-3">{r.label}</td>
                   <td className="py-2 pr-3 text-right tabular-nums">{r.calls}</td>
                   <td className="py-2 pr-3 text-right tabular-nums">{r.cliCalls}</td>
+                  <td className="py-2 pr-3 text-right tabular-nums">{r.webSearches}</td>
                   <td className="py-2 text-right tabular-nums">{usd(r.costUsd)}</td>
                 </tr>
               ))}

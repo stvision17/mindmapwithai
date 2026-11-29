@@ -3,46 +3,11 @@ import { config as loadEnv } from "dotenv";
 import { drizzle } from "drizzle-orm/node-postgres";
 import * as schema from "../src/server/db/schema";
 import { createPool, type DB } from "../src/server/db/client";
-import { createAuth } from "../src/server/auth/auth";
+import { createAuth, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from "../src/server/auth/auth";
 import { createActiveUser } from "../src/server/services/accounts";
+import { readNewPassword } from "./readHidden";
 
 loadEnv({ path: path.resolve(process.cwd(), process.env.ENV_FILE ?? ".env") });
-
-/** Reads a line from the terminal without echoing the typed characters. */
-function readHidden(prompt: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const stdin = process.stdin;
-    if (!stdin.isTTY) {
-      reject(new Error("비밀번호는 터미널(TTY)에서 직접 입력해야 합니다"));
-      return;
-    }
-    process.stdout.write(prompt);
-    let buf = "";
-    stdin.setRawMode(true);
-    stdin.resume();
-    stdin.setEncoding("utf8");
-    const onData = (chunk: string) => {
-      for (const ch of chunk) {
-        if (ch === "\r" || ch === "\n") {
-          stdin.setRawMode(false);
-          stdin.pause();
-          stdin.off("data", onData);
-          process.stdout.write("\n");
-          resolve(buf);
-          return;
-        }
-        if (ch === "\u0003") {
-          stdin.setRawMode(false);
-          process.stdout.write("\n");
-          process.exit(130);
-        }
-        if (ch === "\u007f" || ch === "\b") buf = buf.slice(0, -1);
-        else buf += ch;
-      }
-    };
-    stdin.on("data", onData);
-  });
-}
 
 async function main() {
   const [username, nickname] = process.argv.slice(2);
@@ -52,12 +17,7 @@ async function main() {
   }
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is not set");
 
-  const password = await readHidden("비밀번호: ");
-  const confirm = await readHidden("비밀번호 확인: ");
-  if (password !== confirm) {
-    console.error("비밀번호가 일치하지 않습니다");
-    process.exit(1);
-  }
+  const password = await readNewPassword(MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH);
 
   const pool = createPool(process.env.DATABASE_URL!);
   try {

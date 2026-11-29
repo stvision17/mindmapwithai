@@ -5,9 +5,15 @@ import {
   addChild,
   addSibling,
   deleteSubtree,
+  deleteNodes,
   moveNode,
   updateNode,
   getTree,
+  markAi,
+  clearFlag,
+  AI_MARK,
+  FLAG_KEY,
+  SPAN_KEY,
 } from "@/lib/mindmap/doc";
 import { toOutline } from "@/lib/mindmap/outline";
 
@@ -65,6 +71,42 @@ describe("mindmap doc", () => {
     deleteSubtree(doc, a);
     expect(ids(getTree(doc))).toEqual([root, b]);
     expect(doc.getMap("nodes").has(a1)).toBe(false);
+  });
+
+  it("deleteNodes removes several subtrees in one transaction, skipping the root and covered nodes", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "R");
+    const a = addChild(doc, root, "a");
+    const a1 = addChild(doc, a, "a1");
+    const a1x = addChild(doc, a1, "a1x");
+    const b = addChild(doc, root, "b");
+    const c = addChild(doc, root, "c");
+    const um = new Y.UndoManager(doc.getMap("nodes"));
+    let txns = 0;
+    const count = () => txns++;
+    doc.on("afterTransaction", count);
+    const tops = deleteNodes(doc, [a1x, root, a, b, "missing", a]);
+    doc.off("afterTransaction", count);
+    expect(txns).toBe(1);
+    expect([...tops].sort()).toEqual([a, b].sort());
+    expect(ids(getTree(doc))).toEqual([root, c]);
+    expect(doc.getMap("nodes").has(a1)).toBe(false);
+    expect(doc.getMap("nodes").has(a1x)).toBe(false);
+    expect(um.undoStack.length).toBe(1);
+    um.undo();
+    expect(ids(getTree(doc)).sort()).toEqual([root, a, a1, a1x, b, c].sort());
+  });
+
+  it("deleteNodes with only the root (or nothing) changes nothing", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "R");
+    const a = addChild(doc, root, "a");
+    let txns = 0;
+    doc.on("afterTransaction", () => txns++);
+    expect(deleteNodes(doc, [root])).toEqual([]);
+    expect(deleteNodes(doc, [])).toEqual([]);
+    expect(txns).toBe(0);
+    expect(ids(getTree(doc))).toEqual([root, a]);
   });
 
   it("deleting root throws ROOT_NODE", () => {
@@ -167,5 +209,105 @@ describe("mindmap doc", () => {
     expect(ta.children.every((c) => c.order === 0)).toBe(true);
     expect(ta.children.find((c) => c.id === y)!.text).toBe("");
     expect(() => toOutline(a)).not.toThrow();
+  });
+});
+
+describe("edit stamps and layout fields", () => {
+  const rawNode = (doc: Y.Doc, id: string) => (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(id)!;
+
+  it("new nodes carry no stamp or layout keys; readNode reads them as null", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "R");
+    const c = addChild(doc, root, "c");
+    for (const k of ["editedBy", "editedKind", "editedAt", "layout", AI_MARK]) expect(rawNode(doc, c).has(k)).toBe(false);
+    expect(rawNode(doc, root).has("layout")).toBe(false);
+    expect(getTree(doc).children[0]).toMatchObject({ editedBy: null, editedKind: null, editedAt: null, layout: null });
+  });
+
+  it("initDoc writes the root layout when asked", () => {
+    const doc = new Y.Doc();
+    initDoc(doc, "R", { layout: "right" });
+    expect(getTree(doc).layout).toBe("right");
+  });
+
+  it("readNode tolerates bad stamp/layout values", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "R");
+    const c = addChild(doc, root, "c");
+    const good = addChild(doc, root, "g");
+    const m = rawNode(doc, c);
+    m.set("editedBy", 42);
+    m.set("editedKind", "robot");
+    m.set("editedAt", "yesterday");
+    m.set("layout", "spiral");
+    const g = rawNode(doc, good);
+    g.set("editedBy", "u1");
+    g.set("editedKind", "ai");
+    g.set("editedAt", 1234);
+    g.set("layout", "fishbone");
+    const nan = addChild(doc, root, "n");
+    rawNode(doc, nan).set("editedAt", Number.NaN);
+    const [bad, ok, n] = getTree(doc).children;
+    expect(bad).toMatchObject({ editedBy: null, editedKind: null, editedAt: null, layout: null });
+    expect(ok).toMatchObject({ editedBy: "u1", editedKind: "ai", editedAt: 1234, layout: "fishbone" });
+    expect(n.editedAt).toBeNull();
+  });
+
+  it("markAi sets the transient mark and ignores a missing node", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "R");
+    markAi(doc, root);
+    expect(rawNode(doc, root).get(AI_MARK)).toBe(true);
+    expect(() => markAi(doc, "missing")).not.toThrow();
+  });
+});
+
+describe("meeting node keys", () => {
+  it("updateNode ignores flag and meetingSpan in its patch", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "root");
+    const id = addChild(doc, root, "a");
+    // a type error too (covered by typecheck); asserted here at runtime
+    const patch = { text: "b", flag: { reason: "x" }, meetingSpan: { startMs: 0, endMs: 1 } } as unknown as Parameters<typeof updateNode>[2];
+    updateNode(doc, id, patch);
+    const m = (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(id)!;
+    expect(m.get("text")).toBe("b");
+    expect(m.has(FLAG_KEY)).toBe(false);
+    expect(m.has(SPAN_KEY)).toBe(false);
+  });
+
+  it("reads flag and meetingSpan defensively", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "root");
+    const a = addChild(doc, root, "a");
+    const b = addChild(doc, root, "b");
+    const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+    nodes.get(a)!.set(FLAG_KEY, { reason: "숫자 확인" });
+    nodes.get(a)!.set(SPAN_KEY, { startMs: 1000, endMs: 2500 });
+    nodes.get(b)!.set(FLAG_KEY, { reason: 3 });
+    nodes.get(b)!.set(SPAN_KEY, { startMs: "0", endMs: 1 });
+    const [ta, tb] = getTree(doc).children;
+    expect(ta.flag).toEqual({ reason: "숫자 확인" });
+    expect(ta.meetingSpan).toEqual({ startMs: 1000, endMs: 2500 });
+    expect(tb.flag).toBeNull();
+    expect(tb.meetingSpan).toBeNull();
+    expect(getTree(doc).flag).toBeNull();
+  });
+
+  it("clearFlag (「확인함」) deletes the flag key, never sets it to null, and writes nothing without a flag", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "root");
+    const a = addChild(doc, root, "a");
+    const m = (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(a)!;
+    m.set(FLAG_KEY, { reason: "숫자 확인" });
+    m.set("note", "메모");
+    clearFlag(doc, a);
+    expect(m.has(FLAG_KEY)).toBe(false);
+    expect([...m.keys()]).not.toContain(FLAG_KEY);
+    expect(m.get("note")).toBe("메모");
+    let writes = 0;
+    doc.on("update", () => writes++);
+    clearFlag(doc, a);
+    expect(writes).toBe(0);
   });
 });

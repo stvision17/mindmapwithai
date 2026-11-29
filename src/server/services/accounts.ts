@@ -1,9 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { and, count, desc, eq, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { account, session, user } from "@/server/db/schema";
+import { account, apiToken, session, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitUserBanned, emitUserRevoked } from "@/server/events";
+import { BOT_USERNAME } from "@/server/services/bot";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
+import { normalizeTheme, type Theme } from "@/lib/theme";
 import { ensurePersonalProject } from "@/server/services/projects";
 import { consumeSignupInvite, isSignupInviteValid } from "@/server/services/invites";
 import { internalEmail, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, USERNAME_RE, type Auth } from "@/server/auth/auth";
@@ -108,7 +111,16 @@ export function maxPendingAccounts(): number {
   return Number.isFinite(n) && n > 0 ? n : 50;
 }
 
+/**
+ * Usernames signup refuses: the bot (only the create-bot script, via createActiveUser, may
+ * use it) and the seeded meeting AI system user (USERNAME_RE already rejects its hyphen).
+ */
+const RESERVED_USERNAMES: ReadonlySet<string> = new Set([BOT_USERNAME, MEETING_AI_USER_ID]);
+
 export async function signUp(db: DB, auth: Auth, input: SignUpInput, o: { maxPending?: number } = {}) {
+  if (typeof input.username === "string" && RESERVED_USERNAMES.has(input.username)) {
+    throw new AppError("USERNAME_TAKEN", "이미 사용 중인 아이디입니다");
+  }
   const token = input.inviteToken?.trim();
   if (!token) {
     validate(input);
@@ -167,6 +179,7 @@ export async function changeOwnPassword(
   await db
     .delete(session)
     .where(keepSessionId ? and(eq(session.userId, userId), ne(session.id, keepSessionId)) : eq(session.userId, userId));
+  await db.delete(apiToken).where(eq(apiToken.userId, userId));
 }
 
 // ---- admin ----------------------------------------------------------------
@@ -189,7 +202,7 @@ export async function listUsers(
   db: DB,
   f: { status?: "pending" | "active"; query?: string } = {},
 ): Promise<UserRow[]> {
-  const conds = [];
+  const conds = [ne(user.id, MEETING_AI_USER_ID)]; // system user: never listed or managed
   if (f.status) conds.push(eq(user.status, f.status));
   const q = f.query?.trim();
   if (q) {
@@ -211,12 +224,14 @@ export async function listUsers(
       createdAt: user.createdAt,
     })
     .from(user)
-    .where(conds.length ? and(...conds) : undefined)
+    .where(and(...conds))
     .orderBy(desc(user.createdAt));
   return rows;
 }
 
+/** A manageable user; the meeting AI system user reads as missing (never approved, reset or banned). */
 async function mustGetUser(db: DB, userId: string) {
+  if (userId === MEETING_AI_USER_ID) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
   const [u] = await db.select().from(user).where(eq(user.id, userId)).limit(1);
   if (!u) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
   return u;
@@ -264,6 +279,7 @@ export async function resetPassword(
   if (!res.length) throw new AppError("NOT_FOUND", "비밀번호 계정을 찾을 수 없습니다");
   await db.update(user).set({ mustChangePassword: true }).where(eq(user.id, userId));
   await db.delete(session).where(eq(session.userId, userId));
+  await db.delete(apiToken).where(eq(apiToken.userId, userId));
   emitUserRevoked(userId);
   return { tempPassword };
 }
@@ -284,13 +300,14 @@ export async function setBanned(
     .where(eq(user.id, userId));
   if (banned) {
     await db.delete(session).where(eq(session.userId, userId));
+    await db.delete(apiToken).where(eq(apiToken.userId, userId));
     emitUserBanned(userId);
   }
 }
 
 // ---------------------------------------------------------------- own profile
 
-export type Theme = "default" | "kids";
+export type { Theme } from "@/lib/theme";
 export interface ProfileInput {
   theme?: Theme;
   nickname?: string;
@@ -313,14 +330,14 @@ export async function getProfile(db: DB, userId: string): Promise<Profile> {
     .where(eq(user.id, userId))
     .limit(1);
   if (!u) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
-  return { ...u, username: u.username ?? "" };
+  return { ...u, username: u.username ?? "", theme: normalizeTheme(u.theme) };
 }
 
 /** The user's own editable fields. Omitted fields stay as they are; blank contacts are cleared. */
 export async function updateProfile(db: DB, userId: string, input: ProfileInput): Promise<void> {
   const set: Partial<typeof user.$inferInsert> = {};
   if (input.theme !== undefined) {
-    if (input.theme !== "default" && input.theme !== "kids") throw new AppError("VALIDATION", "잘못된 테마입니다");
+    if (input.theme !== "white" && input.theme !== "dark" && input.theme !== "mix") throw new AppError("VALIDATION", "잘못된 테마입니다");
     set.theme = input.theme;
   }
   if (input.nickname !== undefined) set.name = validNickname(input.nickname);

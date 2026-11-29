@@ -15,6 +15,48 @@
       "when": 1795787118480,
       "tag": "0001_flimsy_wild_pack",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795829144367,
+      "tag": "0002_ai_web_searches",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795862718039,
+      "tag": "0003_meetings",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795872341629,
+      "tag": "0004_api_tokens",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795876088155,
+      "tag": "0005_themes",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795900576679,
+      "tag": "0006_meeting_map",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795905486343,
+      "tag": "0007_meeting_final_runs",
+      "breakpoints": true
     }
   ]
 }
