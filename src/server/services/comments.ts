@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import { comment, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
@@ -74,4 +74,55 @@ export async function deleteComment(db: DB, userId: string, commentId: string): 
     throw new AppError("FORBIDDEN", "권한이 없습니다");
   }
   await db.delete(comment).where(eq(comment.id, row.id));
+}
+
+/** Upper bound of nodes per move request (a 가지 줄이기 branch has at most 300 nodes). */
+export const COMMENT_MOVE_MAX = 600;
+
+const nodeIdOk = (v: unknown): v is string => typeof v === "string" && !!v && v.length <= 100;
+
+/**
+ * Moves the comments of nodes that were merged away (가지 줄이기) to the surviving node:
+ * every comment of `mapId` on a `from` node gets `to` as its node. Editors of the map only,
+ * like any other map edit. Only this map's rows are touched; the node ids are not checked
+ * against the map content (the editor calls this right after its own edit, which may not
+ * have reached the server yet). Returns the number of comments moved.
+ */
+export async function moveComments(
+  db: DB,
+  userId: string,
+  input: { mapId: unknown; moves: unknown },
+): Promise<number> {
+  if (typeof input.mapId !== "string" || !input.mapId || input.mapId.length > 100) throw new AppError("VALIDATION", "잘못된 요청입니다");
+  await requireAccess(db, userId, input.mapId, "edit");
+  const moves = input.moves;
+  if (!Array.isArray(moves) || !moves.length) throw new AppError("VALIDATION", "옮길 댓글이 없습니다");
+  const seen = new Set<string>();
+  const clean: { to: string; from: string[] }[] = [];
+  for (const m of moves as unknown[]) {
+    const { to, from } = (m ?? {}) as { to?: unknown; from?: unknown };
+    if (!nodeIdOk(to) || !Array.isArray(from) || !from.length || !from.every(nodeIdOk)) {
+      throw new AppError("VALIDATION", "잘못된 요청입니다");
+    }
+    for (const f of from as string[]) {
+      if (f === to || seen.has(f)) throw new AppError("VALIDATION", "잘못된 요청입니다");
+      seen.add(f);
+    }
+    clean.push({ to, from: from as string[] });
+  }
+  for (const { to } of clean) if (seen.has(to)) throw new AppError("VALIDATION", "잘못된 요청입니다");
+  if (seen.size > COMMENT_MOVE_MAX) throw new AppError("VALIDATION", "한 번에 옮길 수 있는 노드가 너무 많습니다");
+  const mapId = input.mapId;
+  return db.transaction(async (tx) => {
+    let moved = 0;
+    for (const { to, from } of clean) {
+      const rows = await tx
+        .update(comment)
+        .set({ nodeId: to })
+        .where(and(eq(comment.mapId, mapId), inArray(comment.nodeId, from)))
+        .returning({ id: comment.id });
+      moved += rows.length;
+    }
+    return moved;
+  });
 }

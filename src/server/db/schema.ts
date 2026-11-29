@@ -1,7 +1,9 @@
 import {
   pgTable, text, timestamp, boolean, integer, date, jsonb, customType, doublePrecision,
-  primaryKey, unique, index,
+  primaryKey, unique, index, uniqueIndex,
 } from "drizzle-orm/pg-core";
+
+import type { MeetingReport, ReviewItem } from "@/server/meetings/types";
 
 const bytea = customType<{ data: Buffer; driverData: Buffer | Uint8Array }>({
   dataType: () => "bytea",
@@ -29,7 +31,7 @@ export const user = pgTable("user", {
   mustChangePassword: boolean("must_change_password").default(false).notNull(),
   contactEmail: text("contact_email"),
   phone: text("phone"),
-  theme: text("theme", { enum: ["default", "kids"] }).default("default").notNull(),
+  theme: text("theme", { enum: ["white", "dark", "mix"] }).default("white").notNull(),
 });
 
 export const session = pgTable("session", {
@@ -189,7 +191,94 @@ export const aiCallLog = pgTable("ai_call_log", {
   outputTokens: integer("output_tokens").default(0).notNull(),
   cacheReadTokens: integer("cache_read_tokens").default(0).notNull(),
   cacheWriteTokens: integer("cache_write_tokens").default(0).notNull(),
+  /** Web searches billed on this call (`usage.server_tool_use.web_search_requests`). */
+  webSearches: integer("web_searches").default(0).notNull(),
   via: text("via", { enum: ["api", "cli"] }).notNull(),
   costUsdEstimate: doublePrecision("cost_usd_estimate").default(0).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (t) => [index("ai_call_log_created_idx").on(t.createdAt)]);
+
+// ---- Meeting minutes (Phase 2A) ----
+export const meeting = pgTable("meeting", {
+  id: id(),
+  projectId: text("project_id").notNull().references(() => project.id, { onDelete: "cascade" }),
+  createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+  title: text("title").notNull(),
+  /** 1 = minutes only (the only mode in 2A). */
+  mode: integer("mode").default(1).notNull(),
+  source: text("source", { enum: ["live", "upload"] }).notNull(),
+  status: text("status", {
+    enum: ["ready", "recording", "uploading", "queued", "transcribing", "diarizing", "reporting", "done", "failed"],
+  }).default("ready").notNull(),
+  progress: integer("progress").default(0).notNull(),
+  error: text("error"),
+  limitSec: integer("limit_sec").notNull(),
+  startedAt: timestamp("started_at"),
+  endedAt: timestamp("ended_at"),
+  durationMs: integer("duration_ms").default(0).notNull(),
+  sttLiveAvailable: boolean("stt_live_available").default(true).notNull(),
+  hasGaps: boolean("has_gaps").default(false).notNull(),
+  lastSeq: integer("last_seq"),
+  /** Mind map grown from this meeting (a later task fills it in). */
+  mapId: text("map_id").references(() => map.id, { onDelete: "set null" }),
+  /** When the meeting map was linked. Set with mapId and kept after a purge nulls mapId: a map once made is never recreated. */
+  mapLinkedAt: timestamp("map_linked_at"),
+  /** Speaker index (as string) → meeting_attendee.id; several speakers may share one attendee. */
+  speakerMap: jsonb("speaker_map").$type<Record<string, string>>().default({}).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
+  deletedAt: timestamp("deleted_at"),
+}, (t) => [index("meeting_project_created_idx").on(t.projectId, t.createdAt)]);
+
+export const meetingAttendee = pgTable("meeting_attendee", {
+  id: id(),
+  meetingId: text("meeting_id").notNull().references(() => meeting.id, { onDelete: "cascade" }),
+  userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+  name: text("name").notNull(),
+}, (t) => [index("meeting_attendee_meeting_idx").on(t.meetingId)]);
+
+export const meetingSegment = pgTable("meeting_segment", {
+  id: id(),
+  meetingId: text("meeting_id").notNull().references(() => meeting.id, { onDelete: "cascade" }),
+  kind: text("kind", { enum: ["live", "final"] }).notNull(),
+  seq: integer("seq").notNull(),
+  startMs: integer("start_ms").notNull(),
+  endMs: integer("end_ms").notNull(),
+  text: text("text").notNull(),
+  speaker: integer("speaker"),
+}, (t) => [uniqueIndex("meeting_segment_uq").on(t.meetingId, t.kind, t.seq)]);
+
+export const meetingReport = pgTable("meeting_report", {
+  meetingId: text("meeting_id").primaryKey().references(() => meeting.id, { onDelete: "cascade" }),
+  interim: jsonb("interim").$type<MeetingReport>(),
+  final: jsonb("final").$type<MeetingReport>(),
+  review: jsonb("review").$type<ReviewItem[]>().default([]).notNull(),
+  /** Transcript time (ms from meeting start) the last interim report and map refresh covered. */
+  interimThroughMs: integer("interim_through_ms").default(0).notNull(),
+  /** Hash of the final transcript the final report was made from (a re-run with the same text is skipped). */
+  finalHash: text("final_hash"),
+  /** Final reports made for this meeting (AI cost bound, MAX_FINAL_REPORTS). */
+  finalRuns: integer("final_runs").default(0).notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
+});
+
+// ---- Personal API tokens (Claude CLI / MCP) ----
+export const apiToken = pgTable("api_token", {
+  id: id(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  /** sha-256 hex of the token; the token itself is never stored. */
+  tokenHash: text("token_hash").notNull().unique(),
+  /** First characters of the token, for recognising it in the list. */
+  prefix: text("prefix").notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  lastUsedAt: timestamp("last_used_at"),
+}, (t) => [index("api_token_user_idx").on(t.userId)]);
+
+/** What an MCP token last read of a map (outline), used to diff later reads. */
+export const mcpSnapshot = pgTable("mcp_snapshot", {
+  tokenId: text("token_id").notNull().references(() => apiToken.id, { onDelete: "cascade" }),
+  mapId: text("map_id").notNull().references(() => map.id, { onDelete: "cascade" }),
+  outline: jsonb("outline").$type<unknown>().notNull(),
+  readAt: timestamp("read_at").defaultNow().notNull(),
+}, (t) => [primaryKey({ columns: [t.tokenId, t.mapId] })]);

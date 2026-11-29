@@ -3,6 +3,7 @@ import type { DB } from "@/server/db/client";
 import { map, mapMember, project, projectMember, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitAccessChanged } from "@/server/events";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 
 export type Project = typeof project.$inferSelect;
 export type ProjectRole = "owner" | "editor" | "viewer";
@@ -146,6 +147,8 @@ export async function setMemberRole(
   role: ProjectRole,
 ): Promise<void> {
   if (!ROLES.includes(role)) throw new AppError("VALIDATION", "잘못된 역할입니다");
+  // the meeting AI system user is never a member
+  if (targetUserId === MEETING_AI_USER_ID) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
   const [target] = await db.select({ id: user.id }).from(user).where(eq(user.id, targetUserId)).limit(1);
   if (!target) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
   await db.transaction(async (tx) => {

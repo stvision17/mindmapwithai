@@ -3,10 +3,13 @@
 import { useRef, useState } from "react";
 import {
   Ban,
+  CheckCheck,
   ImagePlus,
   Link2,
+  ListMinus,
   ListTree,
   LoaderCircle,
+  Network,
   Palette,
   Shapes,
   Smile,
@@ -18,11 +21,23 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { NodeData } from "@/lib/mindmap/doc";
+import type { LayoutKind, NodeData } from "@/lib/mindmap/doc";
 import { NODE_COLORS, NODE_EMOJI, NODE_ICONS, colorVar, safeImage, safeLink } from "./nodeVisuals";
 
 type Patch = Partial<Omit<NodeData, "id" | "parentId">>;
-export type Section = "color" | "emoji" | "icon" | "note" | "link" | "image";
+export type Section = "color" | "emoji" | "icon" | "note" | "link" | "image" | "layout";
+
+/** 디자인 적용 방식: the map shapes, in menu order. 양쪽 펼침 and 방사형 only on the root. */
+export const SHAPE_CHOICES: { kind: LayoutKind; label: string; rootOnly?: boolean }[] = [
+  { kind: "both", label: "양쪽 펼침", rootOnly: true },
+  { kind: "right", label: "오른쪽 트리" },
+  { kind: "fishbone", label: "생선 가시" },
+  { kind: "org", label: "위→아래 조직도" },
+  { kind: "radial", label: "방사형", rootOnly: true },
+  { kind: "flow", label: "업무 흐름" },
+];
+export const LAYOUT_LABEL = "디자인 적용 방식";
+export const INHERIT_LABEL = "위 디자인 따르기";
 
 const SECTIONS: { key: Section; label: string; Icon: LucideIcon }[] = [
   { key: "color", label: "색", Icon: Palette },
@@ -31,6 +46,7 @@ const SECTIONS: { key: Section; label: string; Icon: LucideIcon }[] = [
   { key: "note", label: "메모", Icon: StickyNote },
   { key: "link", label: "링크", Icon: Link2 },
   { key: "image", label: "이미지", Icon: ImagePlus },
+  { key: "layout", label: LAYOUT_LABEL, Icon: Network },
 ];
 
 const MAX_IMAGE = 10 * 1024 * 1024;
@@ -51,6 +67,9 @@ export function NodeToolbar({
   onDelete,
   onAi,
   hasChildren = false,
+  canOrganize = hasChildren,
+  layout,
+  onConfirmFlag,
 }: {
   node: NodeData;
   mapId: string;
@@ -58,9 +77,15 @@ export function NodeToolbar({
   initialSection?: Section | null;
   onPatch: (p: Patch) => void;
   onDelete?: () => void;
-  /** AI 가지 확장 / 가지 정리 (editors only; the toolbar is never shown to viewers). */
-  onAi?: (kind: "expand" | "organize") => void;
+  /** AI 가지 늘리기 / 정리하기 / 줄이기 (editors only; the toolbar is never shown to viewers). */
+  onAi?: (kind: "expand" | "organize" | "reduce") => void;
   hasChildren?: boolean;
+  /** 정리하기 also works on a childless node with long text (it splits the text). */
+  canOrganize?: boolean;
+  /** The shape the node is drawn in (own or inherited); without it there is no 디자인 section. */
+  layout?: LayoutKind;
+  /** 「확인함」 on a 「확인 필요」 node: deletes its `flag` (the node becomes the person's). */
+  onConfirmFlag?: () => void;
 }) {
   const [open, setOpen] = useState<Section | null>(initialSection);
   const toggle = (s: Section) => setOpen((o) => (o === s ? null : s));
@@ -79,7 +104,7 @@ export function NodeToolbar({
         aria-label="노드 꾸미기"
         className="flex max-w-[calc(100vw-2rem)] items-center gap-0.5 overflow-x-auto rounded-2xl border border-border bg-popover p-1 text-popover-foreground shadow-raised"
       >
-        {SECTIONS.map(({ key, label, Icon }) => (
+        {SECTIONS.filter((x) => x.key !== "layout" || layout).map(({ key, label, Icon }) => (
           <button
             key={key}
             type="button"
@@ -105,18 +130,28 @@ export function NodeToolbar({
         {onAi && (
           <>
             <span aria-hidden className="mx-0.5 h-6 w-px shrink-0 bg-border" />
-            <button type="button" title="AI 가지 확장" aria-label="AI 가지 확장" onClick={() => onAi("expand")} className={cn(toolBtn, "text-primary")}>
+            <button type="button" title="AI 가지 늘리기" aria-label="AI 가지 늘리기" onClick={() => onAi("expand")} className={cn(toolBtn, "text-primary")}>
               <Sparkles aria-hidden className="size-[1.125rem]" />
             </button>
             <button
               type="button"
-              title={hasChildren ? "AI 가지 정리" : "AI 가지 정리 (하위 항목이 있어야 해요)"}
-              aria-label="AI 가지 정리"
-              disabled={!hasChildren}
+              title={canOrganize ? "AI 가지 정리하기" : "AI 가지 정리하기 (하위 가지가 있어야 해요)"}
+              aria-label="AI 가지 정리하기"
+              disabled={!canOrganize}
               onClick={() => onAi("organize")}
               className={cn(toolBtn, "text-primary")}
             >
               <ListTree aria-hidden className="size-[1.125rem]" />
+            </button>
+            <button
+              type="button"
+              title={hasChildren ? "AI 가지 줄이기" : "AI 가지 줄이기 (하위 가지가 있어야 해요)"}
+              aria-label="AI 가지 줄이기"
+              disabled={!hasChildren}
+              onClick={() => onAi("reduce")}
+              className={cn(toolBtn, "text-primary")}
+            >
+              <ListMinus aria-hidden className="size-[1.125rem]" />
             </button>
           </>
         )}
@@ -136,6 +171,8 @@ export function NodeToolbar({
         )}
       </div>
 
+      {/* flex-col-reverse: this sits just above the toolbar */}
+      {node.flag && open !== "note" && <FlagNotice reason={node.flag.reason} onConfirm={onConfirmFlag} compact />}
       {open && (
         <div
           role="group"
@@ -153,12 +190,66 @@ export function NodeToolbar({
           {open === "color" && <ColorPicker value={node.color} onPick={(color) => onPatch({ color })} />}
           {open === "emoji" && <EmojiPicker value={node.emoji} onPick={(emoji) => onPatch({ emoji })} />}
           {open === "icon" && <IconPicker value={node.icon} onPick={(icon) => onPatch({ icon })} />}
-          {open === "note" && <NoteEditor key={node.id} value={node.note} onSave={(note) => onPatch({ note })} />}
+          {open === "note" && (
+            <>
+              {node.flag && <FlagNotice reason={node.flag.reason} onConfirm={onConfirmFlag} />}
+              <NoteEditor key={node.id} value={node.note} onSave={(note) => onPatch({ note })} />
+            </>
+          )}
           {open === "link" && <LinkEditor key={node.id} value={node.link} onSave={(link) => onPatch({ link })} />}
+          {open === "layout" && layout && (
+            <LayoutPicker isRoot={isRoot} shown={layout} own={node.layout} onPick={(l) => onPatch({ layout: l })} />
+          )}
           {open === "image" && (
             <ImageEditor mapId={mapId} value={node.imageUrl} onSave={(imageUrl) => onPatch({ imageUrl })} />
           )}
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 디자인 적용 방식: the shape for this branch and everything below it (a deeper branch's own
+ * shape still wins). The shape it is drawn in now is checked. 「위 디자인 따르기」 drops the
+ * branch's own shape so it follows the one above again.
+ */
+function LayoutPicker({
+  isRoot,
+  shown,
+  own,
+  onPick,
+}: {
+  isRoot: boolean;
+  shown: LayoutKind;
+  own: LayoutKind | null;
+  onPick: (l: LayoutKind | null) => void;
+}) {
+  return (
+    <div>
+      <SectionTitle>{LAYOUT_LABEL}</SectionTitle>
+      <div role="radiogroup" aria-label={LAYOUT_LABEL} className="grid grid-cols-2 gap-1">
+        {SHAPE_CHOICES.filter((c) => isRoot || !c.rootOnly).map((c) => (
+          <button
+            key={c.kind}
+            type="button"
+            role="radio"
+            aria-checked={shown === c.kind}
+            onClick={() => onPick(c.kind)}
+            className="h-11 cursor-pointer rounded-control border border-border bg-card px-3 text-left text-sm font-medium hover:bg-accent aria-checked:border-primary aria-checked:bg-primary-soft aria-checked:text-primary-soft-foreground"
+          >
+            {c.label}
+          </button>
+        ))}
+      </div>
+      {!isRoot && own !== null && (
+        <button
+          type="button"
+          onClick={() => onPick(null)}
+          className="mt-2 h-11 w-full cursor-pointer rounded-control border border-dashed border-border px-3 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          {INHERIT_LABEL}
+        </button>
       )}
     </div>
   );
@@ -255,6 +346,37 @@ const field =
   "w-full rounded-control border border-input bg-card px-3 text-[0.9375rem] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25 focus-visible:outline-none";
 const smallBtn =
   "inline-flex h-11 cursor-pointer items-center justify-center rounded-control px-4 text-sm font-semibold transition-colors";
+
+/**
+ * 「확인 필요: <reason>」 from the meeting AI, shown above the note (never written into it) and on the toolbar, with
+ * 「확인함」: it removes the red and the reason; fixing the branch's text does too.
+ */
+function FlagNotice({ reason, onConfirm, compact = false }: { reason: string; onConfirm?: () => void; compact?: boolean }) {
+  return (
+    <div
+      data-testid="flag-notice"
+      className={cn(
+        "flex items-center gap-2 rounded-xl border border-(--node-flag-border) bg-(--node-flag-bg) text-sm text-card-foreground",
+        compact ? "max-w-[calc(100vw-2rem)] py-1 pr-1 pl-3 shadow-raised" : "mb-3 py-2 pr-2 pl-3",
+      )}
+    >
+      <p className="min-w-0 flex-1 leading-snug">
+        <span className="font-semibold">확인 필요:</span> {reason}
+      </p>
+      {onConfirm && (
+        <button
+          type="button"
+          onClick={onConfirm}
+          title="확인함 — 빨간 표시를 지우고 이 가지를 내 것으로 해요 (AI가 더는 고치지 않아요)"
+          className={cn(smallBtn, "shrink-0 bg-card text-foreground hover:bg-accent")}
+        >
+          <CheckCheck aria-hidden className="size-4" />
+          확인함
+        </button>
+      )}
+    </div>
+  );
+}
 
 function NoteEditor({ value, onSave }: { value: string; onSave: (v: string) => void }) {
   const [v, setV] = useState(value);

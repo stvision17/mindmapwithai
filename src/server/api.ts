@@ -16,6 +16,11 @@ const STATUS: Partial<Record<AppErrorCode, number>> = {
   AI_EXHAUSTED: 503,
   AI_UNAVAILABLE: 503,
   AI_FAILED: 502,
+  CONFLICT: 409,
+  MEETING_LIMIT: 429,
+  LIMIT: 409,
+  STT_UNAVAILABLE: 503,
+  TOO_LARGE: 413,
 };
 
 /** Maps thrown errors to a JSON response `{ code, message }`. */

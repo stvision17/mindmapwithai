@@ -17,16 +17,23 @@ export const PRICES: Record<string, { input: number; output: number; cacheRead: 
   "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
 };
 
+/** USD per web search (claude-api skill: web search is $10 per 1,000 searches, plus tokens). */
+export const WEB_SEARCH_USD = 10 / 1000;
+
 /** Models an administrator may pick per feature (also the CLI's model allowlist). */
 export const SELECTABLE_MODELS = Object.keys(PRICES);
 export const isSelectableModel = (m: unknown): m is string => typeof m === "string" && m in PRICES;
 
 type Tokens = Omit<AiUsage, "model">;
 
-/** Estimated cost of one call. A served model missing from the table (e.g. a refusal fallback) is priced as `fallbackModel`. */
+/**
+ * Estimated cost of one call: tokens plus web searches. A served model missing from the
+ * table (e.g. a refusal fallback) is priced as `fallbackModel`.
+ */
 export function estimateCostUsd(model: string, t: Tokens, fallbackModel?: string): number {
   const p = PRICES[model] ?? (fallbackModel ? PRICES[fallbackModel] : undefined) ?? PRICES["claude-opus-5-5"];
-  return (t.inputTokens * p.input + t.outputTokens * p.output + t.cacheReadTokens * p.cacheRead + t.cacheWriteTokens * p.cacheWrite) / 1e6;
+  const tokens = (t.inputTokens * p.input + t.outputTokens * p.output + t.cacheReadTokens * p.cacheRead + t.cacheWriteTokens * p.cacheWrite) / 1e6;
+  return tokens + (t.webSearches ?? 0) * WEB_SEARCH_USD;
 }
 
 const kstMonthFmt = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit" });
@@ -79,14 +86,15 @@ export async function logAiCall(
   db: DB,
   e: { userId: string | null; feature: string; via: "api" | "cli"; requestedModel: string; usage: AiUsage },
 ): Promise<void> {
-  const { model, ...tokens } = e.usage;
+  const { model, webSearches = 0, ...tokens } = e.usage;
   await db.insert(aiCallLog).values({
     userId: e.userId,
     feature: e.feature,
     model,
     ...tokens,
+    webSearches,
     via: e.via,
-    costUsdEstimate: estimateCostUsd(model, tokens, e.requestedModel),
+    costUsdEstimate: estimateCostUsd(model, { ...tokens, webSearches }, e.requestedModel),
   });
 }
 
@@ -96,8 +104,10 @@ export type AiReport = {
   totalCostUsd: number;
   apiCalls: number;
   cliCalls: number;
-  byUser: { userId: string | null; nickname: string | null; username: string | null; calls: number; cliCalls: number; costUsd: number }[];
-  byFeature: { feature: string; calls: number; cliCalls: number; costUsd: number }[];
+  /** Web searches billed this month (included in the costs at WEB_SEARCH_USD each). */
+  webSearches: number;
+  byUser: { userId: string | null; nickname: string | null; username: string | null; calls: number; cliCalls: number; webSearches: number; costUsd: number }[];
+  byFeature: { feature: string; calls: number; cliCalls: number; webSearches: number; costUsd: number }[];
 };
 
 export async function monthlyAiReport(db: DB, now = new Date()): Promise<AiReport> {
@@ -106,16 +116,17 @@ export async function monthlyAiReport(db: DB, now = new Date()): Promise<AiRepor
   const apiCost = sql<number>`coalesce(sum(case when ${aiCallLog.via} = 'api' then ${aiCallLog.costUsdEstimate} else 0 end), 0)`.mapWith(Number);
   const apiCount = sql<number>`count(*) filter (where ${aiCallLog.via} = 'api')`.mapWith(Number);
   const cliCount = sql<number>`count(*) filter (where ${aiCallLog.via} = 'cli')`.mapWith(Number);
+  const searchCount = sql<number>`coalesce(sum(${aiCallLog.webSearches}), 0)`.mapWith(Number);
 
   const byUser = await db
-    .select({ userId: aiCallLog.userId, nickname: user.name, username: user.username, calls: apiCount, cliCalls: cliCount, costUsd: apiCost })
+    .select({ userId: aiCallLog.userId, nickname: user.name, username: user.username, calls: apiCount, cliCalls: cliCount, webSearches: searchCount, costUsd: apiCost })
     .from(aiCallLog)
     .leftJoin(user, eq(user.id, aiCallLog.userId))
     .where(inMonth)
     .groupBy(aiCallLog.userId, user.name, user.username)
     .orderBy(desc(apiCost));
   const byFeature = await db
-    .select({ feature: aiCallLog.feature, calls: apiCount, cliCalls: cliCount, costUsd: apiCost })
+    .select({ feature: aiCallLog.feature, calls: apiCount, cliCalls: cliCount, webSearches: searchCount, costUsd: apiCost })
     .from(aiCallLog)
     .where(inMonth)
     .groupBy(aiCallLog.feature)
@@ -126,6 +137,7 @@ export async function monthlyAiReport(db: DB, now = new Date()): Promise<AiRepor
     totalCostUsd: byFeature.reduce((s, r) => s + r.costUsd, 0),
     apiCalls: byFeature.reduce((s, r) => s + r.calls, 0),
     cliCalls: byFeature.reduce((s, r) => s + r.cliCalls, 0),
+    webSearches: byFeature.reduce((s, r) => s + r.webSearches, 0),
     byUser,
     byFeature,
   };

@@ -5,6 +5,7 @@ import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { Check, ExternalLink, StickyNote } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { resolveKey } from "@/lib/mindmap/keyboard";
+import type { Side } from "@/lib/mindmap/layouts";
 import { useEditorActions, type MindNodeData } from "./editorContext";
 import { NODE_ICONS, safeImage, safeLink } from "./nodeVisuals";
 
@@ -12,16 +13,36 @@ export type MindFlowNode = Node<MindNodeData, "mind">;
 
 const hidden = "!pointer-events-none !opacity-0 !size-px !min-w-0 !min-h-0 !border-0";
 
+/** The branch-colour stripe, on the side the incoming line attaches to. */
+const STRIPE: Record<Side, string> = {
+  left: "inset-y-[22%] left-0 w-(--stripe)",
+  right: "inset-y-[22%] right-0 w-(--stripe)",
+  top: "inset-x-[22%] top-0 h-(--stripe)",
+  bottom: "inset-x-[22%] bottom-0 h-(--stripe)",
+};
+
+/** The collapse button, half outside the side the children come out of. */
+const KNOB: Record<Side, string> = {
+  right: "top-1/2 -right-[0.7rem] translate-x-1/2 -translate-y-1/2",
+  left: "top-1/2 -left-[0.7rem] -translate-x-1/2 -translate-y-1/2",
+  bottom: "left-1/2 -bottom-[0.7rem] -translate-x-1/2 translate-y-1/2",
+  top: "left-1/2 -top-[0.7rem] -translate-x-1/2 -translate-y-1/2",
+};
+
 function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
   const a = useEditorActions();
-  const { n, depth, side, hue, width, height, selected, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments } =
+  const { n, depth, inSide, grow, hue, width, height, selected, primary, editing, editable, childCount, remote, dropTarget, dragging, pressing, comments, recent, recentTip } =
     data;
   const isRoot = depth === 0;
   const Icon = n.icon ? NODE_ICONS[n.icon]?.Icon : undefined;
   const image = safeImage(n.imageUrl);
   const link = safeLink(n.link);
   const label = n.text.replace(/\s+/g, " ").trim();
-  const outer = side === "left" ? "left" : "right";
+  // meeting map 「확인 필요」: light-red fill, the reason first in the tooltip (never on the root)
+  const flagged = !!n.flag && !isRoot;
+  const tip = [flagged ? `확인 필요: ${n.flag!.reason}` : null, recentTip ?? (label || null)].filter(Boolean).join("\n");
+  // The stripe marks the side the line comes in on; the collapse button sits where the children grow.
+  const knob = KNOB[grow];
 
   return (
     <div
@@ -29,8 +50,11 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
       data-node-id={id}
       data-root={isRoot ? "true" : undefined}
       data-selected={selected ? "true" : "false"}
+      data-primary={primary ? "true" : undefined}
       data-drop-target={dropTarget ? "true" : undefined}
-      title={label || undefined}
+      data-recent={recent ?? undefined}
+      data-flagged={flagged ? "true" : undefined}
+      title={tip || undefined}
       onPointerDown={(e) => a.nodePointerDown(e, id)}
       onClick={(e) => a.nodeClick(e, id)}
       onDoubleClick={(e) => a.nodeDoubleClick(e, id)}
@@ -47,19 +71,26 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         selected && "outline-[2.5px] outline-offset-[3px] outline-ring outline-solid",
         dropTarget && "outline-2 outline-offset-4 outline-primary outline-dashed",
         dragging && "opacity-85 shadow-raised",
+        flagged && "border-(--node-flag-border) bg-(--node-flag-bg)",
+        recent === "ai" && "shadow-[0_0_0_3px_var(--edit-ai)]",
+        recent === "human" && "shadow-[0_0_0_3px_var(--edit-human)]",
         pressing && "scale-[1.04]",
       )}
     >
       {/* Connection points for the branch lines (not interactive). */}
       <Handle type="target" position={Position.Left} id="l-tgt" isConnectable={false} className={hidden} />
       <Handle type="target" position={Position.Right} id="r-tgt" isConnectable={false} className={hidden} />
+      <Handle type="target" position={Position.Top} id="t-tgt" isConnectable={false} className={hidden} />
+      <Handle type="target" position={Position.Bottom} id="b-tgt" isConnectable={false} className={hidden} />
       <Handle type="source" position={Position.Left} id="l-src" isConnectable={false} className={hidden} />
       <Handle type="source" position={Position.Right} id="r-src" isConnectable={false} className={hidden} />
+      <Handle type="source" position={Position.Top} id="t-src" isConnectable={false} className={hidden} />
+      <Handle type="source" position={Position.Bottom} id="b-src" isConnectable={false} className={hidden} />
 
       {depth >= 2 && (
         <span
           aria-hidden
-          className={cn("absolute inset-y-[22%] w-(--stripe) rounded-full bg-(--hue)", side === "left" ? "right-0" : "left-0")}
+          className={cn("absolute rounded-full bg-(--hue)", STRIPE[inSide ?? "left"])}
         />
       )}
 
@@ -120,7 +151,7 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         </a>
       )}
 
-      {childCount > 0 && !isRoot && (n.collapsed || selected) && editable && (
+      {childCount > 0 && !isRoot && (n.collapsed || primary) && editable && (
         <button
           type="button"
           aria-label={n.collapsed ? `펼치기 (${childCount}개)` : "접기"}
@@ -130,9 +161,9 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
             a.toggleCollapse(id);
           }}
           className={cn(
-            "absolute top-1/2 z-10 grid h-[1.375rem] min-w-[1.375rem] -translate-y-1/2 cursor-pointer place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold text-foreground shadow-card",
+            "absolute z-10 grid h-[1.375rem] min-w-[1.375rem] cursor-pointer place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold text-foreground shadow-card",
             "before:absolute before:-inset-3 before:content-['']",
-            outer === "right" ? "-right-[0.7rem] translate-x-1/2" : "-left-[0.7rem] -translate-x-1/2",
+            knob,
           )}
         >
           {n.collapsed ? childCount : "−"}
@@ -142,8 +173,8 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         <span
           aria-label={`접힌 생각 ${childCount}개`}
           className={cn(
-            "absolute top-1/2 grid h-[1.375rem] min-w-[1.375rem] -translate-y-1/2 place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold",
-            outer === "right" ? "-right-[0.7rem] translate-x-1/2" : "-left-[0.7rem] -translate-x-1/2",
+            "absolute grid h-[1.375rem] min-w-[1.375rem] place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold",
+            knob,
           )}
         >
           {childCount}
@@ -214,7 +245,9 @@ function NodeTextEditor({ id, initial, depth, minWidth }: { id: string; initial:
     const el = ref.current;
     if (!el) return;
     el.focus({ preventScroll: true });
-    el.setSelectionRange(el.value.length, el.value.length);
+    // Re-editing opens with all text selected: typing replaces it, Enter/Esc keep it, and an
+    // arrow key collapses the selection (the field's own behaviour).
+    el.setSelectionRange(0, el.value.length);
     fitHeight(el);
   }, []);
 
@@ -238,12 +271,14 @@ function NodeTextEditor({ id, initial, depth, minWidth }: { id: string; initial:
       onClick={(e) => e.stopPropagation()}
       onDoubleClick={(e) => e.stopPropagation()}
       onInput={(e) => fitHeight(e.currentTarget)}
-      onBlur={() => finish(true)}
+      onBlur={() => finish(true)} // click-away ends the edit exactly like Enter
       onKeyDown={(e) => {
         e.stopPropagation();
         const cmd = resolveKey(
           {
             key: e.key,
+            code: e.code,
+            altKey: e.altKey,
             isComposing: e.nativeEvent.isComposing || e.keyCode === 229,
             shiftKey: e.shiftKey,
             ctrlKey: e.ctrlKey,

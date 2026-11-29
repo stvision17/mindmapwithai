@@ -19,6 +19,7 @@ import {
   transferOwnership,
 } from "@/server/services/projects";
 import { onAccessChanged } from "@/server/events";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import { createUser } from "../helpers/fixtures";
 
 let db: DB;
@@ -49,6 +50,13 @@ describe("projects", () => {
     await setMemberRole(db, b.id, p.id, c.id, "editor");
     expect(await getProjectRole(db, c.id, p.id)).toBe("editor");
     expect(await getProjectRole(db, b.id, p.id)).toBe("owner");
+  });
+
+  it("setMemberRole treats meeting-ai as missing", async () => {
+    const a = await mk("a");
+    const p = await createProject(db, a.id, { name: "회의 AI 없음" });
+    await expect(setMemberRole(db, a.id, p.id, MEETING_AI_USER_ID, "viewer")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    expect(await getProjectRole(db, MEETING_AI_USER_ID, p.id)).toBeNull();
   });
 
   it("transferOwnership swaps roles", async () => {

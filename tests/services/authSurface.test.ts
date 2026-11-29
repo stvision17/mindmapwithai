@@ -63,6 +63,23 @@ describe("Better Auth HTTP surface", () => {
     expect((await call("/admin/set-role", { body: { userId: "x", role: "admin" }, cookie })).status).toBe(403);
   });
 
+  it("the admin endpoints that could reach meeting-ai are refused over HTTP", async () => {
+    const cookie = await login("surf_admin");
+    const userId = "meeting-ai";
+    const cases: [string, string, unknown][] = [
+      ["/admin/list-users", "GET", undefined],
+      ["/admin/unban-user", "POST", { userId }],
+      ["/admin/impersonate-user", "POST", { userId }],
+      ["/admin/set-user-password", "POST", { userId, newPassword: "password-1234" }],
+      ["/admin/remove-user", "POST", { userId }],
+    ];
+    for (const [path, method, body] of cases) {
+      expect((await call(path, { method, body, cookie })).status, path).toBe(403);
+    }
+    const [row] = await db.select({ banned: user.banned }).from(user).where(eq(user.id, userId));
+    expect(row.banned).toBe(true);
+  });
+
   it("still allows sign-in, get-session and sign-out", async () => {
     const cookie = await login("surf_user");
     const s = await call("/get-session", { method: "GET", cookie });

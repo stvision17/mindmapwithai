@@ -2,6 +2,7 @@
 
 import { createContext, useContext } from "react";
 import type { NodeData } from "@/lib/mindmap/doc";
+import type { Side } from "@/lib/mindmap/layouts";
 
 export interface RemoteMark {
   clientId: number;
@@ -13,12 +14,18 @@ export interface RemoteMark {
 export type MindNodeData = {
   n: NodeData;
   depth: number;
-  side: "left" | "right" | "root";
+  /** The side of this node's box its incoming edge attaches to; null for the root. */
+  inSide: Side | null;
+  /** The side this node's children come out of (its collapse button sits there). */
+  grow: Side;
   /** CSS colour of the branch this node belongs to. */
   hue: string;
   width: number;
   height: number;
+  /** In the selection (one of possibly several). */
   selected: boolean;
+  /** The primary selected node: keyboard, AI and the toolbar act on it. */
+  primary: boolean;
   editing: boolean;
   editable: boolean;
   childCount: number;
@@ -28,6 +35,10 @@ export type MindNodeData = {
   pressing: boolean;
   /** Unresolved comment count. */
   comments: number;
+  /** Recent-edit highlight (toggle on, edited within RECENT_MS), else null. */
+  recent: "ai" | "human" | null;
+  /** Hover text for the highlight: "닉네임 · 3시간 전". */
+  recentTip: string | null;
 };
 
 /** Callbacks from nodes to the editor (kept out of node data so data stays cheap to diff). */
