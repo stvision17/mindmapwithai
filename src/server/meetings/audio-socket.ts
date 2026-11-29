@@ -6,7 +6,7 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { meeting, meetingAttendee, meetingSegment, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
-import { getMeetingAccess, meetingSettings, monthlyMinutesUsed, type Meeting, type MeetingStatus } from "./service";
+import { getMeetingAccess, meetingSettings, monthlyLimitReached, type Meeting, type MeetingStatus } from "./service";
 import { ASSEMBLY_RETRY_ERROR, acceptsAudio, liveLimits, verifyMeetingToken, type LiveLimits } from "./audio-auth";
 import { BYTES_PER_SEC, assembleWav, audioStale, storeChunk, storedSeqs } from "./files";
 import { normalizeTheme } from "@/lib/theme";
@@ -583,7 +583,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       .from(meeting)
       .where(and(eq(meeting.status, "recording"), isNull(meeting.deletedAt), ne(meeting.id, m.id)));
     if (n >= settings.maxConcurrent) return { code: CLOSE.LIMIT, reason: "CONCURRENCY" };
-    if ((await monthlyMinutesUsed(db, userId, now())) >= settings.monthlyMinutesPerUser) {
+    if (await monthlyLimitReached(db, userId, now(), 0)) {
       return { code: CLOSE.LIMIT, reason: "MONTHLY_LIMIT" };
     }
     const at = now();

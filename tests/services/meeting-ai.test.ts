@@ -12,7 +12,7 @@ import type { SessionUser } from "@/server/auth/session";
 import { aiCallLog, map, meeting, meetingAttendee, meetingReport, meetingSegment, project, projectMember } from "@/server/db/schema";
 import { MAX_TEXT } from "@/server/mcp/mapOps";
 import { createAuth } from "@/server/auth/auth";
-import { setSetting } from "@/server/services/settings";
+import { AI_MONTHLY_LIMIT_KEY, setSetting } from "@/server/services/settings";
 import { AI_KEYS } from "@/server/ai/service";
 import { buildCliArgs } from "@/server/ai/cli";
 import { createFakeAiClient } from "@/server/ai/fake";
@@ -382,6 +382,53 @@ describe("meeting AI: reports", () => {
     // boot requeue / late chunks run it again: no more model calls, a note for the done meeting
     for (let i = 0; i < 2; i++) expect(await generateFinalReport(deps(failing), id)).toEqual({ note: REPORT_LIMIT_MESSAGE });
     expect(calls).toBe(MAX_FINAL_REPORTS);
+  });
+
+  it("an attempt that never reached a model (AI_LIMIT, AI_EXHAUSTED) is given back", async () => {
+    const id = await newMeeting({ status: "done", source: "upload" });
+    await setFinals(id, [[0, 5_000, "예산", 0]]);
+    const ai = counted();
+    await setSetting(db, AI_MONTHLY_LIMIT_KEY, 0);
+    for (let i = 0; i < MAX_FINAL_REPORTS + 2; i++) {
+      await expect(generateFinalReport(deps(ai.client), id)).rejects.toMatchObject({ code: "AI_LIMIT" });
+    }
+    expect((await reportOf(id)).finalRuns).toBe(0);
+    await setSetting(db, AI_MONTHLY_LIMIT_KEY, null);
+    await setSetting(db, AI_KEYS.exhausted, { since: new Date().toISOString() });
+    await expect(generateFinalReport(deps(ai.client), id)).rejects.toMatchObject({ code: "AI_EXHAUSTED" });
+    expect((await reportOf(id)).finalRuns).toBe(0);
+    expect(ai.calls).toHaveLength(0);
+    // once the quota / credit is back the report is made and counted
+    await setSetting(db, AI_KEYS.exhausted, null);
+    await generateFinalReport(deps(ai.client), id);
+    expect(ai.calls).toHaveLength(1);
+    expect((await reportOf(id)).finalRuns).toBe(1);
+    expect((await reportOf(id)).final).not.toBeNull();
+  });
+
+  it("a multi-part attempt whose later part hits AI_LIMIT is not given back (an earlier part was billed)", async () => {
+    const id = await newMeeting({ status: "done" });
+    await withMap(id);
+    const segs: [number, number, string, number | null][] = [];
+    for (let i = 0; i < 100; i++) segs.push([i * 30_000, i * 30_000 + 29_000, `${i}번째 발언 `.padEnd(600, "가"), 0]);
+    await setFinals(id, segs);
+    const ai = scripted(() => ({ report: { summary: ["부분"], decisions: [], todos: [] }, review: [], delta: EMPTY_DELTA }));
+    await setSetting(db, AI_MONTHLY_LIMIT_KEY, 1); // part 1 is the one allowed request
+    await expect(generateFinalReport(deps(ai.client), id)).rejects.toMatchObject({ code: "AI_LIMIT" });
+    expect(ai.calls).toHaveLength(1);
+    expect((await reportOf(id)).finalRuns).toBe(1);
+  });
+
+  it("an AI_FAILED attempt (the model was reached) stays counted", async () => {
+    const id = await newMeeting({ status: "done", source: "upload" });
+    await setFinals(id, [[0, 5_000, "예산", 0]]);
+    const failing: AiClient = {
+      async generate() {
+        throw new Error("model down");
+      },
+    };
+    await expect(generateFinalReport(deps(failing), id)).rejects.toMatchObject({ code: "AI_FAILED" });
+    expect((await reportOf(id)).finalRuns).toBe(1);
   });
 
   it("the final calls use their own timeout and retries; the interim keeps the defaults (fix I-2)", async () => {

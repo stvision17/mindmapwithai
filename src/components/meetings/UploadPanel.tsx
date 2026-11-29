@@ -5,6 +5,7 @@ import { FileAudio, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { UploadError, uploadRecording, type UploadProgress } from "@/lib/meetings/uploader";
 import { uploadLanded, type MeetingStatus } from "@/lib/meetings/view";
+import { uploadLimitHint, type UploadLimits } from "@/lib/meetings/limits";
 
 const ACCEPT = ".mp3,.m4a,.wav,.webm,.ogg,.flac,.mp4,.mov,audio/*,video/mp4,video/quicktime";
 
@@ -18,8 +19,11 @@ export function UploadPanel({
   status,
   onUploaded,
   readStatus,
+  limits,
 }: {
   meetingId: string;
+  /** meeting.uploadMaxMinutes / meeting.uploadMaxBytes, shown in the hint (the server enforces them). */
+  limits: UploadLimits;
   status: MeetingStatus;
   onUploaded: () => void;
   /** GET /api/meetings/[id] → the current status. */
@@ -73,7 +77,7 @@ export function UploadPanel({
       <h2 id="upload-title" className="text-base">
         녹음 파일 올리기
       </h2>
-      <p className="mt-1 text-sm text-muted-foreground">mp3, m4a, wav, webm, ogg, flac, mp4, mov · 3시간, 1GB까지</p>
+      <p className="mt-1 text-sm text-muted-foreground">mp3, m4a, wav, webm, ogg, flac, mp4, mov · {uploadLimitHint(limits.maxMinutes, limits.maxBytes)}</p>
       {status === "uploading" && phase === "idle" && (
         <p data-testid="upload-resume" className="mt-3 rounded-control bg-primary-soft px-3 py-2 text-sm text-primary-soft-foreground">
           올리다 멈춘 파일이 있어요. 같은 파일을 다시 고르면 멈춘 곳부터 이어서 올려요.

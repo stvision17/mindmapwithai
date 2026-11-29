@@ -5,7 +5,7 @@ import { meetingsEnabled } from "@/server/meetings/flag";
 import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
 import { AppError } from "@/server/errors";
-import { getMeetingDetail } from "@/server/meetings/service";
+import { getMeetingDetail, meetingSettings } from "@/server/meetings/service";
 import { getActiveProject, getProjectRole } from "@/server/services/projects";
 import { MeetingView, type MeetingDetailDto } from "@/components/meetings/MeetingView";
 import type { LiveStatus } from "@/lib/meetings/view";
@@ -26,7 +26,11 @@ export default async function MeetingPage({ params }: PageProps<"/meetings/[id]"
     throw e;
   }
   const m = detail.meeting;
-  const [project, role] = await Promise.all([getActiveProject(rt.db, m.projectId), getProjectRole(rt.db, me.id, m.projectId)]);
+  const [project, role, settings] = await Promise.all([
+    getActiveProject(rt.db, m.projectId),
+    getProjectRole(rt.db, me.id, m.projectId),
+    meetingSettings(rt.db),
+  ]);
   // the first status as the SSE stream would send it (device / remaining time from the audio socket)
   const ev = rt.meetingAudio?.statusEvent(m);
   const initialStatus: LiveStatus = {
@@ -47,6 +51,7 @@ export default async function MeetingPage({ params }: PageProps<"/meetings/[id]"
       projectName={project?.isPersonal ? "개인 프로젝트" : (project?.name ?? "")}
       me={{ id: me.id, nickname: me.nickname, username: me.username }}
       canModerate={me.role === "admin" || role === "owner"}
+      uploadLimits={{ maxMinutes: settings.uploadMaxMinutes, maxBytes: settings.uploadMaxBytes }}
     />
   );
 }

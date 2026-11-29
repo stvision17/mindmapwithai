@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Mic, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -32,11 +32,6 @@ export function NewMeetingForm({
   const [busy, setBusy] = useState<"live" | "upload" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const project = projects.find((p) => p.id === projectId);
-
-  // loads the STT model while the form is filled in (ignored when it fails)
-  useEffect(() => {
-    void fetch("/api/meetings/warm", { method: "POST" }).catch(() => {});
-  }, []);
 
   function addName() {
     const n = draft.trim().slice(0, 60);

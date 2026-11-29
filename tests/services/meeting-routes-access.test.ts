@@ -5,12 +5,13 @@ import { createTestDb } from "../helpers/testDb";
 import type { DB } from "@/server/db/client";
 import { createAuth, type Auth } from "@/server/auth/auth";
 import { createActiveUser } from "@/server/services/accounts";
-import { projectMember } from "@/server/db/schema";
+import { meeting, projectMember } from "@/server/db/schema";
 import { createProjectFor } from "../helpers/fixtures";
 import { createMeeting } from "@/server/meetings/service";
 import { createFakeSttClient } from "@/server/meetings/stt-client";
 import { GET as audioGET } from "@/app/api/meetings/[id]/audio/route";
 import { POST as warmPOST } from "@/app/api/meetings/warm/route";
+import { resetWarmLimiter, WARM_LIMIT } from "@/server/meetings/warm";
 
 let db: DB;
 let auth: Auth;
@@ -50,7 +51,14 @@ const audio = (who: string) =>
   audioGET(new Request(`http://localhost:9194/api/meetings/${meetingId}/audio?startMs=0&endMs=3000`, { headers: { cookie: cookies[who] } }), {
     params: Promise.resolve({ id: meetingId }),
   });
-const warm = (who: string) => warmPOST(new Request("http://localhost:9194/api/meetings/warm", { method: "POST", headers: { cookie: cookies[who] } }));
+const warm = (who: string, body: unknown = { meetingId }) =>
+  warmPOST(
+    new Request("http://localhost:9194/api/meetings/warm", {
+      method: "POST",
+      headers: { cookie: cookies[who], "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  );
 
 describe("meeting audio and warm routes: access", () => {
   it("a non-member gets NOT_FOUND from /audio; a member without audio gets NOT_FOUND for the missing file only", async () => {
@@ -62,10 +70,43 @@ describe("meeting audio and warm routes: access", () => {
     expect((await v.json()).message).toBe("녹음 파일을 찾을 수 없어요");
   });
 
-  it("/warm needs manage access in some project: a viewer-only user gets FORBIDDEN, an owner gets sttUp", async () => {
+  it("/warm needs a meetingId the caller can manage: none → VALIDATION, stranger → NOT_FOUND, viewer → FORBIDDEN", async () => {
+    resetWarmLimiter();
+    expect((await warm("mt_owner", {})).status).toBe(400);
+    expect((await warm("mt_owner", { meetingId: 5 })).status).toBe(400);
+    expect((await warm("mt_stranger")).status).toBe(404);
     expect((await warm("mt_viewer")).status).toBe(403);
     const ok = await warm("mt_owner");
     expect(ok.status).toBe(200);
     expect(await ok.json()).toEqual({ sttUp: true });
+  });
+
+  it("/warm loads the model only for a live meeting that is ready or recording; sttUp is answered either way", async () => {
+    resetWarmLimiter();
+    let warms = 0;
+    const base = createFakeSttClient();
+    globalThis.__mindmapRuntime = { ...globalThis.__mindmapRuntime, stt: { ...base, warm: async () => void warms++ } } as never;
+    expect((await warm("mt_owner")).status).toBe(200); // live, ready
+    expect(warms).toBe(1);
+    await db.update(meeting).set({ status: "recording" }).where(eq(meeting.id, meetingId));
+    await warm("mt_owner");
+    expect(warms).toBe(2);
+    await db.update(meeting).set({ status: "done" }).where(eq(meeting.id, meetingId));
+    const done = await warm("mt_owner");
+    expect(await done.json()).toEqual({ sttUp: true }); // 「받아쓰기 요청」 still learns whether the STT PC is up
+    expect(warms).toBe(2);
+    await db.update(meeting).set({ status: "ready", source: "upload" }).where(eq(meeting.id, meetingId));
+    await warm("mt_owner");
+    expect(warms).toBe(2);
+    await db.update(meeting).set({ status: "ready", source: "live" }).where(eq(meeting.id, meetingId));
+  });
+
+  it("/warm is rate-limited per user and meeting (429 past the limit)", async () => {
+    resetWarmLimiter();
+    for (let i = 0; i < WARM_LIMIT; i++) expect((await warm("mt_owner")).status).toBe(200);
+    const r = await warm("mt_owner");
+    expect(r.status).toBe(429);
+    expect((await r.json()).code).toBe("RATE_LIMITED");
+    resetWarmLimiter();
   });
 });

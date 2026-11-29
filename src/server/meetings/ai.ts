@@ -410,13 +410,32 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
     if (rep) await carryReview(db, meetingId, rep.review, segs);
     return { note: REPORT_LIMIT_MESSAGE };
   }
+  const progress = { answered: 0 };
   try {
-    await runFinal(deps, m, rep, segs, hash);
+    await runFinal(deps, m, rep, segs, hash, progress);
   } catch (e) {
+    // Carry item (Task 10): an attempt that never reached a model costs nothing, so it does not use up the bound
+    if (!progress.answered && isUnbilled(e)) await giveBackAttempt(db, meetingId).catch((e2) => console.error(`[meetings] ${meetingId} give back`, e2));
     // the old report stays; its review must still follow the new segment ids
     if (rep) await carryReview(db, meetingId, rep.review, segs).catch((e2) => console.error(`[meetings] ${meetingId} review carry`, e2));
     throw e;
   }
+}
+
+/**
+ * Errors runAiCall throws before any model is reached (quota used up, credit gone — also when the API itself answers
+ * that the credit is gone, which bills nothing — or no AI configured). AI_FAILED is never one: the model may have
+ * been reached. A process restart in the middle of a final is deliberately NOT given back: it cannot be told apart
+ * from a run whose calls were billed, and boot requeues of `reporting` are exactly the loop the bound stops (I-1).
+ */
+const isUnbilled = (e: unknown) =>
+  e instanceof AppError && (e.code === "AI_LIMIT" || e.code === "AI_EXHAUSTED" || e.code === "AI_UNAVAILABLE");
+
+async function giveBackAttempt(db: DB, meetingId: string): Promise<void> {
+  await db
+    .update(meetingReport)
+    .set({ finalRuns: sql`${meetingReport.finalRuns} - 1` })
+    .where(and(eq(meetingReport.meetingId, meetingId), gt(meetingReport.finalRuns, 0)));
 }
 
 /** One attempt against MAX_FINAL_REPORTS (conditional, so concurrent or repeated runs never pass the bound). */
@@ -430,7 +449,14 @@ async function countAttempt(db: DB, meetingId: string): Promise<boolean> {
   return r.length > 0;
 }
 
-async function runFinal(deps: MeetingAiDeps, m: Meeting, rep: Awaited<ReturnType<typeof reportRow>>, segs: Seg[], hash: string) {
+async function runFinal(
+  deps: MeetingAiDeps,
+  m: Meeting,
+  rep: Awaited<ReturnType<typeof reportRow>>,
+  segs: Seg[],
+  hash: string,
+  progress: { answered: number },
+) {
   const { db } = deps;
   const meetingId = m.id;
   const billTo = m.createdBy!;
@@ -459,7 +485,10 @@ async function runFinal(deps: MeetingAiDeps, m: Meeting, rep: Awaited<ReturnType
         timeoutMs: FINAL_TIMEOUT_MS,
         maxRetries: FINAL_MAX_RETRIES,
       }),
-    ) as Promise<z.infer<S>>;
+    ).then((r) => {
+      progress.answered++;
+      return r;
+    }) as Promise<z.infer<S>>;
 
   const review: ReviewItem[] = [];
   const partials: MeetingReport[] = [];
