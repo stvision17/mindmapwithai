@@ -4,7 +4,7 @@ import { RECENT_MS, recentMark, relativeAgo, recentTitle } from "@/lib/mindmap/r
 
 const node = (o: Partial<NodeData>): NodeData => ({
   id: "n", parentId: null, text: "", order: 0, collapsed: false, color: null, emoji: null, icon: null,
-  note: "", link: null, imageUrl: null, checked: null, editedBy: null, editedKind: null, editedAt: null, layout: null,
+  note: "", link: null, imageUrl: null, checked: null, editedBy: null, editedKind: null, editedAt: null, layout: null, flag: null, meetingSpan: null,
   ...o,
 });
 const NOW = 1_800_000_000_000;

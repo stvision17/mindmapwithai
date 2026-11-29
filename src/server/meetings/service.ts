@@ -1,14 +1,15 @@
 import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meeting, meetingAttendee, meetingSegment, projectMember, user } from "@/server/db/schema";
+import { meeting, meetingAttendee, meetingReport, meetingSegment, projectMember, user } from "@/server/db/schema";
 import { canCreateMapInProject } from "@/server/authz/permissions";
 import { AppError } from "@/server/errors";
 import { getActiveProject, getProjectRole, type ProjectRole } from "@/server/services/projects";
-import { getSetting } from "@/server/services/settings";
+import { getSetting, setSetting } from "@/server/services/settings";
 import { getRuntime } from "@/server/runtime";
-import { publish } from "./events";
+import { publish, type SegmentDto } from "./events";
 import { hasAssembledAudio, removeMeetingFiles } from "./files";
+import { renameSpeakersInReport } from "./speakers";
 
 export type MeetingStatus =
   | "ready" | "recording" | "uploading" | "queued" | "transcribing" | "diarizing" | "reporting" | "done" | "failed";
@@ -22,6 +23,8 @@ export const STT_DOWN_MESSAGE = "음성 인식 PC가 꺼져 있어요";
 export const JOB_FAILED_MESSAGE = "받아쓰기에 실패했어요";
 export const REPORT_FAILED_MESSAGE = "보고서를 만들지 못했어요";
 export const AUDIO_MISSING_MESSAGE = "녹음 파일을 찾을 수 없어요";
+/** The final report was not regenerated: MAX_FINAL_REPORTS attempts were already made for this meeting (done + note). */
+export const REPORT_LIMIT_MESSAGE = "보고서를 다시 만들 수 있는 횟수를 모두 썼어요";
 export type Meeting = typeof meeting.$inferSelect;
 export type MeetingAttendee = typeof meetingAttendee.$inferSelect;
 export type MeetingListItem = Omit<Meeting, "speakerMap" | "deletedAt">;
@@ -53,16 +56,38 @@ const SETTING_DEFAULTS: MeetingSettings = {
   sttModel: "large-v3-turbo",
 };
 
+export const STT_MODELS = ["large-v3-turbo", "large-v3"] as const;
+
+/**
+ * Read-side sanity bounds: a stored value outside them is clamped, a non-number falls back to the default. Wider
+ * than the admin ranges below (tests and older rows may hold smaller values); the admin route enforces those.
+ * `monthlyMinutesPerUser` 0 means "no limit" (R14), so its lower bound is 0.
+ */
 const RANGES: Record<string, [number, number]> = {
   maxMinutes: [1, 720],
   extendMinutes: [1, 120],
   warnBeforeMinutes: [1, 60],
   hardCapMinutes: [1, 720],
   maxConcurrent: [1, 10],
-  monthlyMinutesPerUser: [1, 100000],
+  monthlyMinutesPerUser: [0, 100000],
   interimMinutes: [1, 60],
   uploadMaxMinutes: [1, 720],
   uploadMaxBytes: [1024 * 1024, 10 * 1024 * 1024 * 1024],
+};
+
+type NumericSetting = Exclude<keyof MeetingSettings, "sttModel">;
+
+/** What an administrator may set (PUT /api/admin/settings), inclusive integer ranges. */
+export const MEETING_SETTING_LIMITS: Record<NumericSetting, [number, number]> = {
+  maxMinutes: [10, 180],
+  extendMinutes: [5, 60],
+  warnBeforeMinutes: [1, 15],
+  hardCapMinutes: [60, 600],
+  maxConcurrent: [1, 6],
+  monthlyMinutesPerUser: [0, 100000],
+  interimMinutes: [1, 30],
+  uploadMaxMinutes: [10, 600],
+  uploadMaxBytes: [10 * 1024 * 1024, 4 * 1024 * 1024 * 1024],
 };
 
 /** All `meeting.*` admin settings, each falling back to its default. */
@@ -75,21 +100,60 @@ export async function meetingSettings(db: DB): Promise<MeetingSettings> {
     const d = SETTING_DEFAULTS[k];
     if (typeof d === "number") {
       const [lo, hi] = RANGES[k];
-      out[k] = typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.min(hi, Math.max(lo, Math.round(v))) : d;
+      // below 1 → default, except a key whose range starts at 0 (monthly: 0 = no limit); then clamped into range
+      out[k] = typeof v === "number" && Number.isFinite(v) && v >= Math.min(lo, 1) ? Math.min(hi, Math.max(lo, Math.round(v))) : d;
     } else out[k] = typeof v === "string" ? v : d;
   });
-  if (out.sttModel !== "large-v3-turbo" && out.sttModel !== "large-v3") out.sttModel = SETTING_DEFAULTS.sttModel;
+  if (!(STT_MODELS as readonly unknown[]).includes(out.sttModel)) out.sttModel = SETTING_DEFAULTS.sttModel;
   return out as MeetingSettings;
 }
 
-async function roleOf(db: DB, u: SessionUser, projectId: string): Promise<{ role: ProjectRole | null; ok: boolean }> {
+/**
+ * Checks an admin's partial update against MEETING_SETTING_LIMITS (integers only, known keys only) and the
+ * combined result (the hard cap may not be below the recording length). Throws VALIDATION; writes nothing.
+ */
+export function validateMeetingSettings(input: unknown, current: MeetingSettings): Partial<MeetingSettings> {
+  const bad = (msg: string) => new AppError("VALIDATION", msg);
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw bad("회의 설정 형식이 올바르지 않습니다");
+  const out: Partial<MeetingSettings> = {};
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    if (k === "sttModel") {
+      if (!(STT_MODELS as readonly unknown[]).includes(v)) throw bad("음성 인식 모델이 올바르지 않습니다");
+      out.sttModel = v as MeetingSettings["sttModel"];
+      continue;
+    }
+    const range = (MEETING_SETTING_LIMITS as Record<string, [number, number] | undefined>)[k];
+    if (!range) throw bad(`알 수 없는 회의 설정입니다: ${k.slice(0, 40)}`);
+    const [lo, hi] = range;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < lo || v > hi) {
+      throw bad(`${k} 값은 ${lo}~${hi} 사이의 정수여야 합니다`);
+    }
+    out[k as NumericSetting] = v;
+  }
+  const merged = { ...current, ...out };
+  if (merged.hardCapMinutes < merged.maxMinutes) throw bad("최대 녹음 시간은 기본 녹음 시간보다 짧을 수 없습니다");
+  return out;
+}
+
+/** Writes a validated partial update (one transaction). */
+export async function saveMeetingSettings(db: DB, values: Partial<MeetingSettings>): Promise<void> {
+  const entries = Object.entries(values);
+  if (!entries.length) return;
+  await db.transaction(async (tx) => {
+    for (const [k, v] of entries) await setSetting(tx as unknown as DB, `meeting.${k}`, v);
+  });
+}
+
+type Who = Pick<SessionUser, "id" | "role">;
+
+async function roleOf(db: DB, u: Who, projectId: string): Promise<{ role: ProjectRole | null; ok: boolean }> {
   const role = await getProjectRole(db, u.id, projectId);
   if (role) return { role, ok: true };
   // Admins see every active project even without membership.
   return { role: null, ok: u.role === "admin" && !!(await getActiveProject(db, projectId)) };
 }
 
-const accessOf = (u: SessionUser, role: ProjectRole | null): MeetingAccess =>
+const accessOf = (u: Who, role: ProjectRole | null): MeetingAccess =>
   canCreateMapInProject(u.role === "admin", role) ? "manage" : "view";
 
 /** Throws NOT_FOUND for non-members and for deleted meetings. */
@@ -103,6 +167,24 @@ export async function getMeetingAccess(
   const { role, ok } = await roleOf(db, u, m.projectId);
   if (!ok) throw new AppError("NOT_FOUND", "회의를 찾을 수 없습니다");
   return { meeting: m, access: accessOf(u, role) };
+}
+
+/**
+ * Same rules as getMeetingAccess, from a user id (the user's admin flag is loaded here); null instead of NOT_FOUND
+ * (unknown user, deleted meeting, or no project membership: a person invited to a map alone has none).
+ */
+export async function getMeetingAccessByUserId(
+  db: DB,
+  userId: string,
+  meetingId: string,
+): Promise<{ meeting: Meeting; access: MeetingAccess } | null> {
+  const [u] = await db.select({ id: user.id, role: user.role }).from(user).where(eq(user.id, userId)).limit(1);
+  if (!u) return null;
+  const [m] = await db.select().from(meeting).where(and(eq(meeting.id, meetingId), isNull(meeting.deletedAt))).limit(1);
+  if (!m) return null;
+  const who: Who = { id: u.id, role: u.role === "admin" ? "admin" : "user" };
+  const { role, ok } = await roleOf(db, who, m.projectId);
+  return ok ? { meeting: m, access: accessOf(who, role) } : null;
 }
 
 async function checkAttendees(
@@ -175,7 +257,26 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
     .from(meetingAttendee)
     .where(eq(meetingAttendee.meetingId, meetingId))
     .orderBy(asc(meetingAttendee.name));
-  return { meeting: m, attendees, access };
+  const [r] = await db.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
+  // the meeting map is `meeting.mapId`; the report is null until the first interim or final report
+  const report = r ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review } : null;
+  return { meeting: m, attendees, access, report, segments: await transcriptOf(db, meetingId) };
+}
+
+/** The transcript shown on the meeting page: the final segments once the final pass wrote any, else the live ones. */
+async function transcriptOf(db: DB, meetingId: string): Promise<SegmentDto[]> {
+  const cols = {
+    id: meetingSegment.id, kind: meetingSegment.kind, seq: meetingSegment.seq, startMs: meetingSegment.startMs,
+    endMs: meetingSegment.endMs, text: meetingSegment.text, speaker: meetingSegment.speaker,
+  };
+  const of = (kind: "live" | "final") =>
+    db
+      .select(cols)
+      .from(meetingSegment)
+      .where(and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, kind)))
+      .orderBy(asc(meetingSegment.seq));
+  const final = await of("final");
+  return final.length ? final : of("live");
 }
 
 async function requireManage(db: DB, u: SessionUser, meetingId: string): Promise<Meeting> {
@@ -247,7 +348,7 @@ export async function requestTranscription(db: DB, u: SessionUser, meetingId: st
       .where(and(eq(meeting.id, meetingId), inArray(meeting.status, ["done", "failed"]), isNull(meeting.deletedAt)))
       .returning({ id: meeting.id });
     if (!r.length) throw new AppError("CONFLICT", "지금은 받아쓰기를 요청할 수 없어요");
-    publish(meetingId, { type: "status", status: "queued", progress: 0, sttLive: m.sttLiveAvailable });
+    publish(meetingId, { type: "status", status: "queued", progress: 0, sttLive: m.sttLiveAvailable, mapId: m.mapId });
   }
   getRuntime().onRecordingFinished?.(meetingId);
 }
@@ -354,6 +455,9 @@ export async function setSpeakerNames(
     out[String(e.speaker)] = e.attendeeId;
   }
   await db.update(meeting).set({ speakerMap: out }).where(eq(meeting.id, meetingId));
+  // the stored report text follows at once (DB only, no AI call); the meeting map follows through
+  // runtime.onSpeakersNamed (the speakers route), since only the server.ts graph writes maps
+  await renameSpeakersInReport(db, meetingId);
 }
 
 /** Minutes (rounded) of meetings created by `userId` in the calendar month of `now`. */
@@ -365,4 +469,15 @@ export async function monthlyMinutesUsed(db: DB, userId: string, now: Date): Pro
     .from(meeting)
     .where(and(eq(meeting.createdBy, userId), gte(meeting.createdAt, from), lt(meeting.createdAt, to)));
   return Math.round((r?.ms ?? 0) / 60000);
+}
+
+/**
+ * Whether starting (addMinutes 0: the limit must not be used up yet) or adding a recording of `addMinutes` (it must
+ * fit) goes over `meeting.monthlyMinutesPerUser`. A limit of 0 means no limit (R14): never reached.
+ */
+export async function monthlyLimitReached(db: DB, userId: string, now: Date, addMinutes: number): Promise<boolean> {
+  const { monthlyMinutesPerUser: limit } = await meetingSettings(db);
+  if (limit === 0) return false;
+  const used = await monthlyMinutesUsed(db, userId, now);
+  return addMinutes > 0 ? used + addMinutes > limit : used >= limit;
 }

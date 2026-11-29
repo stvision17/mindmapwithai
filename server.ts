@@ -15,7 +15,9 @@ import { meetingsEnabled } from "./src/server/meetings/flag";
 import { getAi } from "./src/server/ai/runtime";
 import { applyClientIp, describeTrustedProxies } from "./src/server/clientIp";
 import { createGracefulShutdown } from "./src/server/shutdown";
-import { createMcpHandler, isMcpRequest } from "./src/server/mcp/handler";
+import { createKeyedQueue, createMcpHandler, isMcpRequest } from "./src/server/mcp/handler";
+import { generateFinalReport } from "./src/server/meetings/ai";
+import { renameSpeakersInMap } from "./src/server/meetings/map-writer";
 import { pathOf } from "./src/server/requestPath";
 
 loadEnv({ path: path.resolve(process.cwd(), process.env.ENV_FILE ?? ".env") });
@@ -46,26 +48,43 @@ app.prepare().then(() => {
   const runtime = getRuntime();
   runtime.collab = createCollabServer({ db: runtime.db, auth: getAuth() });
   runtime.stt = sttClientFromEnv();
+  // one per-map write queue for MCP and the meeting AI (carry-in e); MCP keeps its own while meetings are off
+  runtime.mapWrites = meetingsEnabled() ? createKeyedQueue() : undefined;
+  const mapWrites = runtime.mapWrites;
   // dark until the meetings feature ships: no audio socket, routes answer 404 (meetings/flag.ts)
-  runtime.meetingAudio = !meetingsEnabled() ? null : createMeetingAudioServer({
+  runtime.meetingAudio = !mapWrites ? null : createMeetingAudioServer({
     db: runtime.db,
     stt: runtime.stt,
     secret: collabSecret(getAuth()),
     // read at call time: the job queue swaps in its own handler later
     onRecordingFinished: (id) => getRuntime().onRecordingFinished?.(id),
+    // meeting map creation + the per-meeting interim timer (AI clients are read at tick time)
+    collab: runtime.collab,
+    mapWrites,
   });
   // final pass (re-transcribe + speakers); it also sweeps upload / job leftovers before its first job.
-  // onTranscribed is wired here, not in runtime.ts: Task 7b's report writes maps (editMap, server.ts graph only).
-  runtime.meetingQueue = !meetingsEnabled() ? null : startMeetingQueue({
+  // onTranscribed is wired here, not in runtime.ts: the final report writes maps (editMap, server.ts graph only).
+  runtime.meetingQueue = !mapWrites ? null : startMeetingQueue({
     db: runtime.db,
     stt: runtime.stt,
-    onTranscribed: async () => {},
+    onTranscribed: (id) => {
+      const ai = getAi();
+      return generateFinalReport({ db: runtime.db, api: ai.api, cli: ai.cli, collab: getRuntime().collab, mapWrites }, id);
+    },
   });
   if (runtime.meetingQueue) runtime.onRecordingFinished = runtime.meetingQueue.kick;
+  // speaker names → `화자n` in meeting-ai nodes (no AI call); the map write stays in this module graph (carry-in d)
+  if (mapWrites) {
+    runtime.onSpeakersNamed = (id) => {
+      renameSpeakersInMap({ db: runtime.db, collab: getRuntime().collab, mapWrites }, id).catch((e) =>
+        console.error(`[meetings] ${id} speaker names not applied to the map`, e),
+      );
+    };
+  }
   getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)
 
   // Served before Next: proxy.ts (middleware) never sees /mcp, so Bearer-only requests are not sent to /login.
-  const mcp = createMcpHandler({ db: runtime.db, getCollab: () => getRuntime().collab });
+  const mcp = createMcpHandler({ db: runtime.db, getCollab: () => getRuntime().collab, writeQueue: mapWrites });
 
   const server = createServer((req, res) => {
     applyClientIp(req, trustedProxies);

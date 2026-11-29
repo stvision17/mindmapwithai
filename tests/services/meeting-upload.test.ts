@@ -190,7 +190,7 @@ describe("meeting upload (no ffmpeg needed)", () => {
     const half = Buffer.alloc(700 * 1024, 1);
     await put(id, half, 0, 2, "a.mp3", owner, 1024 * 1024);
     await expect(put(id, half, 1, 2, "a.mp3", owner, 1024 * 1024)).rejects.toMatchObject({
-      code: "TOO_LARGE", message: "파일이 너무 커요 (최대 1GB)",
+      code: "TOO_LARGE", message: "파일이 너무 커요 (최대 1MB)",
     });
     expect(await received(id, 2, "a.mp3", 1024 * 1024)).toEqual([0]);
     const left = await fs.readdir(path.join(meetingDir(id), "upload"));
@@ -494,7 +494,7 @@ describe.skipIf(!FFMPEG)("meeting upload (real ffmpeg)", () => {
     ff(["-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "75", src]);
     const id = await newMeeting();
     await expect(uploadWhole(id, src, "long.wav")).rejects.toMatchObject({
-      code: "VALIDATION", message: "3시간이 넘는 파일은 올릴 수 없어요",
+      code: "VALIDATION", message: "1분이 넘는 파일은 올릴 수 없어요",
     });
     expect((await row(id)).status).toBe("ready");
     expect(finished).toEqual([]);

@@ -74,6 +74,8 @@ export interface McpHandlerDeps {
   getCollab: () => CollabHandle | null;
   /** Requests per token per sliding minute (default 60). */
   limitPerMinute?: number;
+  /** Per-map write queue shared with the meeting AI (server.ts `runtime.mapWrites`); default: its own. */
+  writeQueue?: KeyedQueue;
   now?: () => number;
 }
 
@@ -126,7 +128,7 @@ function bearer(req: IncomingMessage): string | null {
  */
 export function createMcpHandler(deps: McpHandlerDeps): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   const limiter = createRateLimiter(deps.limitPerMinute ?? RATE_LIMIT_PER_MINUTE, deps.now ?? Date.now);
-  const writeQueue = createKeyedQueue();
+  const writeQueue = deps.writeQueue ?? createKeyedQueue();
 
   return async (req, res) => {
     try {

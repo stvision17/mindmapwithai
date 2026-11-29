@@ -186,6 +186,8 @@ export function createClaudeCliClient(
   let queue: Promise<unknown> = Promise.resolve();
 
   async function runOne<T>(req: AiRequest<T>): Promise<T> {
+    const limitMs = req.timeoutMs ?? timeoutMs;
+    const watchdogAt = limitMs + (watchdogMs - timeoutMs);
     const exe = o.exePath ?? resolveClaudeExe();
     if (!exe) throw new Error("claude CLI not found");
     const args = buildCliArgs(req);
@@ -193,9 +195,9 @@ export function createClaudeCliClient(
     // Outer watchdog: even an exec that never settles can't hold the queue forever.
     let watchdog: ReturnType<typeof setTimeout> | undefined;
     const r = await Promise.race([
-      exec(exe, args, req.prompt, { cwd: workDir, env: cliEnv(), timeoutMs }),
+      exec(exe, args, req.prompt, { cwd: workDir, env: cliEnv(), timeoutMs: limitMs }),
       new Promise<never>((_, reject) => {
-        watchdog = setTimeout(() => reject(new Error("claude CLI watchdog timeout")), watchdogMs);
+        watchdog = setTimeout(() => reject(new Error("claude CLI watchdog timeout")), watchdogAt);
       }),
     ]).finally(() => clearTimeout(watchdog));
     if (r.timedOut) throw new Error("claude CLI timed out");

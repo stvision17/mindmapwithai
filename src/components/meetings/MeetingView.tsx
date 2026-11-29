@@ -1,0 +1,316 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { RefreshCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import type { MeetingEvent } from "@/server/meetings/events";
+import type { MeetingReport, ReviewItem } from "@/server/meetings/types";
+import {
+  applyTranscriptEvent,
+  canRequestTranscription,
+  mergeStatus,
+  type LiveStatus,
+  type MeetingStatus,
+  type SegmentDto,
+  type Transcript,
+} from "@/lib/meetings/view";
+import { StatusBadge } from "./StatusBadge";
+import { LiveTranscript } from "./LiveTranscript";
+import { ReportPanel } from "./ReportPanel";
+import { ReviewList } from "./ReviewList";
+import { SpeakerNamer } from "./SpeakerNamer";
+import { UploadPanel } from "./UploadPanel";
+import type { UploadLimits } from "@/lib/meetings/limits";
+import { MeetingRecorderPanel } from "./RecordBar";
+import { MeetingMapPane } from "./MeetingMapPane";
+
+/** GET /api/meetings/[id] as JSON (dates are strings). */
+export type MeetingDetailDto = {
+  meeting: {
+    id: string;
+    projectId: string;
+    title: string;
+    source: "live" | "upload";
+    status: MeetingStatus;
+    progress: number;
+    error: string | null;
+    limitSec: number;
+    mapId: string | null;
+    sttLiveAvailable: boolean;
+    speakerMap: Record<string, string>;
+    createdAt: string;
+  };
+  attendees: { id: string; name: string; userId: string | null }[];
+  access: "manage" | "view";
+  report: { interim: MeetingReport | null; final: MeetingReport | null; review: ReviewItem[] } | null;
+  segments: SegmentDto[];
+};
+
+function useWide(query = "(min-width: 1024px)"): boolean {
+  const [wide, setWide] = useState(true);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const on = () => setWide(mq.matches);
+    on();
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, [query]);
+  return wide;
+}
+
+/**
+ * /meetings/[id]: status, recording or upload, the live transcript, the AI report, review and speaker names on the
+ * left; the meeting mind map on the right (desktop and tablet-landscape). Narrower screens get the tabs 「받아쓰기」 /
+ * 「맵」. Live updates come from the meeting's SSE stream; on `done` the detail is read again (the final report and
+ * transcript have no event of their own).
+ */
+export function MeetingView({
+  initial,
+  initialStatus,
+  projectName,
+  me,
+  canModerate,
+  uploadLimits,
+}: {
+  initial: MeetingDetailDto;
+  uploadLimits: UploadLimits;
+  initialStatus: LiveStatus;
+  projectName: string;
+  me: { id: string; nickname: string; username: string };
+  canModerate: boolean;
+}) {
+  const id = initial.meeting.id;
+  const [detail, setDetail] = useState(initial);
+  const [live, setLive] = useState<LiveStatus>(initialStatus);
+  const [transcript, setTranscript] = useState<Transcript>({ segments: initial.segments, partial: null });
+  const [interim, setInterim] = useState<MeetingReport | null>(initial.report?.interim ?? null);
+  const [sttUp, setSttUp] = useState<boolean | null>(null);
+  const [tab, setTab] = useState<"transcript" | "map">("transcript");
+  const [requestError, setRequestError] = useState<string | null>(null);
+  const [namesSaved, setNamesSaved] = useState(false);
+  const wide = useWide();
+  const manage = detail.access === "manage";
+  const m = detail.meeting;
+
+  const applyDetail = useCallback((d: MeetingDetailDto) => {
+    setDetail(d);
+    setTranscript({ segments: d.segments, partial: null });
+    setInterim(d.report?.interim ?? null);
+    setLive((s) => ({ ...s, mapId: s.mapId ?? d.meeting.mapId }));
+  }, []);
+
+  const refetch = useCallback(async (): Promise<MeetingDetailDto | null> => {
+    const res = await fetch(`/api/meetings/${encodeURIComponent(id)}`, { cache: "no-store" });
+    if (!res.ok) return null;
+    const d = (await res.json()) as MeetingDetailDto;
+    applyDetail(d);
+    return d;
+  }, [id, applyDetail]);
+
+  // live updates; a status event is merged (never replaces), `done` reads the detail again
+  const lastStatus = useRef<MeetingStatus>(initialStatus.status);
+  useEffect(() => {
+    const es = new EventSource(`/api/meetings/${encodeURIComponent(id)}/events`);
+    es.onmessage = (msg) => {
+      let e: MeetingEvent;
+      try {
+        e = JSON.parse(msg.data) as MeetingEvent;
+      } catch {
+        return;
+      }
+      if (e.type === "gone") {
+        es.close(); // access lost: stop reconnecting
+      } else if (e.type === "status") {
+        setLive((s) => mergeStatus(s, e));
+        const was = lastStatus.current;
+        lastStatus.current = e.status;
+        if (e.status !== was && (e.status === "done" || e.status === "failed" || was === "recording")) void refetch();
+      } else if (e.type === "interim") {
+        setInterim(e.report);
+      } else if (e.type === "partial" || e.type === "final") {
+        setTranscript((t) => applyTranscriptEvent(t, e));
+      }
+    };
+    return () => es.close();
+  }, [id, refetch]);
+
+  // asks whether the STT PC is up (「받아쓰기 요청」 on done / failed / queued) and, for a live meeting that is ready
+  // or recording, has the server warm the STT model (the server decides); other states never ask. A refused answer
+  // (429) keeps the last value.
+  const asksStt =
+    manage && ["ready", "recording", "queued", "done", "failed"].includes(live.status);
+  useEffect(() => {
+    if (!asksStt) return;
+    let alive = true;
+    fetch("/api/meetings/warm", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ meetingId: id }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b: { sttUp?: boolean } | null) => {
+        if (alive && typeof b?.sttUp === "boolean") setSttUp(b.sttUp);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [asksStt, id, live.status]);
+
+
+  async function requestTranscription() {
+    setRequestError(null);
+    const res = await fetch(`/api/meetings/${encodeURIComponent(id)}/transcribe`, { method: "POST" }).catch(() => null);
+    if (!res?.ok) {
+      const b = (await res?.json().catch(() => null)) as { message?: string } | null;
+      setRequestError(b?.message ?? "받아쓰기를 요청하지 못했어요");
+    }
+  }
+
+  const hasFinal = !!detail.report?.final || transcript.segments.some((g) => g.kind === "final");
+  const isDone = live.status === "done";
+  const recordingHere = m.source === "live" && manage;
+  // stays up after this page's upload, so 「업로드 완료」 is still seen when the fast fake pass is already done
+  const uploadable = m.source === "upload" && manage && (live.status === "ready" || live.status === "uploading");
+  const [uploadShown, setUploadShown] = useState(uploadable);
+  if (uploadable && !uploadShown) setUploadShown(true); // adjusting state while rendering (no effect)
+  const showUpload = uploadable || uploadShown;
+  const left = (
+    <div className="min-w-0 space-y-4">
+      <LiveTranscript
+        transcript={transcript}
+        speakerMap={m.speakerMap}
+        attendees={detail.attendees}
+        live={live.status === "recording"}
+      />
+      <ReportPanel meetingId={m.id} interim={interim} final={detail.report?.final ?? null} />
+      {isDone && hasFinal && (
+        <SpeakerNamer<MeetingDetailDto>
+          // picks reset when the names change elsewhere or a re-run brings new final segments
+          key={`${JSON.stringify(m.speakerMap)}:${transcript.segments.find((g) => g.kind === "final")?.id ?? ""}`}
+          meetingId={id}
+          segments={transcript.segments}
+          attendees={detail.attendees}
+          speakerMap={m.speakerMap}
+          canEdit={manage}
+          onDetail={(d) => {
+            applyDetail(d);
+            setNamesSaved(true);
+          }}
+          saved={namesSaved}
+          onEdit={() => setNamesSaved(false)}
+        />
+      )}
+      {detail.report?.review && detail.report.review.length > 0 && (
+        <ReviewList<MeetingDetailDto> meetingId={id} items={detail.report.review} canEdit={manage} onDetail={applyDetail} />
+      )}
+    </div>
+  );
+  const map = (
+    <MeetingMapPane
+      mapId={live.mapId ?? m.mapId}
+      title={m.title}
+      projectName={projectName}
+      projectId={m.projectId}
+      source={m.source}
+      status={live.status}
+      readOnly={!manage}
+      me={me}
+      canModerate={canModerate}
+    />
+  );
+
+  return (
+    <div className="space-y-4">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-muted-foreground">
+            <Link href={`/meetings?project=${m.projectId}`} className="inline-flex min-h-11 items-center hover:underline">
+              {projectName} · 회의
+            </Link>
+          </p>
+          <h1 className="truncate text-[1.75rem]">{m.title}</h1>
+          {detail.attendees.length > 0 && (
+            <p className="mt-0.5 truncate text-sm text-muted-foreground">참석자 {detail.attendees.map((a) => a.name).join(", ")}</p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge status={live.status} progress={live.progress} error={live.error} source={m.source} hasFinal={hasFinal} />
+          {!manage && <span className="text-xs text-muted-foreground">보기 전용</span>}
+          {manage && canRequestTranscription(live.status, sttUp, live.error) && (
+            <Button variant="outline" onClick={() => void requestTranscription()}>
+              <RefreshCw aria-hidden />
+              받아쓰기 요청
+            </Button>
+          )}
+        </div>
+      </header>
+
+      {(live.note || (live.error && live.status !== "queued") || requestError) && (
+        <div className="space-y-1">
+          {live.note && (
+            <p role="status" data-testid="status-note" className="rounded-control bg-muted px-3 py-2 text-sm">
+              {live.note}
+            </p>
+          )}
+          {live.error && live.status !== "queued" && (
+            <p role="alert" data-testid="status-error" className="rounded-control bg-destructive-soft px-3 py-2 text-sm text-destructive">
+              {live.error}
+            </p>
+          )}
+          {requestError && (
+            <p role="alert" className="rounded-control bg-destructive-soft px-3 py-2 text-sm text-destructive">
+              {requestError}
+            </p>
+          )}
+        </div>
+      )}
+
+      {recordingHere && (
+        <MeetingRecorderPanel meetingId={id} live={live} limitSec={m.limitSec} />
+      )}
+      {showUpload && (
+        <UploadPanel
+          meetingId={id}
+          limits={uploadLimits}
+          status={live.status}
+          onUploaded={() => setLive((s) => (s.status === "ready" || s.status === "uploading" ? { ...s, status: "queued", progress: 0 } : s))}
+          readStatus={async () => (await refetch())?.meeting.status ?? null}
+        />
+      )}
+
+      {!wide && (
+        <div role="tablist" aria-label="회의 화면" className="inline-flex rounded-control border border-input bg-card p-0.5">
+          {(["transcript", "map"] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              aria-selected={tab === t}
+              onClick={() => setTab(t)}
+              className={cn(
+                "inline-flex h-11 min-w-24 cursor-pointer items-center justify-center rounded-[calc(var(--control-radius)-2px)] px-3 text-sm font-semibold",
+                tab === t ? "bg-primary-soft text-primary-soft-foreground" : "text-muted-foreground hover:bg-accent",
+              )}
+            >
+              {t === "transcript" ? "받아쓰기" : "맵"}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {wide ? (
+        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-start gap-4">
+          {left}
+          {map}
+        </div>
+      ) : tab === "transcript" ? (
+        left
+      ) : (
+        map
+      )}
+    </div>
+  );
+}
