@@ -190,8 +190,47 @@ DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가
 
 ## 8. 업데이트
 
+**먼저 (두 방법 공통)**
+- **아무도 편집하지 않을 때만** 배포한다. 시작 전에 사용자들에게 공지한다(예: "10분 뒤 1~2분간 접속이 끊깁니다").
+- 서버를 끄기 직전, 열려 있는 맵 화면 위쪽 상태가 **「저장됨」** 인지 확인한다(「저장 중…」·「연결 끊김」이면 저장될 때까지 기다린다). Ctrl+C도 미저장분을 저장하지만 이것이 이중 안전장치다.
+- 그날 DB 덤프가 있는지 확인한다(6장). 마이그레이션은 되돌리기 어렵다.
+- **마이그레이션(`db:migrate:prod`)은 항상 새 코드를 시작하기 전에** 실행한다. 새 코드는 새 테이블·열을 전제로 한다.
+
+### 8-1. 짧은 중단 배포 (기본 — `package-lock.json`이 바뀌지 않았을 때)
+
+서버가 도는 동안 **다른 폴더(`.next-staging`)에 빌드**해 두고, 서버를 끈 뒤 그 내용을 `.next`에 복사해 바꿔 끼운다. 중단 시간은 종료 + 복사(약 3초) + 마이그레이션 + 시작(보통 1분 안쪽)이다.
+
 ```powershell
-# 1) 실행 중인 서버를 먼저 Ctrl+C로 끈다 (미저장 편집 저장 후 종료)
+cd E:\webServer\StvisionMindmap
+git pull
+git diff --stat ORIG_HEAD HEAD -- package-lock.json  # 출력이 있으면 8-2(전체 배포)로
+# 1) 서버가 도는 동안 빌드 (이 창에만 NEXT_DIST_DIR 설정)
+$env:NEXT_DIST_DIR = ".next-staging"
+npm.cmd run build
+Remove-Item Env:NEXT_DIST_DIR                        # 꼭 지운다 (start-prod.cmd도 지우지만 이 창의 다른 명령을 위해)
+git status --short                                   # 출력 없어야 한다 (tsconfig.json 등이 바뀌면 git checkout -- <파일>)
+# 2) 되돌리기용으로 지금 빌드를 .next-old에 복사 (서버가 돌아도 된다)
+robocopy .next .next-old /MIR /XD cache /NFL /NDL /NJH /NP
+# 3) 서버 창에서 Ctrl+C → "> shutdown complete"가 보일 때까지 기다린다
+# 4) 바꿔 끼우기: .next-staging 내용으로 .next를 맞춘다 (cache 폴더는 그대로 둔다)
+robocopy .next-staging .next /MIR /XD cache /NFL /NDL /NJH /NP
+Get-Content .next\BUILD_ID, .next-staging\BUILD_ID   # 두 줄이 같아야 한다
+# 5) 마이그레이션 → 시작
+npm.cmd run db:migrate:prod
+.\start-prod.cmd
+```
+
+- `next.config.ts`는 `distDir: process.env.NEXT_DIST_DIR || ".next"`이다. 빌드할 때만 `.next-staging`을 쓰고, **운영 서버는 언제나 `.next`에서 뜬다**(`start-prod.cmd`는 `NEXT_DIST_DIR`을 비운 뒤 시작하고, `.env.prod`에는 `NEXT_DIST_DIR`을 넣지 않는다). 빌드 결과에는 빌드 때 폴더 이름이 박혀 있지만(라우트 모듈의 `distDir:".next-staging"`, `required-server-files.json`), 다른 이름 폴더로 옮겨 띄워도 페이지·API·실시간 편집·AI가 정상 동작하는 것을 확인했다(2A 최종 점검: `.next-staging` 빌드를 다른 폴더에 복사해 `NEXT_DIST_DIR`로 띄움).
+- **`Rename-Item`(폴더 이름 바꾸기) 대신 `robocopy /MIR`를 쓴다.** 편집기·파일 감시 프로그램이 `.next*` 폴더를 감시하면 서버를 꺼도 폴더 이름 바꾸기가 "액세스 거부"로 실패한다(개발 PC에서 실제로 발생). 복사는 그래도 된다.
+- `robocopy`의 종료 코드는 0~7이 성공이다(1 = 파일 복사함). PowerShell이 오류처럼 보여도 8 이상이 아니면 정상이다.
+- `tsconfig.json`에는 `.next-staging/types` 경로가 이미 들어 있어 빌드가 추적 파일을 바꾸지 않는다. 바뀌어 있으면 `git checkout -- tsconfig.json`(다음 `git pull`이 막히지 않게).
+- 되돌리기: 서버 종료 → `robocopy .next-old .next /MIR /XD cache` → `git checkout <이전 커밋>` → 시작. 단 **이미 적용된 마이그레이션은 되돌리지 않는다**(덤프로 복구, 7장).
+- `git pull`은 서버가 도는 중에 해도 된다(서버는 시작할 때 읽은 코드와 `.next`로 돈다). `npm ci`는 안 된다(아래).
+
+### 8-2. 전체 배포 (`package-lock.json`이 바뀌었을 때)
+
+```powershell
+# 1) 실행 중인 서버를 먼저 Ctrl+C로 끈다 ("> shutdown complete" 확인)
 cd E:\webServer\StvisionMindmap
 git pull
 npm.cmd ci
@@ -200,8 +239,7 @@ npm.cmd run build
 .\start-prod.cmd
 ```
 
-- **반드시 서버를 끈 뒤에** 업데이트한다. Windows에서는 실행 중인 프로세스가 `node_modules` 파일을 잠가 `npm ci`가 실패할 수 있고, `npm run build`는 실행 중인 서버가 쓰는 `.next`를 덮어쓴다.
-- 마이그레이션은 되돌리기 어렵다. 큰 변경 전에는 그날 DB 덤프가 있는지 확인한다.
+- **반드시 서버를 끈 뒤에** 한다. Windows에서는 실행 중인 프로세스가 `node_modules` 파일을 잠가 `npm ci`가 실패할 수 있고, `npm run build`(기본 `.next`)는 실행 중인 서버가 쓰는 `.next`를 덮어쓴다. 빌드 시간만큼 중단된다.
 
 ## 9. 문제 해결
 
@@ -284,6 +322,7 @@ npm.cmd run build
    - 처음 실행하면 `stt\.venv`를 만들고 패키지를 설치한다(수 분). CUDA 확인에 실패하면 `torch has no CUDA` 메시지를 내고 끝난다 → `requirements.txt` 안내대로 cu128 torch를 다시 설치.
    - `start-stt.cmd`는 `STT_SECRET`·`FFMPEG_PATH`를 **그 창의 환경변수에 없으면 `..\.env.prod`에서 읽는다.** 그래서 웹 서버와 같은 값이 자동으로 쓰인다(다른 파일을 쓰려면 `STT_ENV_FILE`). `.env.prod`의 그 두 줄은 `키=값` 형식, 따옴표·공백 없이 쓴다.
    - `WARNING: STT_SECRET is not set`이 보이면 `.env.prod`에 `STT_SECRET`이 없는 것이다 — 회의록을 켠 상태로 두지 않는다.
+   - `MEETINGS_ENABLED=1`(창의 환경변수 또는 `..\.env.prod`)인데 `STT_SECRET`이 없으면 `ERROR: MEETINGS_ENABLED=1 but STT_SECRET is not set - not starting.`을 내고 **시작하지 않는다**(값은 화면에 찍지 않는다).
 4. 확인: 이 PC에서 `curl.exe -s -H "X-STT-Key: <값>" http://127.0.0.1:9095/health`, 웹 서버의 `http://localhost:9094/api/health` → `{"ok":true,"stt":true}` (회의록이 꺼져 있으면 `stt`는 항상 `false`, 결과는 약 10초 캐시).
 5. 종료: 그 창에서 Ctrl+C. 처리 중이던 받아쓰기는 웹 서버가 STT가 다시 뜬 뒤 다시 보낸다.
 
@@ -323,9 +362,14 @@ npm.cmd run build
 배포(코드 반영)는 회의록이 꺼진 채로 해도 된다. 아래는 **운영에서 `MEETINGS_ENABLED=1`을 넣기 전에** 확인할 항목이다. 배포·켜기는 사용자 승인 후에만 한다.
 
 **배포 순서**
-- [ ] 그날 DB 덤프가 있는지 확인 → 서버 종료 → `npm.cmd ci` → **`npm.cmd run db:migrate:prod`**(0006 `meeting-ai` 사용자·맵 키, 0007 최종 보고서 횟수 — **새 코드를 띄우기 전에** 적용) → `npm.cmd run build` → 시작
+- [ ] 8장 절차로 배포(공지, 「저장됨」 확인, 그날 DB 덤프). **`npm.cmd run db:migrate:prod`**(0006 `meeting-ai` 사용자·맵 키, 0007 최종 보고서 횟수)는 **새 코드를 띄우기 전에** 적용
 - [ ] 이전 0007을 적용했던 개발·e2e DB는 새로 만든다(0007이 다시 생성됨)
-- [ ] `meeting-ai` 사용자가 DB에 있고 정지 상태인지(`/admin/users`에서 지우거나 정지 해제하지 않기)
+- [ ] **마이그레이션 직후** `meeting-ai` 사용자가 있고 정지 상태인지 확인. 0006은 조건 없는 `ON CONFLICT DO NOTHING`이라, 같은 id·이메일·username의 행이 이미 있으면 **조용히 건너뛰어** 정지되지 않은 행이 남을 수 있다:
+  `select id, username, role, banned, status from "user" where id = 'meeting-ai' or username = 'meeting-ai';` → 한 줄, `id = meeting-ai`, `banned = true`, `role = user`. 다르면 켜지 말고 원인 확인(`/admin/users`에서 지우거나 정지 해제하지 않기)
+- [ ] `.env.prod`와 **이 PC의 시스템·사용자 환경변수**에 `STT_FAKE`·`AI_FAKE`·`MEETING_INTERIM_SEC`가 **없는지**(테스트 전용. `STT_FAKE=1`은 가짜 STT로 회의록을 켜 버린다):
+  `Select-String -Path .env.prod -Pattern '^(STT_FAKE|AI_FAKE|MEETING_INTERIM_SEC)='` → 출력 없음,
+  `[Environment]::GetEnvironmentVariable('STT_FAKE','Machine')`, `...('STT_FAKE','User')`(세 이름 모두) → 빈 값
+- [ ] 끄기·켜기 전 보안 수정 반영 확인: **I-3**(연장한 회의는 관리자가 최대 녹음 시간을 줄이고 서버를 다시 시작해도 늦게 온 조각을 받음, `maxSeq = max(hardCapSec, limitSec) + 60`)과 **I-4**(회의 실시간 이벤트(SSE)는 열려 있는 동안 60초마다 권한을 다시 확인하고, 권한을 잃으면 `gone` 이벤트로 닫음) — 둘 다 2A 최종 수정에서 완료
 
 **STT PC (이 PC)**
 - [ ] STT 서비스 설치(`stt\start-stt.cmd` 첫 실행) 성공, `torch ... cuda True`
@@ -338,16 +382,21 @@ npm.cmd run build
 - [ ] 긴 회의(1시간 이상) 실제 녹음 → 실제 STT 전체 받아쓰기(`run_job`)와 실제 Anthropic API 최종 보고서. **큐 막힘 시간**(최종 보고서가 도는 동안 다음 회의가 기다리는 시간, 최악 부분당 약 10분)을 재고, 최종 호출 제한 시간 **300초**(`FINAL_TIMEOUT_MS`, 재시도 1회)가 맞는지 조정
 - [ ] 실제 PostgreSQL에서 화자 이름 바꾸기와 최종 보고서 저장(`saveFinal`의 행 잠금)이 겹칠 때 새 보고서가 덮어써지지 않는지(테스트는 PGlite)
 - [ ] 화자 수 추정: 혼자 녹음한 메모가 화자 2명으로 나뉘면 이름 붙이기로 합칠 수 있는지(R3/R11)
+- [ ] **종료 시간 예산**: 회의록을 켜면 Ctrl+C 때 실시간 편집 저장(최대 5초)과 녹음 소켓 정리(최대 3초)가 이어져 강제 종료 한도 **8초**를 다 쓸 수 있다. 실제 녹음 중인 회의가 있을 때 Ctrl+C → `> shutdown complete`가 나오는지(`forcing exit`가 아닌지) 한 번 확인. `forcing exit`면 미저장 편집을 잃을 수 있으니 원인 확인 전에는 녹음 중 재시작하지 않는다
+- [ ] 스모크 중 `npm test`를 돌린다면 `mcp.test.ts`의 `editMap`/`delete_branch` 간헐 실패를 지켜본다(원인 미확인, collab 언로드·재로드 경합 의심). 실패하면 **메시지를 기록**한다. 실제 맵에서도 AI·MCP로 가지를 연달아 지울 때 이상이 없는지 본다
 
 **비용**
 - [ ] 회의 AI 예산을 따로 둘지 결정(지금은 회의를 만든 사람의 월 AI 한도·전체 예산을 같이 씀). `/admin/ai`에서 첫 몇 회의의 비용 확인
 - [ ] `/admin/settings` → 회의: 1인 월 회의 시간(기본 600분, 0 = 제한 없음), 동시 녹음 수(기본 3) 확인
+- [ ] 최종 보고서 횟수 초기화(필요할 때만): 회의당 5번 상한에 닿았는데 **서버·API 쪽 문제로 낭비된 시도**(예: 재시작으로 끊김, 잘못된 모델 설정)라 다시 만들어야 할 때, 관리자가 비용을 감안하고 DB에서 직접:
+  `update meeting_report set final_runs = 0 where meeting_id = '<회의 id>';` (회의 id는 회의 주소 `/meetings/<id>`). 사용자가 같은 회의를 계속 다시 만드는 것을 풀어 주는 용도로는 쓰지 않는다
 
 **저장소**
 - [ ] `MEETING_DIR` 디스크 여유(실시간 녹음 1시간 ≈ 230MB(wav + 조각), 업로드는 변환 뒤 원본 삭제로 ≈ 115MB), NAS 백업 예약(13장)
 
 **네트워크**
 - [ ] NAS 역방향 프록시에서 `/meeting-audio` WebSocket 허용(`/collab`과 같게). 외부(LTE)에서 녹음 → 받아쓰기 확인
+- [ ] `/meeting-audio?token=…`의 **토큰 쿼리 문자열이 NAS 프록시 접근 로그에 남지 않게** 한다(로그를 끄거나, 쿼리 없이 경로만 기록). 토큰은 5분간 유효해, 그 사이 로그를 본 사람이 녹음 소켓에 붙을 수 있다. 앱 서버 로그에는 토큰을 찍지 않는다
 - [ ] 외부에서 큰 녹음 파일(수백 MB) 업로드가 NAS를 거쳐 끝까지 가는지(조각 5MB)
 
 **화면·기타**
