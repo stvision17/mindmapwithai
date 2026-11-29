@@ -7,8 +7,10 @@ import { emitUserBanned, emitUserRevoked } from "@/server/events";
 import { BOT_USERNAME } from "@/server/services/bot";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import { normalizeTheme, type Theme } from "@/lib/theme";
+import { isValidContactEmail } from "@/lib/email";
 import { ensurePersonalProject } from "@/server/services/projects";
 import { consumeSignupInvite, isSignupInviteValid } from "@/server/services/invites";
+import { notifySignup } from "@/server/mail/notify";
 import { internalEmail, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, USERNAME_RE, type Auth } from "@/server/auth/auth";
 
 export interface SignUpInput {
@@ -21,8 +23,6 @@ export interface SignUpInput {
   inviteToken?: string;
 }
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
 /** Shared by signup and profile edits. */
 function validNickname(v: unknown): string {
   const n = typeof v === "string" ? v.trim() : "";
@@ -33,7 +33,7 @@ function validNickname(v: unknown): string {
 /** Trimmed contact email, or null when blank. */
 function validContactEmail(v: unknown): string | null {
   const e = typeof v === "string" ? v.trim() : "";
-  if (e && (e.length > 200 || !EMAIL_RE.test(e))) throw new AppError("VALIDATION", "이메일 형식을 확인하세요");
+  if (e && !isValidContactEmail(e)) throw new AppError("VALIDATION", "이메일 형식을 확인하세요");
   return e || null;
 }
 
@@ -128,7 +128,9 @@ export async function signUp(db: DB, auth: Auth, input: SignUpInput, o: { maxPen
     if (n >= (o.maxPending ?? maxPendingAccounts())) {
       throw new AppError("SIGNUP_CLOSED", "가입 신청이 많아 지금은 받지 않고 있습니다. 관리자에게 초대 링크를 요청하세요");
     }
-    return createAccount(db, auth, input, { status: "pending" });
+    const r = await createAccount(db, auth, input, { status: "pending" });
+    await notifySignup(db, r.userId); // best-effort, never throws
+    return r;
   }
   if (!(await isSignupInviteValid(db, token))) {
     throw new AppError("INVITE_INVALID", "유효하지 않거나 만료된 초대입니다");

@@ -9,7 +9,7 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import * as Y from "yjs";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { aiCallLog, map, meeting, meetingAttendee, meetingReport, meetingSegment, project, projectMember } from "@/server/db/schema";
+import { aiCallLog, mailOutbox, map, meeting, meetingAttendee, meetingReport, meetingSegment, project, projectMember, user } from "@/server/db/schema";
 import { MAX_TEXT } from "@/server/mcp/mapOps";
 import { createAuth } from "@/server/auth/auth";
 import { AI_MONTHLY_LIMIT_KEY, setSetting } from "@/server/services/settings";
@@ -1091,5 +1091,49 @@ describe("meeting review route", () => {
       { params: Promise.resolve({ id: "m1", itemId: "r1" }) },
     );
     expect(r.status).toBe(404);
+  });
+});
+
+describe("meeting AI: report mail", () => {
+  const keys = ["MAIL_FAKE", "SMTP_HOST", "MAIL_FROM", "APP_URL"] as const;
+  let saved: Record<string, string | undefined> = {};
+  beforeEach(async () => {
+    saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+    process.env.MAIL_FAKE = "1";
+    process.env.APP_URL = "https://mind.example.com";
+    await db.update(user).set({ contactEmail: "owner@example.com" }).where(eq(user.id, owner.id));
+  });
+  afterEach(() => {
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+  const mails = () => db.select().from(mailOutbox).where(eq(mailOutbox.kind, "meeting_report"));
+
+  it("a saved final report queues one mail to the creator: title and link only, keyed by the run", async () => {
+    const id = await newMeeting({ status: "done", title: "예산 회의" });
+    await setFinals(id, [[0, 5_000, "예산은 삼백만 원입니다", 0]]);
+    await generateFinalReport(deps(createFakeAiClient()), id);
+    const [m] = await mails();
+    expect(m).toMatchObject({ userId: owner.id, toAddr: "owner@example.com", dedupeKey: `report:${id}:1` });
+    expect(m.subject).toBe("[STVISION 마인드맵] 회의 「예산 회의」 보고서가 완성됐어요");
+    expect(m.text).toContain(`https://mind.example.com/meetings/${id}`);
+    expect(m.text).not.toContain("삼백만");
+    // same transcript → skipped run, no new mail
+    await generateFinalReport(deps(createFakeAiClient()), id);
+    expect(await mails()).toHaveLength(1);
+  });
+
+  it("a failed final report queues nothing; mail off queues nothing", async () => {
+    const id = await newMeeting({ status: "done", source: "upload" });
+    await setFinals(id, [[0, 5_000, "예산", 0]]);
+    const failing: AiClient = { async generate() { throw new Error("model down"); } };
+    await expect(generateFinalReport(deps(failing), id)).rejects.toMatchObject({ code: "AI_FAILED" });
+    expect(await mails()).toHaveLength(0);
+    delete process.env.MAIL_FAKE;
+    await generateFinalReport(deps(createFakeAiClient()), id);
+    expect((await reportOf(id)).final).toBeTruthy();
+    expect(await mails()).toHaveLength(0);
   });
 });

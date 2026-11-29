@@ -19,6 +19,7 @@ import { createKeyedQueue, createMcpHandler, isMcpRequest } from "./src/server/m
 import { generateFinalReport } from "./src/server/meetings/ai";
 import { renameSpeakersInMap } from "./src/server/meetings/map-writer";
 import { pathOf } from "./src/server/requestPath";
+import { startMailWorker } from "./src/server/mail/worker";
 
 loadEnv({ path: path.resolve(process.cwd(), process.env.ENV_FILE ?? ".env") });
 
@@ -82,6 +83,8 @@ app.prepare().then(() => {
     };
   }
   getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)
+  // email alerts: null (no loop) until SMTP_HOST and MAIL_FROM are set; independent of the meetings flag
+  runtime.mailWorker = startMailWorker(runtime.db);
 
   // Served before Next: proxy.ts (middleware) never sees /mcp, so Bearer-only requests are not sent to /login.
   const mcp = createMcpHandler({ db: runtime.db, getCollab: () => getRuntime().collab, writeQueue: mapWrites });
@@ -148,6 +151,7 @@ app.prepare().then(() => {
     getCollab: () => getRuntime().collab,
     getMeetingAudio: () => getRuntime().meetingAudio,
     getMeetingQueue: () => getRuntime().meetingQueue,
+    getMailWorker: () => getRuntime().mailWorker,
     closeDb: async () => getRuntime().closeDb?.(),
     // Windows kills the process ~10s after the console window is closed (SIGHUP).
     timeoutMs: 8_000,

@@ -108,6 +108,22 @@ describe("graceful shutdown", () => {
     expect(exit).toHaveBeenCalledWith(0);
   });
 
+  it("waits for the mail worker to stop before closing the DB", async () => {
+    const order: string[] = [];
+    const exit = vi.fn();
+    const shutdown = createGracefulShutdown({
+      server: httpServer,
+      getCollab: () => null,
+      getMailWorker: () => ({ stop: () => new Promise<void>((r) => setTimeout(() => (order.push("mail"), r()), 50)) }),
+      closeDb: async () => void order.push("db"),
+      exit,
+      log: () => {},
+    });
+    await shutdown("SIGTERM");
+    expect(order).toEqual(["mail", "db"]);
+    expect(exit).toHaveBeenCalledWith(0);
+  });
+
   it("exits 1 after the hard timeout when flushing hangs", async () => {
     const exit = vi.fn();
     const shutdown = createGracefulShutdown({

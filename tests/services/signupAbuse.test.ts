@@ -71,7 +71,7 @@ describe("signup validation matches profile rules", () => {
   it("rejects malformed or oversized contact email and phone", async () => {
     await expect(signUp(db, auth, { ...base, username: "v_mail1", contactEmail: "not-an-email" })).rejects.toMatchObject({ code: "VALIDATION" });
     await expect(
-      signUp(db, auth, { ...base, username: "v_mail2", contactEmail: `${"a".repeat(195)}@b.com` }),
+      signUp(db, auth, { ...base, username: "v_mail2", contactEmail: `${"a".repeat(249)}@b.com` }), // 255 > 254
     ).rejects.toMatchObject({ code: "VALIDATION" });
     await expect(signUp(db, auth, { ...base, username: "v_phone", phone: "1".repeat(41) })).rejects.toMatchObject({ code: "VALIDATION" });
     await expect(signUp(db, auth, { ...base, username: "v_nick", nickname: "n".repeat(41) })).rejects.toMatchObject({ code: "VALIDATION" });

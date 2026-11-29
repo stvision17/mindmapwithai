@@ -291,3 +291,35 @@ export const mcpSnapshot = pgTable("mcp_snapshot", {
   outline: jsonb("outline").$type<unknown>().notNull(),
   readAt: timestamp("read_at").defaultNow().notNull(),
 }, (t) => [primaryKey({ columns: [t.tokenId, t.mapId] })]);
+
+// ---- Email alerts (off until SMTP is configured: src/server/mail/config.ts) ----
+/** Mail waiting to be sent, and what was sent / given up (purged after 30 days). */
+export const mailOutbox = pgTable("mail_outbox", {
+  id: id(),
+  kind: text("kind", { enum: ["invite", "digest", "meeting_report", "signup"] }).notNull(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  toAddr: text("to_addr").notNull(),
+  subject: text("subject").notNull(),
+  text: text("text").notNull(),
+  html: text("html").notNull(),
+  dedupeKey: text("dedupe_key").notNull().unique(),
+  status: text("status", { enum: ["pending", "sent", "dead"] }).default("pending").notNull(),
+  attempts: integer("attempts").default(0).notNull(),
+  nextAt: timestamp("next_at", { withTimezone: true }).defaultNow().notNull(),
+  lastError: text("last_error"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  sentAt: timestamp("sent_at", { withTimezone: true }),
+}, (t) => [
+  index("mail_outbox_due_idx").on(t.status, t.nextAt),
+  index("mail_outbox_user_kind_idx").on(t.userId, t.kind, t.createdAt),
+]);
+
+/** Per-user mail choices; no row = everything on. Created on the first save. */
+export const mailPref = pgTable("mail_pref", {
+  userId: text("user_id").primaryKey().references(() => user.id, { onDelete: "cascade" }),
+  invite: boolean("invite").default(true).notNull(),
+  digest: boolean("digest").default(true).notNull(),
+  meetingReport: boolean("meeting_report").default(true).notNull(),
+  signup: boolean("signup").default(true).notNull(),
+  updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
+});

@@ -12,6 +12,10 @@ import { ThemeCards } from "@/components/shell/ThemeSwitch";
 import { ProfileForm } from "./ProfileForm";
 import { TokensSection } from "./TokensSection";
 import { CalendarFeedSection } from "./CalendarFeedSection";
+import { MailSection } from "./MailSection";
+import { mailEnabled } from "@/server/mail/config";
+import { getMailPrefs } from "@/server/mail/recipients";
+import { isValidContactEmail } from "@/lib/email";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "내 설정" };
@@ -26,6 +30,7 @@ export default async function MySettingsPage() {
     lastUsedAt: t.lastUsedAt?.toISOString() ?? null,
   }));
   const fs = await feedStatus(db, me.id);
+  const mailPrefs = await getMailPrefs(db, me.id);
   const feed = fs ? { createdAt: fs.createdAt.toISOString(), lastUsedAt: fs.lastUsedAt?.toISOString() ?? null } : null;
   return (
     <div className="space-y-6">
@@ -46,6 +51,14 @@ export default async function MySettingsPage() {
           </Panel>
           <Panel title="달력 구독">
             <CalendarFeedSection feed={feed} />
+          </Panel>
+          <Panel title="메일 알림">
+            <MailSection
+              enabled={mailEnabled()}
+              isAdmin={me.role === "admin"}
+              hasAddress={isValidContactEmail(profile.contactEmail)}
+              prefs={mailPrefs}
+            />
           </Panel>
         </div>
         <Panel title="계정">
