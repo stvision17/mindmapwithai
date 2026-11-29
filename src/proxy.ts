@@ -3,7 +3,8 @@ import { getSessionUser } from "@/server/auth/session";
 import { allowedWriteOrigins, isCrossSiteApiWrite } from "@/server/csrf";
 
 // Next 16 renamed the `middleware` file convention to `proxy`.
-const PUBLIC = ["/login", "/signup", "/invite", "/api/auth", "/api/account/signup", "/api/account/logout", "/api/health"];
+// /api/calendar: calendar apps cannot log in; the secret token in the path is checked by the route.
+const PUBLIC = ["/login", "/signup", "/invite", "/api/auth", "/api/account/signup", "/api/account/logout", "/api/health", "/api/calendar"];
 const isUnder = (p: string, base: string) => p === base || p.startsWith(base + "/");
 
 // Redirects go to the configured public origin (APP_URL), never to the request's Host /

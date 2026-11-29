@@ -4,11 +4,13 @@ import type { DB } from "@/server/db/client";
 import type { CollabHandle } from "@/server/runtime";
 import { resolveToken } from "@/server/services/apiTokens";
 import { pathOf } from "@/server/requestPath";
+import { createRateLimiter } from "@/server/rateLimit";
 import { buildMcpServer, type KeyedQueue } from "./tools";
+
+export { createRateLimiter };
 
 export const MCP_PATH = "/mcp";
 export const RATE_LIMIT_PER_MINUTE = 60;
-const WINDOW_MS = 60_000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 /** Never throws, even on a malformed request target (see pathOf). */
@@ -77,29 +79,6 @@ export interface McpHandlerDeps {
   /** Per-map write queue shared with the meeting AI (server.ts `runtime.mapWrites`); default: its own. */
   writeQueue?: KeyedQueue;
   now?: () => number;
-}
-
-/** In-memory sliding window per token id. */
-export function createRateLimiter(limit: number, now: () => number) {
-  const hits = new Map<string, number[]>();
-  let calls = 0;
-  return {
-    /** Records a request; false when the token is over its limit (the refused request is not counted). */
-    take(key: string): { ok: true } | { ok: false; retryAfterSec: number } {
-      const t = now();
-      if (++calls % 1000 === 0) {
-        for (const [k, list] of hits) if (!list.length || list[list.length - 1] <= t - WINDOW_MS) hits.delete(k);
-      }
-      const list = (hits.get(key) ?? []).filter((x) => x > t - WINDOW_MS);
-      if (list.length >= limit) {
-        hits.set(key, list);
-        return { ok: false, retryAfterSec: Math.max(1, Math.ceil((list[0] + WINDOW_MS - t) / 1000)) };
-      }
-      list.push(t);
-      hits.set(key, list);
-      return { ok: true };
-    },
-  };
 }
 
 function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {

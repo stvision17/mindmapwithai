@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { and, count, desc, eq, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { account, apiToken, session, user } from "@/server/db/schema";
+import { account, apiToken, calendarFeed, session, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitUserBanned, emitUserRevoked } from "@/server/events";
 import { BOT_USERNAME } from "@/server/services/bot";
@@ -180,6 +180,7 @@ export async function changeOwnPassword(
     .delete(session)
     .where(keepSessionId ? and(eq(session.userId, userId), ne(session.id, keepSessionId)) : eq(session.userId, userId));
   await db.delete(apiToken).where(eq(apiToken.userId, userId));
+  await db.delete(calendarFeed).where(eq(calendarFeed.userId, userId));
 }
 
 // ---- admin ----------------------------------------------------------------
@@ -280,6 +281,7 @@ export async function resetPassword(
   await db.update(user).set({ mustChangePassword: true }).where(eq(user.id, userId));
   await db.delete(session).where(eq(session.userId, userId));
   await db.delete(apiToken).where(eq(apiToken.userId, userId));
+  await db.delete(calendarFeed).where(eq(calendarFeed.userId, userId));
   emitUserRevoked(userId);
   return { tempPassword };
 }
@@ -301,6 +303,7 @@ export async function setBanned(
   if (banned) {
     await db.delete(session).where(eq(session.userId, userId));
     await db.delete(apiToken).where(eq(apiToken.userId, userId));
+    await db.delete(calendarFeed).where(eq(calendarFeed.userId, userId));
     emitUserBanned(userId);
   }
 }
