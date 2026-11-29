@@ -134,9 +134,11 @@ export function MeetingView({
     return () => es.close();
   }, [id, refetch]);
 
-  // asks whether the STT PC is up (「받아쓰기 요청」 on done / failed) and, for a live meeting that is ready or
-  // recording, has the server warm the STT model; other states never ask. A refused answer (429) keeps the last value.
-  const asksStt = manage && (live.status === "ready" || live.status === "recording" || live.status === "done" || live.status === "failed");
+  // asks whether the STT PC is up (「받아쓰기 요청」 on done / failed / queued) and, for a live meeting that is ready
+  // or recording, has the server warm the STT model (the server decides); other states never ask. A refused answer
+  // (429) keeps the last value.
+  const asksStt =
+    manage && ["ready", "recording", "queued", "done", "failed"].includes(live.status);
   useEffect(() => {
     if (!asksStt) return;
     let alive = true;
