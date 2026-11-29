@@ -19,6 +19,9 @@ describe("escapeText", () => {
     expect(escapeText("a\\b;c,d\ne")).toBe("a\\\\b\\;c\\,d\\ne");
     expect(escapeText("x\r\ny\rz")).toBe("x\\ny\\nz");
   });
+  it("drops C0 control characters and DEL but keeps tab and newlines", () => {
+    expect(escapeText("a\x00b\x07c\x0Bd\x0Ce\x1Bf\x7Fg\th\ni")).toBe("abcdefg\th\\ni");
+  });
   it("escapes the backslash first (no double escaping)", () => {
     expect(escapeText("\\,")).toBe("\\\\\\,");
   });

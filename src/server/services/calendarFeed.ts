@@ -97,7 +97,7 @@ export async function feedEvents(
       endDate: scheduleItem.endDate,
       assignee: scheduleItem.assignee,
       status: scheduleItem.status,
-      mapId: scheduleItem.mapId,
+      mapId: map.id, // null unless the map is still in the item's project
       mapDeletedAt: map.deletedAt,
       createdAt: scheduleItem.createdAt,
       projectName: project.name,
@@ -105,7 +105,8 @@ export async function feedEvents(
     .from(scheduleItem)
     .innerJoin(project, eq(project.id, scheduleItem.projectId))
     .innerJoin(projectMember, and(eq(projectMember.projectId, project.id), eq(projectMember.userId, userId)))
-    .leftJoin(map, eq(map.id, scheduleItem.mapId))
+    // The linked map only while it still lives in the item's project (same rule as schedule.ts).
+    .leftJoin(map, and(eq(map.id, scheduleItem.mapId), eq(map.projectId, scheduleItem.projectId)))
     .where(
       and(
         isNull(project.deletedAt),

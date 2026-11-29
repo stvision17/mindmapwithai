@@ -11,7 +11,7 @@ export interface FeedInfo {
 }
 
 const day = (iso: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul" }).format(new Date(iso));
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("ko-KR") : "사용 기록 없음");
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) : "사용 기록 없음");
 
 export function CalendarFeedSection({ feed }: { feed: FeedInfo | null }) {
   const router = useRouter();

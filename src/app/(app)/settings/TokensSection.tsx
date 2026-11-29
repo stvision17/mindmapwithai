@@ -14,7 +14,7 @@ export interface TokenItem {
   lastUsedAt: string | null;
 }
 
-const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString("ko-KR") : "사용 기록 없음");
+const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString("ko-KR", { timeZone: "Asia/Seoul" }) : "사용 기록 없음");
 
 export function TokensSection({ tokens }: { tokens: TokenItem[] }) {
   const router = useRouter();

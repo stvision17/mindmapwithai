@@ -4,6 +4,8 @@ import { allowedWriteOrigins, isCrossSiteApiWrite } from "@/server/csrf";
 
 // Next 16 renamed the `middleware` file convention to `proxy`.
 // /api/calendar: calendar apps cannot log in; the secret token in the path is checked by the route.
+// WARNING: every route under /api/calendar/ skips the session gate below and must authenticate
+// by feed token itself (resolveFeed). Never put a session-only route under this prefix.
 const PUBLIC = ["/login", "/signup", "/invite", "/api/auth", "/api/account/signup", "/api/account/logout", "/api/health", "/api/calendar"];
 const isUnder = (p: string, base: string) => p === base || p.startsWith(base + "/");
 
