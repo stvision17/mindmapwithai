@@ -45,8 +45,8 @@ interface Client {
   waitMsg(pred: (m: Record<string, unknown>) => boolean, label?: string): Promise<Record<string, unknown>>;
 }
 
-function connect(meetingId: string, opts: { tokenFor?: string; param?: string } = {}): Promise<Client> {
-  const token = signMeetingToken(SECRET, { meetingId: opts.tokenFor ?? meetingId, userId: owner.id }, clock);
+function connect(meetingId: string, opts: { tokenFor?: string; param?: string; userId?: string } = {}): Promise<Client> {
+  const token = signMeetingToken(SECRET, { meetingId: opts.tokenFor ?? meetingId, userId: opts.userId ?? owner.id }, clock);
   const q = new URLSearchParams({ token });
   if (opts.param) q.set("meetingId", opts.param);
   const ws = new WebSocket(`${url}?${q}`);
@@ -294,6 +294,21 @@ describe("meeting audio socket", () => {
     expect(m.hasGaps).toBe(true);
   });
 
+  it("extended meeting keeps its seq bound after the hard cap is lowered and the server restarts (I-3)", async () => {
+    const id = await newMeeting();
+    // extended to 200 s while the cap was higher; then the admin lowered the cap to 15 s and the server restarted
+    await db.update(meeting)
+      .set({ status: "recording", startedAt: new Date(clock - 100_000), limitSec: 200 })
+      .where(eq(meeting.id, id));
+    await start({ limitsOverride: limits({ limitSec: 10, warnSec: 1, hardCapSec: 15 }) }); // bound max(15, 200) + 60 = 260
+    const c = await connect(id);
+    c.chunk(150);
+    await c.waitMsg(ackOf(150), "late chunk inside the extended limit");
+    c.chunk(261);
+    await c.waitMsg((m) => m.type === "drop" && m.seq === 261 && m.reason === "out_of_range", "drop past the bound");
+    expect(c.msgs.filter((m) => m.type === "ack").map((m) => m.seq)).toEqual([150]);
+  });
+
   it("offline device recording to its limit is not finished early and all chunks end up in audio.wav", async () => {
     await start({ limitsOverride: limits({ limitSec: 10, warnSec: 1, lostDeviceSec: 5 }) });
     const id = await newMeeting();
@@ -532,6 +547,16 @@ describe("meeting audio socket", () => {
     await start();
     const c = await connect(await newMeeting());
     expect(await c.closed).toEqual({ code: 4429, reason: "MONTHLY_LIMIT" });
+  });
+
+  it("monthly limit 0 means unlimited (R14): 10,000 minutes used still starts recording", async () => {
+    await setSetting(db, "meeting.monthlyMinutesPerUser", 0);
+    const used = await newMeeting("earlier");
+    await db.update(meeting).set({ status: "done", durationMs: 10_000 * 60_000, createdAt: new Date(clock) }).where(eq(meeting.id, used));
+    await start();
+    const c = await connect(await newMeeting());
+    const h = await c.waitMsg((m) => m.type === "hello");
+    expect(h).toMatchObject({ type: "hello", mode: "recording" });
   });
 
   it("hello and the audio token tell the recorder the next seq; ended carries lastSeq and missing", async () => {
@@ -879,6 +904,15 @@ describe("meeting audio socket", () => {
 });
 
 describe("meeting files", () => {
+  it("a valid token for a user who is not a project member closes with 4404 (M-3)", async () => {
+    await start();
+    const id = await newMeeting();
+    const stranger = await createUser(db, { username: `stranger_${Math.random().toString(36).slice(2, 7)}` });
+    const c = await connect(id, { userId: stranger.id });
+    expect(await c.closed).toEqual({ code: 4404, reason: "NOT_FOUND" });
+    expect((await row(id)).status).toBe("ready");
+  });
+
   it("assembleWav removes .tmp leftovers", async () => {
     const id = "m_test_tmp";
     await storeChunk(id, 0, Buffer.alloc(SEC, 1));

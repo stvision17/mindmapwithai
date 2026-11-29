@@ -7,7 +7,7 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { meeting, meetingSegment, projectMember } from "@/server/db/schema";
 import {
-  carrySpeakerNames, createMeeting, deleteMeeting, JOB_FAILED_MESSAGE, REPORT_FAILED_MESSAGE, replaceFinalSegments,
+  carrySpeakerNames, createMeeting, deleteMeeting, JOB_FAILED_MESSAGE, REPORT_FAILED_MESSAGE, REPORT_LIMIT_MESSAGE, replaceFinalSegments,
   requestTranscription, STT_DOWN_MESSAGE,
 } from "@/server/meetings/service";
 import { startMeetingQueue } from "@/server/meetings/queue";
@@ -421,6 +421,14 @@ describe("meeting final-pass queue", () => {
     await statusOf(id, "done");
     expect((await row(id)).error).toBe(REPORT_FAILED_MESSAGE);
     expect(await segs(id, "final")).toHaveLength(2);
+  });
+
+  it("a note returned by the report (e.g. the regeneration bound) is the done meeting's error", async () => {
+    const { stt } = ctlStt();
+    const id = await queuedMeeting();
+    start(stt, { onTranscribed: async () => ({ note: REPORT_LIMIT_MESSAGE }) });
+    await statusOf(id, "done");
+    expect((await row(id)).error).toBe(REPORT_LIMIT_MESSAGE);
   });
 
   it("a meeting deleted during its job is dropped and its files removed", async () => {

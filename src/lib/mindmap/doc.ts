@@ -21,6 +21,10 @@ export type NodeData = {
   editedAt: number | null;
   /** Map shape for this branch; null = inherit (on the root: "both"). */
   layout: LayoutKind | null;
+  /** Meeting map red flag ("확인 필요"); written only by the meeting AI (src/server/meetings/map-delta.ts). */
+  flag: { reason: string } | null;
+  /** Meeting map: the transcript time this node came from, ms from meeting start. */
+  meetingSpan: { startMs: number; endMs: number } | null;
 };
 
 export type EditKind = "human" | "ai";
@@ -36,11 +40,18 @@ export const STAMPED_KEYS = ["text", "note", "parentId", "order"] as const;
  * the node kind "ai" and deletes the key.
  */
 export const AI_MARK = "aiMark";
+/**
+ * Meeting map node keys, written only by src/server/meetings/map-delta.ts (updateNode ignores
+ * them). The stamper deletes `flag` when it stamps a text change (see stamps.ts).
+ */
+export const FLAG_KEY = "flag";
+export const SPAN_KEY = "meetingSpan";
+const MEETING_KEYS: readonly string[] = [FLAG_KEY, SPAN_KEY];
 
 export type TreeNode = NodeData & { children: TreeNode[] };
 
-/** Keys a new node is created with. Stamps and layout are left unset (read as null). */
-type CreatedNode = Omit<NodeData, (typeof STAMP_KEYS)[number] | "layout">;
+/** Keys a new node is created with. Stamps, layout and the meeting keys are left unset (read as null). */
+type CreatedNode = Omit<NodeData, (typeof STAMP_KEYS)[number] | "layout" | "flag" | "meetingSpan">;
 const NODE_KEYS: (keyof CreatedNode)[] = [
   "id",
   "parentId",
@@ -107,6 +118,9 @@ function createNodeMap(data: Pick<NodeData, "id" | "parentId" | "text" | "order"
 function str(v: unknown, d: string): string {
   return typeof v === "string" ? v : d;
 }
+function finite(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
 function strOrNull(v: unknown): string | null {
   return typeof v === "string" ? v : null;
 }
@@ -118,6 +132,8 @@ function readNode(key: string, m: Y.Map<unknown>): NodeData {
   const editedKind = m.get("editedKind");
   const editedAt = m.get("editedAt");
   const layout = m.get("layout");
+  const flag = m.get(FLAG_KEY) as { reason?: unknown } | null | undefined;
+  const span = m.get(SPAN_KEY) as { startMs?: unknown; endMs?: unknown } | null | undefined;
   return {
     id: key,
     parentId: strOrNull(m.get("parentId")),
@@ -135,6 +151,11 @@ function readNode(key: string, m: Y.Map<unknown>): NodeData {
     editedKind: editedKind === "human" || editedKind === "ai" ? editedKind : null,
     editedAt: typeof editedAt === "number" && Number.isFinite(editedAt) ? editedAt : null,
     layout: LAYOUT_KINDS.includes(layout as LayoutKind) ? (layout as LayoutKind) : null,
+    flag: flag && typeof flag === "object" && typeof flag.reason === "string" ? { reason: flag.reason } : null,
+    meetingSpan:
+      span && typeof span === "object" && finite(span.startMs) && finite(span.endMs)
+        ? { startMs: span.startMs, endMs: span.endMs }
+        : null,
   };
 }
 
@@ -223,16 +244,26 @@ export function markAi(doc: Y.Doc, id: string): void {
 export function updateNode(
   doc: Y.Doc,
   id: string,
-  patch: Partial<Omit<NodeData, "id" | "parentId" | (typeof STAMP_KEYS)[number]>>,
+  patch: Partial<Omit<NodeData, "id" | "parentId" | (typeof STAMP_KEYS)[number] | "flag" | "meetingSpan">>,
 ): void {
   const m = requireNode(doc, id);
   doc.transact(() => {
     for (const [k, v] of Object.entries(patch)) {
       if (k === "id" || k === "parentId" || v === undefined) continue;
-      if ((STAMP_KEYS as readonly string[]).includes(k)) continue;
+      if ((STAMP_KEYS as readonly string[]).includes(k) || MEETING_KEYS.includes(k)) continue;
       m.set(k, v);
     }
   });
+}
+
+/**
+ * 「확인함」 on a meeting-map 「확인 필요」 node: deletes the `flag` key (never sets it to null). From a person's
+ * connection the stamper treats that deletion as a stamped human change, so the node becomes human-owned and the
+ * meeting AI never re-flags, rewrites or deletes it again (src/server/collab/stamps.ts). No flag: no write.
+ */
+export function clearFlag(doc: Y.Doc, id: string): void {
+  const m = requireNode(doc, id);
+  if (m.has(FLAG_KEY)) m.delete(FLAG_KEY);
 }
 
 function collectSubtree(doc: Y.Doc, id: string): string[] {

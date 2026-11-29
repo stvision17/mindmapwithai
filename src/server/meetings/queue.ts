@@ -36,8 +36,11 @@ export interface MeetingQueueDeps {
   pollMs?: number;
   /** Job status poll interval (default 2 s). */
   jobPollMs?: number;
-  /** Called after the final segments are stored (Task 7b: final report). Default no-op. */
-  onTranscribed?: (meetingId: string) => Promise<void>;
+  /**
+   * Called after the final segments are stored (Task 7b: final report). Default no-op. A returned `note` (one of the
+   * fixed texts in service.ts, e.g. REPORT_LIMIT_MESSAGE) is written as the `done` meeting's error.
+   */
+  onTranscribed?: (meetingId: string) => Promise<void | { note: string }>;
   /** First retry delay when the DB is not reachable at start (doubles up to 30 s; default 2 s). */
   dbRetryMs?: number;
   /** Maintenance sweep interval (default 1 h). */
@@ -106,8 +109,8 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
     else kicked = true;
   }
 
-  function pub(m: Pick<Meeting, "id" | "sttLiveAvailable">, status: MeetingStatus, progress: number, error?: string | null) {
-    const e: MeetingEvent = { type: "status", status, progress, sttLive: m.sttLiveAvailable };
+  function pub(m: Pick<Meeting, "id" | "sttLiveAvailable" | "mapId">, status: MeetingStatus, progress: number, error?: string | null) {
+    const e: MeetingEvent = { type: "status", status, progress, sttLive: m.sttLiveAvailable, mapId: m.mapId };
     if (error) e.error = error;
     publish(m.id, e);
   }
@@ -174,14 +177,17 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
     for (const m of rows) pub(m, "queued", m.progress);
   }
 
-  /** Conditional status write: only while this job owns the meeting (processing, not deleted). */
+  /**
+   * Conditional status write: only while this job owns the meeting (processing, not deleted). The event carries
+   * the row's current mapId (the final report may have just created the meeting map).
+   */
   async function setOwned(m: Meeting, set: { status: MeetingStatus; progress?: number; error?: string | null }) {
     const r = await db
       .update(meeting)
       .set(set)
       .where(and(eq(meeting.id, m.id), inArray(meeting.status, [...PROCESSING]), isNull(meeting.deletedAt)))
-      .returning({ id: meeting.id });
-    if (r.length) pub(m, set.status, set.progress ?? 0, set.error);
+      .returning({ id: meeting.id, mapId: meeting.mapId });
+    if (r.length) pub({ ...m, mapId: r[0].mapId }, set.status, set.progress ?? 0, set.error);
     return r.length > 0;
   }
 
@@ -237,7 +243,8 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
     if (!(await setOwned(m, { status: "reporting", progress: 100, error: null }))) return;
     let error: string | null = null;
     try {
-      await onTranscribed(m.id);
+      const r = await onTranscribed(m.id);
+      if (r?.note) error = r.note;
     } catch (e) {
       console.error(`[meeting-queue] ${m.id} report failed:`, rawText(e));
       error = REPORT_FAILED_MESSAGE;
@@ -365,9 +372,9 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
           .update(meeting)
           .set({ status: "queued", progress: 0, error: null })
           .where(and(eq(meeting.id, m.id), inArray(meeting.status, ["done", "failed"]), isNull(meeting.deletedAt)))
-          .returning({ id: meeting.id })
+          .returning({ id: meeting.id, mapId: meeting.mapId })
           .catch((e) => (console.error(`[meeting-queue] ${m.id} rerun requeue failed`, rawText(e)), []));
-        if (r.length) pub(m, "queued", 0);
+        if (r.length) pub({ ...m, mapId: r[0].mapId }, "queued", 0);
       }
     }
   }

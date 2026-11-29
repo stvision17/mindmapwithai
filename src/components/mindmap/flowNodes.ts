@@ -69,7 +69,8 @@ const NODE_KEYS: (keyof NodeData)[] = [
 function sameNodeData(a: NodeData, b: NodeData): boolean {
   if (a === b) return true;
   for (const k of NODE_KEYS) if (a[k] !== b[k]) return false;
-  return true;
+  // `flag` is read as a fresh object each time: compare its reason (the 「확인 필요」 fill and tooltip)
+  return (a.flag?.reason ?? null) === (b.flag?.reason ?? null);
 }
 
 function sameMarks(a: readonly RemoteMark[], b: readonly RemoteMark[]): boolean {

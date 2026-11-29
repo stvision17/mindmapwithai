@@ -43,6 +43,20 @@
       "when": 1795876088155,
       "tag": "0005_themes",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795900576679,
+      "tag": "0006_meeting_map",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795905486343,
+      "tag": "0007_meeting_final_runs",
+      "breakpoints": true
     }
   ]
 }

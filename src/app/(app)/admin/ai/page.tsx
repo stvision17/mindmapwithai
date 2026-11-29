@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Panel } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
+import { visibleModelFeatures } from "@/lib/meetings/ai-features";
 
 type Row = { calls: number; cliCalls: number; webSearches: number; costUsd: number };
 type Snapshot = {
@@ -27,6 +28,7 @@ type Snapshot = {
   searchModels: string[];
   apiConfigured: boolean;
   fake: boolean;
+  meetingsEnabled: boolean;
 };
 type AdminUser = { id: string; username: string | null; nickname: string; role: string | null };
 
@@ -38,6 +40,8 @@ const FEATURE_LABEL: Record<string, string> = {
   summarize: "맵 요약",
   document: "문서화",
   recheck: "충전 확인",
+  meeting_interim: "회의 중간 보고",
+  meeting_final: "회의 최종 보고",
 };
 const MODEL_LABEL: Record<string, string> = {
   "claude-haiku-5-5": "Claude Haiku 5.5",
@@ -183,7 +187,7 @@ export default function AdminAiPage() {
 
         <Panel title="기능별 모델" description="바꾸면 다음 요청부터 적용돼요">
           <div className="space-y-3">
-            {Object.keys(data.defaultModels).map((f) => (
+            {visibleModelFeatures(data.defaultModels, data.meetingsEnabled).map((f) => (
               <label key={f} className="flex flex-wrap items-center gap-3">
                 <span className="w-24 text-sm font-medium">{FEATURE_LABEL[f] ?? f}</span>
                 <select

@@ -17,3 +17,5 @@ stt/.venv/
 stt/models/
 stt/**/__pycache__/
 stt/.pytest_cache/
+.next-staging/
+.next-old/

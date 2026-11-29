@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { and, asc, eq, gt, ilike, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, ilike, isNull, ne } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import { map, mapMember, project, projectMember, signupInvite, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
@@ -12,6 +12,7 @@ import {
   type ProjectRole,
 } from "@/server/services/projects";
 import type { MapRole } from "@/server/authz/permissions";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 
 const PROJECT_ROLES: readonly ProjectRole[] = ["owner", "editor", "viewer"];
 const MAP_ROLES: readonly MapRole[] = ["editor", "viewer"];
@@ -23,7 +24,7 @@ export async function searchUsers(db: DB, query: string, limit = 10) {
   const rows = await db
     .select({ id: user.id, username: user.username, nickname: user.name })
     .from(user)
-    .where(and(eq(user.status, "active"), ilike(user.username, like)))
+    .where(and(eq(user.status, "active"), ne(user.id, MEETING_AI_USER_ID), ilike(user.username, like)))
     .orderBy(asc(user.username))
     .limit(Math.min(Math.max(limit, 1), 50));
   return rows.map((r) => ({ id: r.id, username: r.username ?? "", nickname: r.nickname }));
@@ -33,7 +34,13 @@ async function activeUserByUsername(db: DB, username: string) {
   const [u] = await db
     .select({ id: user.id })
     .from(user)
-    .where(and(eq(user.username, String(username ?? "").trim().toLowerCase()), eq(user.status, "active")))
+    .where(
+      and(
+        eq(user.username, String(username ?? "").trim().toLowerCase()),
+        eq(user.status, "active"),
+        ne(user.id, MEETING_AI_USER_ID), // system user: never invited
+      ),
+    )
     .limit(1);
   if (!u) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
   return u;

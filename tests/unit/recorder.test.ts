@@ -130,6 +130,8 @@ async function harness(
     wakeLock?: RecorderDeps["wakeLock"];
     lock?: RecorderDeps["lock"];
     slowStop?: boolean;
+    /** the microphone is refused while this returns true */
+    micDenied?: () => boolean;
   } = {},
 ): Promise<Harness> {
   const queueDep = o.queue ?? (await openChunkQueue());
@@ -175,6 +177,7 @@ async function harness(
       return s;
     },
     startCapture: async (cb) => {
+      if (o.micDenied?.()) throw new DOMException("denied", "NotAllowedError");
       h.captureStarts += 1;
       onChunk = cb;
       const cbNow = cb;
@@ -768,5 +771,53 @@ describe("meeting recorder", () => {
     expect(s.texts()).toEqual(["finish:5"]);
     expect(h.captureStarts).toBe(0);
     expect(await q.meetingsWithPending()).toEqual([]);
+  });
+
+  it("microphone refused after hello: the meeting is ended with resend() then finish() (Task 8 recovery)", async () => {
+    const h = await harness({ micDenied: () => true });
+    rec = h.rec;
+    const p = h.rec.start();
+    const s = await until(() => h.sockets[0], "socket");
+    s.hello(0);
+    await p;
+    expect(h.rec.getSnapshot().state).toBe("stopped");
+    expect(h.rec.getSnapshot().error).toMatch(/마이크/);
+    // finish() alone is a no-op from stopped
+    await h.rec.finish();
+    expect(h.sockets).toHaveLength(1);
+    // resend reconnects without capturing and goes back to idle (the meeting still records on the server)
+    const r = h.rec.resend();
+    const s2 = await until(() => h.sockets[1], "resend socket");
+    s2.hello(0);
+    await r;
+    expect(h.rec.getSnapshot().state).toBe("idle");
+    const f = h.rec.finish();
+    const s3 = await until(() => h.sockets[2], "finish socket");
+    s3.hello(0);
+    await until(() => s3.texts().length > 0, "finish sent");
+    expect(s3.texts()[0]).toMatch(/^finish/);
+    s3.msg({ type: "stop", reason: "ended", lastSeq: null, missing: [] });
+    await f;
+    expect(h.rec.getSnapshot().state).toBe("stopped");
+    expect(h.captureStarts).toBe(0);
+  });
+
+  it("microphone refused after hello: start() again records once the permission is given", async () => {
+    let denied = true;
+    const h = await harness({ micDenied: () => denied });
+    rec = h.rec;
+    const p = h.rec.start();
+    const s = await until(() => h.sockets[0], "socket");
+    s.hello(0);
+    await p;
+    expect(h.rec.getSnapshot().state).toBe("stopped");
+    denied = false;
+    const p2 = h.rec.start();
+    const s2 = await until(() => h.sockets[1], "retry socket");
+    s2.hello(0);
+    await p2;
+    await until(() => h.rec.getSnapshot().state === "recording", "recording");
+    expect(h.rec.getSnapshot().error).toBeNull();
+    expect(h.captureStarts).toBe(1);
   });
 });

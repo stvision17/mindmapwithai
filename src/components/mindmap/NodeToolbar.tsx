@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import {
   Ban,
+  CheckCheck,
   ImagePlus,
   Link2,
   ListMinus,
@@ -68,6 +69,7 @@ export function NodeToolbar({
   hasChildren = false,
   canOrganize = hasChildren,
   layout,
+  onConfirmFlag,
 }: {
   node: NodeData;
   mapId: string;
@@ -82,6 +84,8 @@ export function NodeToolbar({
   canOrganize?: boolean;
   /** The shape the node is drawn in (own or inherited); without it there is no 디자인 section. */
   layout?: LayoutKind;
+  /** 「확인함」 on a 「확인 필요」 node: deletes its `flag` (the node becomes the person's). */
+  onConfirmFlag?: () => void;
 }) {
   const [open, setOpen] = useState<Section | null>(initialSection);
   const toggle = (s: Section) => setOpen((o) => (o === s ? null : s));
@@ -167,6 +171,8 @@ export function NodeToolbar({
         )}
       </div>
 
+      {/* flex-col-reverse: this sits just above the toolbar */}
+      {node.flag && open !== "note" && <FlagNotice reason={node.flag.reason} onConfirm={onConfirmFlag} compact />}
       {open && (
         <div
           role="group"
@@ -184,7 +190,12 @@ export function NodeToolbar({
           {open === "color" && <ColorPicker value={node.color} onPick={(color) => onPatch({ color })} />}
           {open === "emoji" && <EmojiPicker value={node.emoji} onPick={(emoji) => onPatch({ emoji })} />}
           {open === "icon" && <IconPicker value={node.icon} onPick={(icon) => onPatch({ icon })} />}
-          {open === "note" && <NoteEditor key={node.id} value={node.note} onSave={(note) => onPatch({ note })} />}
+          {open === "note" && (
+            <>
+              {node.flag && <FlagNotice reason={node.flag.reason} onConfirm={onConfirmFlag} />}
+              <NoteEditor key={node.id} value={node.note} onSave={(note) => onPatch({ note })} />
+            </>
+          )}
           {open === "link" && <LinkEditor key={node.id} value={node.link} onSave={(link) => onPatch({ link })} />}
           {open === "layout" && layout && (
             <LayoutPicker isRoot={isRoot} shown={layout} own={node.layout} onPick={(l) => onPatch({ layout: l })} />
@@ -335,6 +346,37 @@ const field =
   "w-full rounded-control border border-input bg-card px-3 text-[0.9375rem] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/25 focus-visible:outline-none";
 const smallBtn =
   "inline-flex h-11 cursor-pointer items-center justify-center rounded-control px-4 text-sm font-semibold transition-colors";
+
+/**
+ * 「확인 필요: <reason>」 from the meeting AI, shown above the note (never written into it) and on the toolbar, with
+ * 「확인함」: it removes the red and the reason; fixing the branch's text does too.
+ */
+function FlagNotice({ reason, onConfirm, compact = false }: { reason: string; onConfirm?: () => void; compact?: boolean }) {
+  return (
+    <div
+      data-testid="flag-notice"
+      className={cn(
+        "flex items-center gap-2 rounded-xl border border-(--node-flag-border) bg-(--node-flag-bg) text-sm text-card-foreground",
+        compact ? "max-w-[calc(100vw-2rem)] py-1 pr-1 pl-3 shadow-raised" : "mb-3 py-2 pr-2 pl-3",
+      )}
+    >
+      <p className="min-w-0 flex-1 leading-snug">
+        <span className="font-semibold">확인 필요:</span> {reason}
+      </p>
+      {onConfirm && (
+        <button
+          type="button"
+          onClick={onConfirm}
+          title="확인함 — 빨간 표시를 지우고 이 가지를 내 것으로 해요 (AI가 더는 고치지 않아요)"
+          className={cn(smallBtn, "shrink-0 bg-card text-foreground hover:bg-accent")}
+        >
+          <CheckCheck aria-hidden className="size-4" />
+          확인함
+        </button>
+      )}
+    </div>
+  );
+}
 
 function NoteEditor({ value, onSave }: { value: string; onSave: (v: string) => void }) {
   const [v, setV] = useState(value);

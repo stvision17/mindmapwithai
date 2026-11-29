@@ -75,3 +75,22 @@ test("admin sees the projects list", async ({ page }) => {
   await page.goto("/admin/projects");
   await expect(page.getByRole("heading", { name: "프로젝트" })).toBeVisible();
 });
+
+test("admin edits the 회의 settings (meetings on in e2e); out-of-range values are refused", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "one project only: the settings are shared by every e2e worker");
+  await login(page, E2E_USERS.admin.username, E2E_USERS.admin.password);
+  await expect(page.getByTestId("whoami")).toBeVisible();
+  await page.goto("/admin/settings");
+  const section = page.getByTestId("meeting-settings");
+  await expect(section.getByRole("heading", { name: "회의" })).toBeVisible();
+  const monthly = section.locator('input[name="monthlyMinutesPerUser"]');
+  await expect(monthly).toHaveValue("600");
+  // 0 = no monthly limit (harmless for the other specs, which never reach 600 minutes)
+  await monthly.fill("0");
+  await section.getByRole("button", { name: "회의 설정 저장" }).click();
+  await expect(page.getByTestId("meeting-settings-status")).toHaveText("저장했습니다");
+  await page.reload();
+  await expect(page.getByTestId("meeting-settings").locator('input[name="monthlyMinutesPerUser"]')).toHaveValue("0");
+  const bad = await page.request.put("/api/admin/settings", { data: { meeting: { maxConcurrent: 7 } } });
+  expect(bad.status()).toBe(400);
+});

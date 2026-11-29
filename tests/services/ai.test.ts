@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import * as Y from "yjs";
@@ -8,18 +8,21 @@ import { eq } from "drizzle-orm";
 import { createTestDb } from "../helpers/testDb";
 import { createMapRow, createProjectFor, createUser } from "../helpers/fixtures";
 import type { DB } from "@/server/db/client";
-import { aiCallLog, aiUsage, map, mapMember, user } from "@/server/db/schema";
+import { aiCallLog, aiUsage, map, mapMember, meeting, meetingAttendee, meetingSegment, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { fromOutline, toOutline } from "@/lib/mindmap/outline";
-import { addChild, getTree } from "@/lib/mindmap/doc";
+import { addChild, getTree, SPAN_KEY } from "@/lib/mindmap/doc";
 import { branchRefs } from "@/server/ai/refs";
 import { getSetting, setSetting } from "@/server/services/settings";
 import type { AiClient, AiRequest } from "@/server/ai/client";
 import { createAnthropicAiClient, isCreditExhaustedError } from "@/server/ai/client";
-import { expandBranch, organizeBranch, reduceBranch, splitBranch, summarizeMap, mapToDocument, SPLIT_SYSTEM_PROMPT } from "@/server/ai/branch";
+import {
+  expandBranch, organizeBranch, reduceBranch, splitBranch, summarizeMap, mapToDocument, SPLIT_SYSTEM_PROMPT, ORGANIZE_MEETING_SYSTEM,
+  SPLIT_MEETING_SYSTEM, SYSTEM_PROMPTS,
+} from "@/server/ai/branch";
 import { createFakeAiClient } from "@/server/ai/fake";
 import { checkAndRecordUsage, estimateCostUsd, monthlyAiReport } from "@/server/ai/usage";
-import { runAi, recheckCredit, AI_KEYS } from "@/server/ai/service";
+import { runAi, runAiCall, recheckCredit, AI_KEYS } from "@/server/ai/service";
 import { createClaudeCliClient, buildCliArgs, cliEnv, type CliExec } from "@/server/ai/cli";
 
 let db: DB;
@@ -462,6 +465,30 @@ describe("runAi (routing, permissions, logging)", () => {
     expect(report.cliCalls).toBeGreaterThanOrEqual(2);
   });
 
+  it("runAiCall is feature-agnostic: billed to the given user, same quota, exhausted and CLI rules", async () => {
+    const u = await createUser(db, { username: "call_user" });
+    const ok = fakeAi(() => ({ ok: true }));
+    const req = { feature: "meeting_interim" as const, model: "claude-haiku-5-5", effort: "low" as const, system: "s", prompt: "p", schema: z.object({ ok: z.boolean() }) };
+    expect(await runAiCall({ db, api: ok.client, cli: null }, u.id, "meeting_interim", (ai) => ai.generate(req))).toEqual({ ok: true });
+    const logs = await db.select().from(aiCallLog).where(eq(aiCallLog.userId, u.id));
+    expect(logs.map((l) => [l.feature, l.via])).toEqual([["meeting_interim", "api"]]);
+    const [usage] = await db.select().from(aiUsage).where(eq(aiUsage.userId, u.id));
+    expect(usage.count).toBe(1);
+    // a non-master on a credit error: AI_EXHAUSTED, the CLI is never reached, nothing billed is refunded
+    const cli = forbiddenClient();
+    await expect(runAiCall({ db, api: throwing(creditError()), cli }, u.id, "meeting_interim", (ai) => ai.generate(req))).rejects.toMatchObject({ code: "AI_EXHAUSTED" });
+    expect(cli.touched).toBe(0);
+    await expect(runAiCall({ db, api: ok.client, cli }, u.id, "meeting_interim", (ai) => ai.generate(req))).rejects.toMatchObject({ code: "AI_EXHAUSTED" });
+    expect(ok.calls).toHaveLength(1);
+    // the configured master (still an admin) runs on the CLI while exhausted
+    await db.update(user).set({ role: "admin" }).where(eq(user.id, u.id));
+    await setSetting(db, AI_KEYS.cliUser, u.id);
+    const viaCli = fakeAi(() => ({ ok: true }));
+    expect(await runAiCall({ db, api: ok.client, cli: viaCli.client }, u.id, "meeting_final", (ai) => ai.generate(req))).toEqual({ ok: true });
+    expect(viaCli.calls).toHaveLength(1);
+    await setSetting(db, AI_KEYS.cliUser, null);
+  });
+
   it("non-master never reaches CLI client", async () => {
     const { map: m, owner } = await mapWith(OUTLINE, "nm_owner");
     const other = await createUser(db, { username: "nm_master", role: "admin" });
@@ -698,5 +725,245 @@ describe("가지 정리 on long text (split)", () => {
     const ai = fakeAi(() => ({ items: [{ depth: 0, ref: "n1", text: "여권" }] }));
     const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: prep.id });
     expect(out).toEqual({ feature: "organize", items: [{ depth: 0, text: "여권", id: prep.children[0].id }] });
+  });
+});
+
+describe("AI 정리하기 on a meeting map (W-from-meeting)", () => {
+  const saved = { on: process.env.MEETINGS_ENABLED, fake: process.env.STT_FAKE };
+  beforeEach(() => {
+    process.env.MEETINGS_ENABLED = "1";
+    delete process.env.STT_FAKE;
+  });
+  afterEach(() => {
+    for (const [k, v] of [["MEETINGS_ENABLED", saved.on], ["STT_FAKE", saved.fake]] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const MEETING_OUTLINE = ["- 회의: 주간", "  - 예산", "    - 삼백만 원", "    - 다음 달 집행", "  - 일정"].join("\n");
+
+  /**
+   * A meeting map: 예산 [60 s, 120 s] with 삼백만 원 [60 s, 70 s] and 다음 달 집행 [100 s, 120 s]; 일정 [300 s, 320 s].
+   * Segments at 10 s (outside), 50 s (inside the ±15 s pad), 65 s, 110 s and 200 s (outside). Speaker 0 = 김철수.
+   */
+  async function meetingMap(name: string, o: { finals?: boolean; linkMeeting?: boolean; tag?: string } = {}) {
+    const { owner, map: m, doc } = await mapWith(MEETING_OUTLINE, name);
+    const root = getTree(doc);
+    const budget = root.children[0];
+    const [won, next] = budget.children;
+    const schedule = root.children[1];
+    const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+    const span = (id: string, startMs: number, endMs: number) => nodes.get(id)!.set(SPAN_KEY, { startMs, endMs });
+    span(budget.id, 60_000, 120_000);
+    span(won.id, 60_000, 70_000);
+    span(next.id, 100_000, 120_000);
+    span(schedule.id, 300_000, 320_000);
+    await db.update(map).set({ ydoc: Buffer.from(Y.encodeStateAsUpdate(doc)) }).where(eq(map.id, m.id));
+    if (o.linkMeeting === false) return { owner, map: m, doc, budget, won, next, schedule, meetingId: null };
+    const [mt] = await db
+      .insert(meeting)
+      .values({ projectId: m.projectId, createdBy: owner.id, title: "주간", source: "live", limitSec: 3600, status: "done", mapId: m.id })
+      .returning();
+    const [kim] = await db.insert(meetingAttendee).values({ meetingId: mt.id, name: "김철수" }).returning();
+    await db.update(meeting).set({ speakerMap: { "0": kim.id } }).where(eq(meeting.id, mt.id));
+    const live = o.finals === false;
+    const segs: [number, number, string, number][] = [
+      [10_000, 15_000, "너무 이른 말", 0],
+      [50_000, 58_000, "안쪽 앞 말", 0],
+      [65_000, 69_000, "예산은 삼백만 원", 0],
+      [110_000, 118_000, "다음 달 집행", 1],
+      [200_000, 205_000, "한참 뒤 말", 1],
+    ];
+    await db.insert(meetingSegment).values(
+      segs.map(([startMs, endMs, text, speaker], seq) => ({
+        meetingId: mt.id, kind: (live ? "live" : "final") as "live" | "final", seq, startMs, endMs, text: `${o.tag ?? ""}${text}`, speaker: live ? null : speaker,
+      })),
+    );
+    return { owner, map: m, doc, budget, won, next, schedule, meetingId: mt.id };
+  }
+
+  /** Answers 가지 정리 with every ref of the prompt, in order, under one group label. */
+  const echo = () =>
+    fakeAi((req) => {
+      const refs = [...req.prompt.matchAll(/- \[(n\d+)\] /g)].map((x) => x[1]);
+      return { items: [{ depth: 0, text: "묶음" }, ...refs.map((ref) => ({ depth: 1, ref, text: "x".repeat(99) }))] };
+    });
+
+  it("organize on a meeting map sends the branch's transcript span", async () => {
+    const { owner, map: m, budget } = await meetingMap("mtg_span");
+    const ai = echo();
+    const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: budget.id });
+    const req = ai.calls[0];
+    expect(req.system).toBe(ORGANIZE_MEETING_SYSTEM);
+    expect(req.system).toContain("사람이 고친 글이 맞다; 받아쓰기는 맥락으로만 쓴다");
+    expect(req.feature).toBe("organize");
+    expect(req.model).toBe("claude-sonnet-5-5");
+    expect(req.prompt).toContain("<transcript>");
+    expect(req.prompt).toContain("[00:50 김철수] 안쪽 앞 말");
+    expect(req.prompt).toContain("[01:05 김철수] 예산은 삼백만 원");
+    expect(req.prompt).toContain("[01:50 화자2] 다음 달 집행");
+    expect(req.prompt).not.toContain("너무 이른 말");
+    expect(req.prompt).not.toContain("한참 뒤 말");
+    expect(req.prompt).toContain("(방금 고친 가지)");
+    // the marker never enters the outline the refs are checked against
+    expect(req.prompt).toContain("<map>\n- 예산\n  - [n1] 삼백만 원\n  - [n2] 다음 달 집행\n</map>");
+    expect(out).toMatchObject({ feature: "organize", targetId: budget.id });
+    // billed to the user who pressed it, logged as organize
+    const logs = await db.select().from(aiCallLog).where(eq(aiCallLog.userId, owner.id));
+    expect(logs.map((l) => l.feature)).toEqual(["organize"]);
+  });
+
+  it("a live transcript is used when there is no final one", async () => {
+    const { owner, map: m, budget } = await meetingMap("mtg_live", { finals: false });
+    const ai = echo();
+    await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: budget.id });
+    expect(ai.calls[0].prompt).toContain("[01:05] 예산은 삼백만 원");
+    expect(ai.calls[0].prompt).not.toContain("너무 이른 말");
+  });
+
+  it("leaf without children organizes its parent and returns targetId", async () => {
+    const { owner, map: m, budget, won, next } = await meetingMap("mtg_leaf");
+    const ai = echo();
+    const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: won.id });
+    expect(out).toEqual({
+      feature: "organize",
+      targetId: budget.id,
+      items: [{ depth: 0, text: "묶음" }, { depth: 1, text: "삼백만 원", id: won.id }, { depth: 1, text: "다음 달 집행", id: next.id }],
+    });
+    const p = ai.calls[0].prompt;
+    expect(p).toContain("<map>\n- 예산\n  - [n1] 삼백만 원");
+    expect(p).toMatch(/\[n1\][^\n]*\(방금 고친 가지\)/);
+    expect(p).toContain("[01:05 김철수] 예산은 삼백만 원");
+  });
+
+  it("no transcript for a user without meeting view access", async () => {
+    const { map: m, budget, won } = await meetingMap("mtg_noaccess");
+    // invited to the map alone (not a project member)
+    const guest = await createUser(db, { username: "mtg_guest" });
+    await db.insert(mapMember).values({ mapId: m.id, userId: guest.id, role: "editor" });
+    const ai = echo();
+    const out = await runAi({ db, api: ai.client, cli: null }, guest.id, { feature: "organize", mapId: m.id, nodeId: budget.id });
+    expect(ai.calls[0].system).toBe(SYSTEM_PROMPTS.organize);
+    expect(ai.calls[0].prompt).not.toContain("<transcript>");
+    expect(ai.calls[0].prompt).not.toContain("예산은 삼백만 원");
+    expect(out).not.toHaveProperty("targetId");
+    // and a leaf is not retargeted: the old rule stands
+    await expect(runAi({ db, api: forbiddenClient(), cli: null }, guest.id, { feature: "organize", mapId: m.id, nodeId: won.id }))
+      .rejects.toMatchObject({ code: "VALIDATION" });
+  });
+
+  it("no transcript when meetings are disabled", async () => {
+    const { owner, map: m, budget, won } = await meetingMap("mtg_dark");
+    delete process.env.MEETINGS_ENABLED;
+    const ai = echo();
+    const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: budget.id });
+    expect(ai.calls[0].system).toBe(SYSTEM_PROMPTS.organize);
+    expect(ai.calls[0].prompt).not.toContain("<transcript>");
+    expect(out).not.toHaveProperty("targetId");
+    await expect(runAi({ db, api: forbiddenClient(), cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: won.id }))
+      .rejects.toMatchObject({ code: "VALIDATION" });
+  });
+
+  it("no transcript for a deleted meeting or a branch without spans", async () => {
+    const { owner, map: m, budget, meetingId, doc } = await meetingMap("mtg_deleted");
+    // a human branch with no meetingSpan anywhere in it
+    const human = addChild(doc, getTree(doc).id, "사람 가지");
+    addChild(doc, human, "사람 하위");
+    await db.update(map).set({ ydoc: Buffer.from(Y.encodeStateAsUpdate(doc)) }).where(eq(map.id, m.id));
+    const ai = echo();
+    await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: human });
+    expect(ai.calls[0].prompt).not.toContain("<transcript>");
+    await db.update(meeting).set({ deletedAt: new Date() }).where(eq(meeting.id, meetingId!));
+    await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: budget.id });
+    expect(ai.calls[1].prompt).not.toContain("<transcript>");
+  });
+
+  it("a long node on a meeting map is split with the meeting prompt", async () => {
+    const { owner, map: m, doc, won } = await meetingMap("mtg_split");
+    const { updateNode } = await import("@/lib/mindmap/doc");
+    const long = "예산은 삼백만 원으로 정했다.\n집행은 다음 달부터 한다.";
+    updateNode(doc, won.id, { text: long });
+    await db.update(map).set({ ydoc: Buffer.from(Y.encodeStateAsUpdate(doc)) }).where(eq(map.id, m.id));
+    const fake = createFakeAiClient();
+    const seen: AiRequest<unknown>[] = [];
+    const spy: AiClient = { generate: (req) => (seen.push(req as AiRequest<unknown>), fake.generate(req)) };
+    const out = await runAi({ db, api: spy, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: won.id });
+    expect(seen[0].system).toBe(SPLIT_MEETING_SYSTEM);
+    expect(seen[0].prompt).toContain("[01:05 김철수] 예산은 삼백만 원");
+    expect(seen[0].prompt).toContain("(방금 고친 가지)");
+    expect(out).toMatchObject({ feature: "organize", mode: "split", from: long, targetId: won.id });
+  });
+
+  it("the transcript is capped and keeps the lines nearest the edited node", async () => {
+    const { owner, map: m, won, meetingId } = await meetingMap("mtg_cap");
+    // 40 lines of ~300 characters inside 예산's span (60..120 s), far over the 6,000-character cap
+    await db.insert(meetingSegment).values(
+      Array.from({ length: 40 }, (_, k) => ({
+        meetingId: meetingId!, kind: "final" as const, seq: 100 + k, startMs: 60_000 + k * 1_500, endMs: 60_000 + k * 1_500 + 1_000,
+        text: `긴줄${String(k).padStart(2, "0")} ${"가".repeat(290)}`, speaker: 0,
+      })),
+    );
+    const ai = echo();
+    // the leaf 삼백만 원 (60..70 s) organizes 예산; the lines kept are the ones nearest the leaf
+    await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: won.id });
+    const t = /<transcript>\n([\s\S]*?)\n<\/transcript>/.exec(ai.calls[0].prompt)![1];
+    expect(t.length).toBeLessThanOrEqual(6_000);
+    expect(t).toContain("긴줄00");
+    expect(t).not.toContain("긴줄39");
+    // chronological order is kept
+    const times = [...t.matchAll(/^\[(\d\d):(\d\d)/gm)].map((x) => Number(x[1]) * 60 + Number(x[2]));
+    expect([...times].sort((a, b) => a - b)).toEqual(times);
+  });
+
+  it("a short leaf directly under the root gets no meeting context (ruling 6)", async () => {
+    const { owner, map: m, schedule } = await meetingMap("mtg_rootleaf");
+    // 일정 is a short childless leaf under the root: no fallback to the root, so the plain rule stands
+    await expect(runAi({ db, api: forbiddenClient(), cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: schedule.id }))
+      .rejects.toMatchObject({ code: "VALIDATION" });
+  });
+
+  it("a short leaf under a long-text parent gets no meeting context (ruling 7)", async () => {
+    const { owner, map: m, doc, budget, won } = await meetingMap("mtg_longparent");
+    const { updateNode } = await import("@/lib/mindmap/doc");
+    updateNode(doc, budget.id, { text: "예산 논의\n두 줄로 된 긴 글" });
+    await db.update(map).set({ ydoc: Buffer.from(Y.encodeStateAsUpdate(doc)) }).where(eq(map.id, m.id));
+    await expect(runAi({ db, api: forbiddenClient(), cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: won.id }))
+      .rejects.toMatchObject({ code: "VALIDATION" });
+  });
+
+  it("a branch copied into another meeting's map gets only that meeting's transcript", async () => {
+    // the same spans on both maps: the meeting is found by the map W runs on, never by the spans
+    await meetingMap("mtg_copy_a", { tag: "A:" });
+    const { owner, map: m, budget } = await meetingMap("mtg_copy_b", { tag: "B:" });
+    const ai = echo();
+    await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: budget.id });
+    expect(ai.calls[0].prompt).toContain("B:안쪽 앞 말");
+    expect(ai.calls[0].prompt).not.toContain("A:");
+  });
+
+  it("an oversized transcript line is skipped, the nearer short lines are still kept (M-2)", async () => {
+    const { owner, map: m, won, meetingId } = await meetingMap("mtg_bigline");
+    await db.insert(meetingSegment).values({
+      meetingId: meetingId!, kind: "final", seq: 99, startMs: 61_000, endMs: 62_000, text: `거대한줄 ${"나".repeat(7_000)}`, speaker: 0,
+    });
+    const ai = echo();
+    await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: won.id });
+    const p = ai.calls[0].prompt;
+    expect(p).not.toContain("거대한줄");
+    expect(p).toContain("[01:05 김철수] 예산은 삼백만 원");
+    expect(p).toContain("[00:50 김철수] 안쪽 앞 말");
+  });
+
+  it("plain map organize is unchanged", async () => {
+    // same tree and spans, but no meeting links this map
+    const { owner, map: m, budget, won } = await meetingMap("mtg_plain", { linkMeeting: false });
+    const ai = echo();
+    const out = await runAi({ db, api: ai.client, cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: budget.id });
+    expect(ai.calls[0].system).toBe(SYSTEM_PROMPTS.organize);
+    expect(ai.calls[0].prompt).toBe("<map>\n- 예산\n  - [n1] 삼백만 원\n  - [n2] 다음 달 집행\n</map>\n\nReorganize the children of the first line.");
+    expect(out).not.toHaveProperty("targetId");
+    await expect(runAi({ db, api: forbiddenClient(), cli: null }, owner.id, { feature: "organize", mapId: m.id, nodeId: won.id }))
+      .rejects.toMatchObject({ code: "VALIDATION" });
   });
 });

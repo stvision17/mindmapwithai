@@ -5,6 +5,7 @@ import { account, apiToken, session, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitUserBanned, emitUserRevoked } from "@/server/events";
 import { BOT_USERNAME } from "@/server/services/bot";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import { normalizeTheme, type Theme } from "@/lib/theme";
 import { ensurePersonalProject } from "@/server/services/projects";
 import { consumeSignupInvite, isSignupInviteValid } from "@/server/services/invites";
@@ -110,9 +111,14 @@ export function maxPendingAccounts(): number {
   return Number.isFinite(n) && n > 0 ? n : 50;
 }
 
+/**
+ * Usernames signup refuses: the bot (only the create-bot script, via createActiveUser, may
+ * use it) and the seeded meeting AI system user (USERNAME_RE already rejects its hyphen).
+ */
+const RESERVED_USERNAMES: ReadonlySet<string> = new Set([BOT_USERNAME, MEETING_AI_USER_ID]);
+
 export async function signUp(db: DB, auth: Auth, input: SignUpInput, o: { maxPending?: number } = {}) {
-  // The bot account name is reserved; only the create-bot script (createActiveUser) may use it.
-  if (typeof input.username === "string" && input.username === BOT_USERNAME) {
+  if (typeof input.username === "string" && RESERVED_USERNAMES.has(input.username)) {
     throw new AppError("USERNAME_TAKEN", "이미 사용 중인 아이디입니다");
   }
   const token = input.inviteToken?.trim();
@@ -196,7 +202,7 @@ export async function listUsers(
   db: DB,
   f: { status?: "pending" | "active"; query?: string } = {},
 ): Promise<UserRow[]> {
-  const conds = [];
+  const conds = [ne(user.id, MEETING_AI_USER_ID)]; // system user: never listed or managed
   if (f.status) conds.push(eq(user.status, f.status));
   const q = f.query?.trim();
   if (q) {
@@ -218,12 +224,14 @@ export async function listUsers(
       createdAt: user.createdAt,
     })
     .from(user)
-    .where(conds.length ? and(...conds) : undefined)
+    .where(and(...conds))
     .orderBy(desc(user.createdAt));
   return rows;
 }
 
+/** A manageable user; the meeting AI system user reads as missing (never approved, reset or banned). */
 async function mustGetUser(db: DB, userId: string) {
+  if (userId === MEETING_AI_USER_ID) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
   const [u] = await db.select().from(user).where(eq(user.id, userId)).limit(1);
   if (!u) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
   return u;

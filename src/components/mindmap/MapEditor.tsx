@@ -43,6 +43,7 @@ import { AppError } from "@/server/errors";
 import {
   addChild,
   addSibling,
+  clearFlag,
   deleteNodes,
   deleteSubtree,
   getTree,
@@ -56,7 +57,7 @@ import {
 } from "@/lib/mindmap/doc";
 import { effectiveLayout, layoutMap, shownLayout, type MapLayout, type Side } from "@/lib/mindmap/layouts";
 import { resolveKey, type EditorCommand } from "@/lib/mindmap/keyboard";
-import { endEditAction, isLongText } from "@/lib/mindmap/editRules";
+import { endEditAction } from "@/lib/mindmap/editRules";
 import { findInTree } from "@/lib/mindmap/outline";
 import { NO_SELECTION, selectionReducer } from "@/lib/mindmap/selection";
 import { useCollabDoc, type CollabDoc, type CollabStatus } from "./useCollabDoc";
@@ -75,6 +76,7 @@ import { EDGE_TYPES as EDGE_COMPONENTS } from "./MindEdges";
 import { AiPreviewDialog, MAX_BATCH, type AiApply, type AiKind, type AiTarget, type OrganizeApply } from "./AiPreviewDialog";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { applyExpand, applyOrganize, applyReduce, applySplit, type CommentMove } from "@/lib/mindmap/aiApply";
+import { canOrganizeNode, organizeBatchOrder } from "@/lib/mindmap/organizeTarget";
 
 /** Transaction origin of this user's edits; the undo manager tracks only these. */
 const LOCAL = "mindmap-local-edit";
@@ -98,6 +100,11 @@ export interface MapEditorProps {
   me: { id: string; nickname: string; username: string };
   /** Project owner or admin: may delete anyone's comment. */
   canModerate: boolean;
+  /**
+   * Inside another page (the meeting page's map pane): no back link or title, fills its container, and canvas
+   * shortcuts only while focus is inside the canvas (never from the page around it). Toolbar and collab unchanged.
+   */
+  embedded?: boolean;
 }
 
 export function MapEditor(props: MapEditorProps) {
@@ -217,7 +224,7 @@ type BoxState = {
 
 const RECENT_KEY = "mindmap.recentEdits";
 
-function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }: MapEditorProps & { collab: CollabDoc }) {
+function Editor({ mapId, title, projectName, backHref, me, canModerate, embedded = false, collab }: MapEditorProps & { collab: CollabDoc }) {
   const { doc, status, readOnly, awareness, unsynced } = collab;
   const editable = !readOnly;
   const rf = useReactFlow<MindFlowNode>();
@@ -588,8 +595,10 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       if (!live.current.editable) return showToast("보기 전용 맵에서는 AI를 쓸 수 없어요");
       const info = live.current.index.get(id);
       if (!info) return;
-      // 정리하기 on long text splits it into sub-branches, so it needs no children (spec 2.6).
-      const canRun = kind === "expand" || info.node.children.length > 0 || (kind === "organize" && isLongText(info.node.text));
+      // 정리하기 on long text splits it into sub-branches, so it needs no children (spec 2.6); on a meeting
+      // map a short leaf organizes its parent with the transcript (Task 7c).
+      const lookup = (x: string) => live.current.index.get(x);
+      const canRun = kind === "expand" || info.node.children.length > 0 || (kind === "organize" && canOrganizeNode(lookup, id));
       if (!canRun) return showToast(NEEDS_CHILDREN);
       setSelectedId(id);
       setMenu(null);
@@ -606,14 +615,9 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   const openOrganizeMany = useCallback(() => {
     const { index: idx, selIds: ids, editable: canEdit } = live.current;
     if (!canEdit) return showToast("보기 전용 맵에서는 AI를 쓸 수 없어요");
-    const all = [...ids].flatMap((id) => {
-      const n = idx.get(id)?.node;
-      return n ? [n] : [];
-    });
-    // Long nodes first, so the MAX_BATCH cap never drops a long node for a short one.
-    const usable = [...all.filter((n) => isLongText(n.text)), ...all.filter((n) => !isLongText(n.text) && n.children.length > 0)];
+    // Long nodes first, so the MAX_BATCH cap never drops a long node for a short one; meeting leaves last.
+    const { picked: usable, skipped } = organizeBatchOrder((x) => idx.get(x), ids);
     if (!usable.length) return showToast(NEEDS_CHILDREN);
-    const skipped = all.length - usable.length;
     const over = Math.max(0, usable.length - MAX_BATCH);
     const picked = usable.slice(0, MAX_BATCH);
     setMenu(null);
@@ -707,6 +711,8 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
       if (e.defaultPrevented || live.current.menuFor || live.current.aiOpen || live.current.help) return;
       const t = e.target as HTMLElement | null;
       if (t && t !== document.body && !wrapRef.current?.contains(t)) return;
+      // embedded beside other content: keys typed on the page around the map are not map shortcuts
+      if (embedded && !(t && wrapRef.current?.contains(t))) return;
       if (t?.closest("input, textarea, select, button, a, [contenteditable='true'], [role=menu]")) return;
       // No text field has focus here, so only a real composition counts: with the Korean IME
       // on, a plain letter arrives as key "Process" / keyCode 229 and must still be a shortcut
@@ -733,7 +739,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [exec]);
+  }, [exec, embedded]);
 
   // ---- pointer gestures on nodes: tap/click select, double tap edit, long-press menu, drag to reparent
   const gesture = useRef<Gesture | null>(null);
@@ -1152,8 +1158,12 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
   };
 
   /** Applies a confirmed AI result as one undoable edit of this user. */
-  const applyAi = (nodeId: string, a: AiApply) => {
+  const applyAi = (picked: string, a: AiApply) => {
     let moves: CommentMove[] = [];
+    // a meeting-map W on a short leaf answers for the leaf's parent (Task 7c): apply there
+    const nodeId = (a.kind === "organize" || a.kind === "split") && a.targetId ? a.targetId : picked;
+    // the target was deleted meanwhile (a peer, or the AI refresh): nothing to apply, nothing to select
+    if ((a.kind === "organize" || a.kind === "split") && !findInTree(getTree(doc), nodeId)) return showToast("정리할 가지가 지워졌어요");
     const ok = run(() => {
       if (a.kind === "expand") {
         if (live.current.index.get(nodeId)?.node.collapsed) updateNode(doc, nodeId, { collapsed: false });
@@ -1189,20 +1199,31 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
     }
   };
 
-  return (
-    <EditorActionsContext.Provider value={actions}>
-      <header className="z-30 flex h-16 shrink-0 items-center gap-2 border-b border-border bg-background/90 px-2 backdrop-blur-md sm:gap-3 sm:px-4">
-        <Link
-          href={backHref}
-          aria-label="목록으로"
-          className="grid size-11 shrink-0 place-items-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground"
-        >
-          <ArrowLeft aria-hidden className="size-5" />
-        </Link>
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-base leading-tight sm:text-lg">{title}</h1>
-          <p className="truncate text-xs text-muted-foreground">{projectName}</p>
-        </div>
+  const body = (
+    <>
+      <header
+        className={cn(
+          "z-30 flex shrink-0 items-center gap-2 border-b border-border bg-background/90 px-2 backdrop-blur-md sm:gap-3",
+          embedded ? "h-14 overflow-x-auto sm:px-2" : "h-16 sm:px-4",
+        )}
+      >
+        {embedded ? (
+          <div className="min-w-0 flex-1" />
+        ) : (
+          <>
+            <Link
+              href={backHref}
+              aria-label="목록으로"
+              className="grid size-11 shrink-0 place-items-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <ArrowLeft aria-hidden className="size-5" />
+            </Link>
+            <div className="min-w-0 flex-1">
+              <h1 className="truncate text-base leading-tight sm:text-lg">{title}</h1>
+              <p className="truncate text-xs text-muted-foreground">{projectName}</p>
+            </div>
+          </>
+        )}
         <PresenceAvatars peers={peers} />
         <StatusBadge status={status} unsynced={unsynced} readOnly={readOnly} />
         {readOnly && (
@@ -1377,8 +1398,12 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
                   onDelete={() => removeNode(sel)}
                   onAi={(kind) => setAi({ kind, nodeId: sel, ready: paidSearch(kind, sel) })}
                   hasChildren={selInfo.node.children.length > 0}
-                  canOrganize={selInfo.node.children.length > 0 || isLongText(selInfo.node.text)}
+                  canOrganize={canOrganizeNode((x) => index.get(x), sel)}
                   layout={selShape}
+                  onConfirmFlag={() => {
+                    run(() => clearFlag(doc, sel));
+                    live.current.um.stopCapturing();
+                  }}
                 />
               </Panel>
             ) : (
@@ -1414,7 +1439,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           y={menuFor.y}
           isRoot={menuFor.id === rootId}
           hasChildren={(index.get(menuFor.id)?.node.children.length ?? 0) > 0}
-          canOrganize={(index.get(menuFor.id)?.node.children.length ?? 0) > 0 || isLongText(index.get(menuFor.id)?.node.text ?? "")}
+          canOrganize={canOrganizeNode((x) => index.get(x), menuFor.id)}
           editable={editable}
           onAction={onMenuAction}
           onClose={() => setMenu(null)}
@@ -1447,6 +1472,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
           nodeId={ai.nodeId}
           nodeLabel={ai.nodeId ? (index.get(ai.nodeId)?.node.text ?? "") : undefined}
           mapTitle={title}
+          labelOf={(id) => index.get(id)?.node.text}
           ready={ai.ready}
           targets={ai.targets}
           skipped={ai.skipped}
@@ -1482,6 +1508,18 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, collab }
             {toast.text}
           </p>
         </div>
+      )}
+    </>
+  );
+
+  return (
+    <EditorActionsContext.Provider value={actions}>
+      {embedded ? (
+        <div data-testid="embedded-map" className="flex h-full min-h-0 flex-col overflow-hidden">
+          {body}
+        </div>
+      ) : (
+        body
       )}
     </EditorActionsContext.Provider>
   );

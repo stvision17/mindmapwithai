@@ -9,6 +9,8 @@ import { AI_BUDGET_DEFAULT, AI_KEYS, getExhausted, modelFor } from "@/server/ai/
 import { DEFAULT_MODELS, SEARCH_MODELS, type BranchFeature } from "@/server/ai/branch";
 import { isSelectableModel, monthlyAiReport, SELECTABLE_MODELS } from "@/server/ai/usage";
 import { getAi } from "@/server/ai/runtime";
+import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
+import { meetingsEnabled } from "@/server/meetings/flag";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +32,8 @@ async function snapshot() {
     searchModels: SEARCH_MODELS,
     apiConfigured: !!ai.api,
     fake: ai.fake,
+    /** The page hides the meeting model rows while meetings are off (M-2). */
+    meetingsEnabled: meetingsEnabled(),
   };
 }
 
@@ -61,6 +65,8 @@ export async function PUT(req: Request) {
         await setSetting(db, AI_KEYS.cliUser, null);
       } else {
         if (typeof id !== "string") throw new AppError("VALIDATION", "잘못된 사용자입니다");
+        // the meeting AI system user is never a person's CLI login, whatever its row says
+        if (id === MEETING_AI_USER_ID) throw new AppError("VALIDATION", "관리자 계정만 지정할 수 있어요");
         const [u] = await db.select({ id: user.id, role: user.role }).from(user).where(eq(user.id, id)).limit(1);
         // Only an administrator account can be the CLI master (it runs on this PC's own login).
         if (!u || u.role !== "admin") throw new AppError("VALIDATION", "관리자 계정만 지정할 수 있어요");

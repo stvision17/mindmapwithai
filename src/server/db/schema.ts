@@ -3,6 +3,8 @@ import {
   primaryKey, unique, index, uniqueIndex,
 } from "drizzle-orm/pg-core";
 
+import type { MeetingReport, ReviewItem } from "@/server/meetings/types";
+
 const bytea = customType<{ data: Buffer; driverData: Buffer | Uint8Array }>({
   dataType: () => "bytea",
   fromDriver: (v) => Buffer.from(v),
@@ -219,6 +221,8 @@ export const meeting = pgTable("meeting", {
   lastSeq: integer("last_seq"),
   /** Mind map grown from this meeting (a later task fills it in). */
   mapId: text("map_id").references(() => map.id, { onDelete: "set null" }),
+  /** When the meeting map was linked. Set with mapId and kept after a purge nulls mapId: a map once made is never recreated. */
+  mapLinkedAt: timestamp("map_linked_at"),
   /** Speaker index (as string) → meeting_attendee.id; several speakers may share one attendee. */
   speakerMap: jsonb("speaker_map").$type<Record<string, string>>().default({}).notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -246,11 +250,15 @@ export const meetingSegment = pgTable("meeting_segment", {
 
 export const meetingReport = pgTable("meeting_report", {
   meetingId: text("meeting_id").primaryKey().references(() => meeting.id, { onDelete: "cascade" }),
-  /** MeetingReport (shape owned by the AI task). */
-  interim: jsonb("interim").$type<Record<string, unknown>>(),
-  final: jsonb("final").$type<Record<string, unknown>>(),
-  /** ReviewItem[] */
-  review: jsonb("review").$type<Record<string, unknown>[]>().default([]).notNull(),
+  interim: jsonb("interim").$type<MeetingReport>(),
+  final: jsonb("final").$type<MeetingReport>(),
+  review: jsonb("review").$type<ReviewItem[]>().default([]).notNull(),
+  /** Transcript time (ms from meeting start) the last interim report and map refresh covered. */
+  interimThroughMs: integer("interim_through_ms").default(0).notNull(),
+  /** Hash of the final transcript the final report was made from (a re-run with the same text is skipped). */
+  finalHash: text("final_hash"),
+  /** Final reports made for this meeting (AI cost bound, MAX_FINAL_REPORTS). */
+  finalRuns: integer("final_runs").default(0).notNull(),
   updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
 });
 
