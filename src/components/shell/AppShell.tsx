@@ -24,6 +24,7 @@ import { branchFor } from "@/lib/branch";
 import { Avatar } from "@/components/ui/avatar";
 import { Logo } from "./Logo";
 import { ThemeSwitch, type Theme } from "./ThemeSwitch";
+import { CreditChip } from "./CreditChip";
 
 export interface ShellUser {
   username: string;
@@ -186,7 +187,9 @@ export function AppShell({
           </Suspense>
 
           <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <ThemeSwitch current={user.theme} />
+            <CreditChip isAdmin={user.role === "admin"} />
+            {/* phones: the theme lives in 내 설정 (ThemeCards), leaving room for the credit chip */}
+            <ThemeSwitch current={user.theme} className="max-sm:hidden" />
             <Link
               href="/settings"
               className="flex h-11 items-center gap-2.5 rounded-lg py-1 pr-2 pl-1 hover:bg-accent"

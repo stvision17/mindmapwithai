@@ -2,7 +2,8 @@ import { and, desc, eq, gte, lt, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import { aiCallLog, aiUsage, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
-import { getAiMonthlyLimit } from "@/server/services/settings";
+import { AI_EXHAUSTED_KEY, getAiBudgetUsd, getAiKrwPerUsd, getAiMonthlyLimit, getSetting } from "@/server/services/settings";
+import type { CreditSummary } from "@/lib/aiCredit";
 import type { AiUsage } from "./client";
 
 /**
@@ -140,5 +141,51 @@ export async function monthlyAiReport(db: DB, now = new Date()): Promise<AiRepor
     webSearches: byFeature.reduce((s, r) => s + r.webSearches, 0),
     byUser,
     byFeature,
+  };
+}
+
+/**
+ * This month's (KST) credit picture for one user: the budget, everyone's API cost (the same
+ * total as `monthlyAiReport`, system calls included) and the caller's own API cost, in USD and
+ * in won at the admin's rate, plus the caller's request count. CLI calls cost no API credit, so
+ * they count only in `used`. Reveals totals and the caller's own figures, never another user's.
+ */
+export async function creditSummary(db: DB, userId: string, now = new Date()): Promise<CreditSummary> {
+  const { start, end } = kstMonthRange(now);
+  const month = kstMonth(now);
+  const api = sql`${aiCallLog.via} = 'api'`;
+  const [costs] = await db
+    .select({
+      totalUsd: sql<number>`coalesce(sum(${aiCallLog.costUsdEstimate}) filter (where ${api}), 0)`.mapWith(Number),
+      mineUsd: sql<number>`coalesce(sum(${aiCallLog.costUsdEstimate}) filter (where ${api} and ${aiCallLog.userId} = ${userId}), 0)`.mapWith(Number),
+    })
+    .from(aiCallLog)
+    .where(and(gte(aiCallLog.createdAt, start), lt(aiCallLog.createdAt, end)));
+  const [usage] = await db
+    .select({ count: aiUsage.count })
+    .from(aiUsage)
+    .where(and(eq(aiUsage.userId, userId), eq(aiUsage.month, month)))
+    .limit(1);
+  const [budgetUsd, rate, limit, exhausted] = await Promise.all([
+    getAiBudgetUsd(db),
+    getAiKrwPerUsd(db),
+    getAiMonthlyLimit(db),
+    getSetting<unknown>(db, AI_EXHAUSTED_KEY, null),
+  ]);
+  const totalUsd = costs?.totalUsd ?? 0;
+  const mineUsd = costs?.mineUsd ?? 0;
+  const krw = (usd: number) => Math.round(usd * rate);
+  return {
+    month,
+    rate,
+    budgetUsd,
+    totalUsd,
+    mineUsd,
+    budgetKrw: krw(budgetUsd),
+    totalKrw: krw(totalUsd),
+    mineKrw: krw(mineUsd),
+    exhausted: !!exhausted,
+    used: usage?.count ?? 0,
+    limit,
   };
 }

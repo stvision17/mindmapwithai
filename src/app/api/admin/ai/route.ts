@@ -4,7 +4,7 @@ import { errorResponse, readJson } from "@/server/api";
 import { AppError } from "@/server/errors";
 import { getRuntime } from "@/server/runtime";
 import { user } from "@/server/db/schema";
-import { getSetting, setSetting } from "@/server/services/settings";
+import { AI_KRW_PER_USD_KEY, getAiKrwPerUsd, getSetting, isKrwPerUsd, setSetting } from "@/server/services/settings";
 import { AI_BUDGET_DEFAULT, AI_KEYS, getExhausted, modelFor } from "@/server/ai/service";
 import { DEFAULT_MODELS, SEARCH_MODELS, type BranchFeature } from "@/server/ai/branch";
 import { isSelectableModel, monthlyAiReport, SELECTABLE_MODELS } from "@/server/ai/usage";
@@ -23,6 +23,7 @@ async function snapshot() {
   return {
     report: await monthlyAiReport(db),
     budgetUsd: await getSetting<number>(db, AI_KEYS.budget, AI_BUDGET_DEFAULT),
+    krwPerUsd: await getAiKrwPerUsd(db),
     exhausted: await getExhausted(db),
     cliFallbackUserId: await getSetting<string | null>(db, AI_KEYS.cliUser, null),
     models,
@@ -46,19 +47,24 @@ export async function GET(req: Request) {
   }
 }
 
-/** Body: any of { budgetUsd, cliFallbackUserId (id | null), models: { feature: model } }. */
+/** Body: any of { budgetUsd, krwPerUsd, cliFallbackUserId (id | null), models: { feature: model } }. */
 export async function PUT(req: Request) {
   try {
     await requireAdmin(req.headers);
     const db = getRuntime().db;
     const b = await readJson(req);
+    // Budget and rate come from one form: check both before saving either.
     if (b.budgetUsd !== undefined) {
       const n = b.budgetUsd;
       if (typeof n !== "number" || !Number.isFinite(n) || n < 0 || n > 1_000_000) {
         throw new AppError("VALIDATION", "예산은 0 이상의 숫자여야 합니다");
       }
-      await setSetting(db, AI_KEYS.budget, n);
     }
+    if (b.krwPerUsd !== undefined && !isKrwPerUsd(b.krwPerUsd)) {
+      throw new AppError("VALIDATION", "환율은 500~5,000 사이의 정수(원)여야 합니다");
+    }
+    if (b.budgetUsd !== undefined) await setSetting(db, AI_KEYS.budget, b.budgetUsd);
+    if (b.krwPerUsd !== undefined) await setSetting(db, AI_KRW_PER_USD_KEY, b.krwPerUsd);
     if (b.cliFallbackUserId !== undefined) {
       const id = b.cliFallbackUserId;
       if (id === null || id === "") {

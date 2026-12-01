@@ -6,7 +6,7 @@ import { map, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { can, getMapAccess } from "@/server/authz/permissions";
 import { getRuntime, type CollabHandle } from "@/server/runtime";
-import { getSetting, setSetting } from "@/server/services/settings";
+import { AI_BUDGET_KEY, AI_EXHAUSTED_KEY, getSetting, setSetting } from "@/server/services/settings";
 import { currentState } from "@/server/services/versions";
 import { getTree, type TreeNode } from "@/lib/mindmap/doc";
 import { meetingContextFor } from "@/server/meetings/context";
@@ -35,13 +35,13 @@ import { checkAndRecordUsage, isSelectableModel, logAiCall, refundUsage } from "
 
 export const AI_KEYS = {
   /** `{ since: ISO string }` while the API account is out of credit; absent otherwise. */
-  exhausted: "ai.creditExhausted",
+  exhausted: AI_EXHAUSTED_KEY,
   /** The one user (the master) whose requests may run on this PC's `claude` CLI while exhausted. */
   cliUser: "ai.cliFallbackUserId",
-  budget: "ai.creditBudgetUsd",
+  budget: AI_BUDGET_KEY,
   model: (f: BranchFeature) => `ai.model.${f}`,
 } as const;
-export const AI_BUDGET_DEFAULT = 100;
+export { AI_BUDGET_DEFAULT } from "@/server/services/settings";
 export const EXHAUSTED_MESSAGE = "AI 사용량이 모두 소진되었습니다. 관리자에게 문의해 주세요";
 const FAILED_MESSAGE = "AI 요청을 처리하지 못했어요. 잠시 후 다시 시도해 주세요";
 /** Keeps prompts far below Haiku's 100K-token price step (rejected, never truncated). */

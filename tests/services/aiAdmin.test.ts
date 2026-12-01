@@ -4,7 +4,7 @@ import { createTestDb } from "../helpers/testDb";
 import type { DB } from "@/server/db/client";
 import { createAuth, type Auth } from "@/server/auth/auth";
 import { createActiveUser } from "@/server/services/accounts";
-import { getSetting } from "@/server/services/settings";
+import { AI_KRW_PER_USD_KEY, getSetting } from "@/server/services/settings";
 import { AI_KEYS } from "@/server/ai/service";
 import { getAi } from "@/server/ai/runtime";
 import { eq } from "drizzle-orm";
@@ -126,6 +126,24 @@ describe("admin AI routes", () => {
 
     await aiPUT(req(adminCookie, "PUT", { cliFallbackUserId: null }));
     expect(await getSetting(db, AI_KEYS.cliUser, null)).toBeNull();
+  });
+
+  it("KRW rate: default 1400, integer 500–5000, checked with the budget before either is saved", async () => {
+    expect((await (await aiGET(req(adminCookie))).json()).krwPerUsd).toBe(1400);
+    for (const bad of [499, 5001, 1400.5, "1400", null]) {
+      expect((await aiPUT(req(adminCookie, "PUT", { krwPerUsd: bad }))).status).toBe(400);
+    }
+    expect((await aiPUT(req(userCookie, "PUT", { krwPerUsd: 1300 }))).status).toBe(403);
+    // a bad rate leaves the budget sent with it unsaved
+    const before = (await (await aiGET(req(adminCookie))).json()).budgetUsd;
+    expect((await aiPUT(req(adminCookie, "PUT", { budgetUsd: 77, krwPerUsd: 10 }))).status).toBe(400);
+    expect((await (await aiGET(req(adminCookie))).json()).budgetUsd).toBe(before);
+
+    const ok = await aiPUT(req(adminCookie, "PUT", { budgetUsd: 60, krwPerUsd: 1350 }));
+    expect(ok.status).toBe(200);
+    const b = await ok.json();
+    expect([b.budgetUsd, b.krwPerUsd]).toEqual([60, 1350]);
+    expect(await getSetting(db, AI_KRW_PER_USD_KEY, null)).toBe(1350);
   });
 
   it("recheck is a no-op when not exhausted", async () => {
