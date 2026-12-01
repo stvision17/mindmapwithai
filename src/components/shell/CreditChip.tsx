@@ -109,7 +109,8 @@ export function CreditChip({ isAdmin, compactBelow = "md" }: { isAdmin: boolean;
 
   // Focus leaving the chip and its popover (Tab past the last link, etc.) closes it.
   const onBlur = (e: FocusEvent<HTMLDivElement>) => {
-    if (open && !rootRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+    // null relatedTarget (Safari doesn't focus clicked buttons; clicks outside) is left to the pointerdown handler
+    if (open && e.relatedTarget && !rootRef.current?.contains(e.relatedTarget as Node)) setOpen(false);
   };
 
   if (!data) {
