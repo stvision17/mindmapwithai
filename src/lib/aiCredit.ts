@@ -41,7 +41,8 @@ export function creditState(s: Pick<CreditSummary, "budgetUsd" | "totalUsd" | "e
   const ratio = budget > 0 ? total / budget : null;
   const spent = s.exhausted || (ratio !== null && ratio >= 1);
   return {
-    percent: ratio === null ? null : Math.round(ratio * 100),
+    // floored (with a float-noise epsilon) so 99.6% never reads "100%" while it isn't spent
+    percent: ratio === null ? null : Math.floor(ratio * 100 + 1e-9),
     tone: spent ? "danger" : ratio !== null && ratio >= 0.8 ? "warning" : "normal",
     spent,
   };

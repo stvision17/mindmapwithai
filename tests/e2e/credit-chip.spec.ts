@@ -131,7 +131,7 @@ test("narrow widths: no header overflow, the search box keeps some room, the pop
     await page.reload();
     await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
     // below md only the percent label shows (innerText skips the display:none wide label)
-    if (width < 768) await expect(chip(page)).toHaveText(/^AI (\d+%|한도 없음)(\s*소진)?$/, { useInnerText: true });
+    if (width < 768) await expect(chip(page)).toHaveText(/^AI( \d+%| 소진)?$/, { useInnerText: true });
     else await expect(chip(page)).toContainText(/내 ₩/, { useInnerText: true });
     await noOverflow(page);
     const search = (await page.getByRole("searchbox", { name: "맵 검색" }).boundingBox())!;
@@ -193,14 +193,22 @@ test("tones: 80% warning and 소진 danger render from the figures", async ({ pa
       }
     }
   }
-  // phone: the percent plus 소진 fits
-  await page.unroute("**/api/ai/credit");
-  await mockCredit(page, { totalUsd: 104 });
-  await page.setViewportSize({ width: 375, height: 812 });
-  await page.goto("/");
-  await expect(chip(page)).toHaveText(/^AI 104%\s*소진$/, { useInnerText: true });
-  await noOverflow(page);
-  if (dir) await page.screenshot({ path: path.join(dir, "chip-phone-spent-mix.png"), clip: { x: 0, y: 0, width: 375, height: 120 } });
+  // phones: spent / no budget use a short label (no percent, no badge) and the search box keeps its room
+  for (const [name, mock, text] of [
+    ["spent", { totalUsd: 104 }, /^AI 소진$/],
+    ["nobudget", { totalUsd: 3, budgetUsd: 0 }, /^AI$/],
+  ] as const) {
+    await page.unroute("**/api/ai/credit");
+    await mockCredit(page, mock);
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto("/");
+    await expect(chip(page)).toHaveText(text, { useInnerText: true });
+    await expect(chip(page)).toHaveAttribute("aria-label", /^AI 크레딧 사용량/);
+    await noOverflow(page);
+    const search = (await page.getByRole("searchbox", { name: "맵 검색" }).boundingBox())!;
+    expect(search.width, `search width, ${name}`).toBeGreaterThanOrEqual(44);
+    if (dir && name === "spent") await page.screenshot({ path: path.join(dir, "chip-phone-spent-mix.png"), clip: { x: 0, y: 0, width: 375, height: 120 } });
+  }
   await page.request.patch("/api/account/profile", { data: { theme: "white" } });
 });
 
@@ -221,4 +229,72 @@ test("screenshots: chip and popover in the three themes", async ({ page, browser
     await page.screenshot({ path: path.join(dir!, `chip-${theme}.png`), clip: { x: 640, y: 0, width: 800, height: 420 } });
   }
   await page.request.patch("/api/account/profile", { data: { theme: "white" } });
+});
+
+test("the map editor's top bar has the chip, and it refreshes after an AI action with no reload", async ({ page, browser }) => {
+  test.setTimeout(90_000);
+  const u = await freshUser(browser);
+  await login(page, u);
+  const { mapId } = await searchExpand(page);
+  // the expand above already ran in this page (the chip was mounted before it): 내 moved off 0원 without a reload
+  await expect(chip(page)).toHaveAttribute("aria-label", /내 [1-9][\d,]*원/);
+  const mine = async () => Number((await chip(page).getAttribute("aria-label"))!.match(/내 ([\d,]+)원/)![1].replace(/,/g, ""));
+  const before = await mine();
+  // and once more, watching 내 grow in place
+  const dialog = page.getByRole("dialog", { name: "AI 가지 늘리기" });
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await expect(dialog).toHaveCount(0);
+  const target = page.getByTestId("mind-node").filter({ hasText: "AI 뉴스 검색" });
+  await target.click();
+  await page.getByRole("button", { name: "AI 가지 늘리기" }).click();
+  await dialog.getByRole("button", { name: "실행" }).click({ timeout: 10_000 });
+  await expect(dialog.getByTestId("expand-idea")).toHaveCount(5);
+  await expect.poll(mine).toBeGreaterThan(before);
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await expect(dialog).toHaveCount(0);
+  await chip(page).click();
+  await expect(popover(page)).toContainText(/내 AI 사용 횟수2\/\d+회/);
+  expect(page.url()).toContain(`/maps/${mapId}`);
+});
+
+test("editor at phone width: the chip fits; popover focus-out closes it", async ({ page, browser }, info) => {
+  test.skip(info.project.name !== "desktop", "one viewport check is enough");
+  const u = await freshUser(browser);
+  await login(page, u);
+  const res = await page.request.post("/api/maps", { data: { title: unique("폰맵"), templateKey: "blank" } });
+  const mapId = (await res.json()).map.id as string;
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto(`/maps/${mapId}`);
+  await expect(page.getByTestId("collab-status")).toHaveAttribute("data-status", "connected", { timeout: 15_000 });
+  await expect(chip(page)).toHaveText(/^AI( \d+%| 소진)?$/, { useInnerText: true });
+  const box = (await chip(page).boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(375);
+  await noOverflow(page);
+  const title = (await page.getByRole("heading", { level: 1 }).boundingBox())!;
+  info.annotations.push({ type: "editor title width at 375", description: String(Math.round(title.width)) });
+  const redo = (await page.getByRole("button", { name: "다시 실행" }).boundingBox())!;
+  info.annotations.push({ type: "editor redo button right edge at 375", description: String(Math.round(redo.x + redo.width)) });
+  console.log(`EDITOR375 title=${Math.round(title.width)} redoRight=${Math.round(redo.x + redo.width)}`);
+  const dir = process.env.CREDIT_SHOTS;
+  if (dir) await page.screenshot({ path: path.join(dir, "editor-phone-white.png"), clip: { x: 0, y: 0, width: 375, height: 200 } });
+  // Tab out of the open popover (no links in it for a normal user) closes it
+  await chip(page).click();
+  await expect(popover(page)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(popover(page)).toHaveCount(0);
+});
+
+test("screenshot: the chip in the editor top bar (white)", async ({ page, browser }, info) => {
+  const dir = process.env.CREDIT_SHOTS;
+  test.skip(!dir || info.project.name !== "desktop", "set CREDIT_SHOTS=<dir> to capture");
+  const u = await freshUser(browser);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await login(page, u);
+  const res = await page.request.post("/api/maps", { data: { title: "캠페인 아이디어", templateKey: "brainstorm" } });
+  await page.goto(`/maps/${(await res.json()).map.id}`);
+  await expect(page.getByTestId("collab-status")).toHaveAttribute("data-status", "connected", { timeout: 15_000 });
+  await chip(page).click();
+  await expect(popover(page)).toBeVisible();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(dir!, "editor-white.png"), clip: { x: 0, y: 0, width: 1440, height: 440 } });
 });

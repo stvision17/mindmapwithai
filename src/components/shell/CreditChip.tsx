@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FocusEvent } from "react";
 import { cn } from "@/lib/utils";
 import { AI_USAGE_CHANGED, creditState, monthLabel, usd2, won, wonSign, type CreditSummary, type CreditTone } from "@/lib/aiCredit";
 
@@ -23,20 +23,52 @@ const TONE_CLS: Record<CreditTone, string> = {
 };
 
 /**
- * This month's AI credit in the top bar: 총 / 한도 and 내 사용량 in won (just the percent on
- * phones), with a popover for the details. Refreshes on mount, on focus, every minute while the
+ * Below the breakpoint the chip shows only the short label and the popover is pinned to the
+ * viewport. The app top bar switches at md; the map editor's busier bar at xl. (Static class
+ * names so Tailwind sees them.)
+ */
+const COMPACT = {
+  md: { short: "md:hidden", wide: "max-md:hidden", pad: "md:px-2.5", skeleton: "w-14 md:w-40", pop: "max-md:fixed max-md:right-3 max-md:top-[4.25rem] max-md:w-[min(20rem,calc(100vw-1.5rem))] md:absolute md:top-full md:right-0 md:mt-2 md:w-80" },
+  xl: { short: "xl:hidden", wide: "max-xl:hidden", pad: "xl:px-2.5", skeleton: "w-14 xl:w-40", pop: "max-xl:fixed max-xl:right-3 max-xl:top-[4.25rem] max-xl:w-[min(20rem,calc(100vw-1.5rem))] xl:absolute xl:top-full xl:right-0 xl:mt-2 xl:w-80" },
+} as const;
+
+/**
+ * This month's AI credit in a top bar: 총 / 한도 and 내 사용량 in won (a short label on narrow
+ * screens), with a popover for the details. Refreshes on mount, on focus, every minute while the
  * tab is visible, and on the `ai-usage-changed` window event.
  */
-export function CreditChip({ isAdmin }: { isAdmin: boolean }) {
+export function CreditChip({ isAdmin, compactBelow = "md" }: { isAdmin: boolean; compactBelow?: keyof typeof COMPACT }) {
   const [data, setData] = useState<CreditSummary | null>(null);
+  const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const inflight = useRef(false);
+  const again = useRef(false);
   const panelId = useId();
+  const c = COMPACT[compactBelow];
 
+  // One request at a time: a trigger during a request queues exactly one more, so an older
+  // response can never land after a newer one.
   const load = useCallback(() => {
-    void fetchCredit().then((d) => d && setData(d));
+    const run = () => {
+      inflight.current = true;
+      void fetchCredit()
+        .then((d) => {
+          if (d) setData(d);
+          else setFailed(true);
+        })
+        .finally(() => {
+          inflight.current = false;
+          if (again.current) {
+            again.current = false;
+            run();
+          }
+        });
+    };
+    if (inflight.current) again.current = true;
+    else run();
   }, []);
 
   useEffect(() => {
@@ -75,18 +107,36 @@ export function CreditChip({ isAdmin }: { isAdmin: boolean }) {
     };
   }, [open]);
 
-  if (!data) return null;
+  // Focus leaving the chip and its popover (Tab past the last link, etc.) closes it.
+  const onBlur = (e: FocusEvent<HTMLDivElement>) => {
+    if (open && !rootRef.current?.contains(e.relatedTarget as Node | null)) setOpen(false);
+  };
+
+  if (!data) {
+    // Hold the chip's place until the first answer so the bar doesn't jump; nothing if it fails.
+    return failed ? null : (
+      <div aria-hidden data-testid="credit-chip-skeleton" className={cn("h-11 shrink-0 animate-pulse rounded-control bg-muted", c.skeleton)} />
+    );
+  }
   const { percent, tone, spent } = creditState(data);
   const hasBudget = percent !== null;
-  const narrow = hasBudget ? `AI ${percent}%` : spent ? "AI" : "AI 한도 없음";
+  // Short label: 소진 alone when spent (no percent, no badge) so it stays narrow on phones.
+  const short = spent ? "AI 소진" : hasBudget ? `AI ${percent}%` : "AI";
+  const label = [
+    `AI 크레딧 사용량${hasBudget ? ` ${percent}%` : ""}`,
+    `총 ${won(data.totalKrw)} / 한도 ${hasBudget ? won(data.budgetKrw) : "없음"}`,
+    `내 ${won(data.mineKrw)}`,
+    ...(spent ? ["소진"] : []),
+  ].join(", ");
 
   return (
-    <div ref={rootRef} className="relative shrink-0">
+    <div ref={rootRef} onBlur={onBlur} className="relative shrink-0">
       <button
         ref={btnRef}
         type="button"
         data-testid="credit-chip"
         data-tone={tone}
+        aria-label={label}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-haspopup="dialog"
@@ -96,18 +146,21 @@ export function CreditChip({ isAdmin }: { isAdmin: boolean }) {
           setOpen(!open);
         }}
         className={cn(
-          "inline-flex h-11 cursor-pointer items-center gap-1 rounded-control px-2 text-sm font-semibold whitespace-nowrap tabular-nums transition-colors duration-150 md:px-2.5",
+          "inline-flex h-11 cursor-pointer items-center gap-1 rounded-control px-2 text-sm font-semibold whitespace-nowrap tabular-nums transition-colors duration-150",
+          c.pad,
           TONE_CLS[tone],
         )}
       >
-        <span className="md:hidden">{narrow}</span>
-        <span className="flex flex-col items-start leading-tight max-md:hidden">
-          <span>
-            AI {wonSign(data.totalKrw)} / {hasBudget ? wonSign(data.budgetKrw) : "한도 없음"}
+        <span className={c.short}>{short}</span>
+        <span className={cn("flex items-center gap-1", c.wide)}>
+          <span className="flex flex-col items-start leading-tight">
+            <span>
+              AI {wonSign(data.totalKrw)} / {hasBudget ? wonSign(data.budgetKrw) : "한도 없음"}
+            </span>
+            <span className={cn("text-xs font-medium", tone === "normal" && "text-muted-foreground")}>내 {wonSign(data.mineKrw)}</span>
           </span>
-          <span className={cn("text-xs font-medium", tone === "normal" && "text-muted-foreground")}>내 {wonSign(data.mineKrw)}</span>
+          {spent && <span className="rounded-sm bg-destructive px-1 text-xs font-bold text-background">소진</span>}
         </span>
-        {spent && <span className="rounded-sm bg-destructive px-1 text-xs font-bold text-background">소진</span>}
       </button>
 
       {open && (
@@ -118,10 +171,7 @@ export function CreditChip({ isAdmin }: { isAdmin: boolean }) {
           aria-label="AI 크레딧 사용량"
           tabIndex={-1}
           data-testid="credit-popover"
-          className={cn(
-            "z-50 rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-raised outline-none",
-            "max-md:fixed max-md:right-3 max-md:top-[4.25rem] max-md:w-[min(20rem,calc(100vw-1.5rem))] md:absolute md:top-full md:right-0 md:mt-2 md:w-80",
-          )}
+          className={cn("z-50 rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-raised outline-none", c.pop)}
         >
           <p className="text-sm font-semibold">이번 달 AI 크레딧 · {monthLabel(data.month)}</p>
           {data.exhausted && (

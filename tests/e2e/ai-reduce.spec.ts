@@ -94,7 +94,7 @@ test("E on a branch opens 줄이기 ready; Enter runs it exactly once", async ({
   await openNewMap(page);
   let calls = 0;
   page.on("request", (r) => {
-    if (r.url().includes("/api/ai/")) calls++;
+    if (r.method() === "POST" && r.url().includes("/api/ai/")) calls++;
   });
   await rootNode(page).click();
   await type(page, " ", "가");

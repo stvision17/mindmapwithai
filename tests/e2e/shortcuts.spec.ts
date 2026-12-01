@@ -163,7 +163,7 @@ test("Q opens AI 가지 늘리기 ready; no request until Enter", async ({ page 
   await openNewMap(page);
   let calls = 0;
   page.on("request", (r) => {
-    if (r.url().includes("/api/ai/")) calls++;
+    if (r.method() === "POST" && r.url().includes("/api/ai/")) calls++;
   });
   await select(page, rootNode(page));
   await page.keyboard.press("q");
@@ -212,7 +212,7 @@ test("W needs children; with children it opens 정리하기 ready; 실행 button
   await openNewMap(page);
   let calls = 0;
   page.on("request", (r) => {
-    if (r.url().includes("/api/ai/")) calls++;
+    if (r.method() === "POST" && r.url().includes("/api/ai/")) calls++;
   });
   await select(page, rootNode(page));
   await page.keyboard.press("w");
@@ -411,13 +411,14 @@ test("AI dialog: Enter goes straight through (ready → run, result → apply); 
   await openNewMap(page);
   const calls: string[] = [];
   page.on("request", (r) => {
-    if (r.url().includes("/api/ai/")) calls.push(r.url());
+    if (r.method() === "POST" && r.url().includes("/api/ai/")) calls.push(r.url());
   });
   // Hold the answer so Enter can be pressed while the call is in flight.
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
   await page.route("**/api/ai/**", async (route) => {
-    await held;
+    // only the model calls; the top-bar credit chip's GET /api/ai/credit goes straight through
+    if (route.request().method() === "POST") await held;
     await route.continue();
   });
   await select(page, rootNode(page));

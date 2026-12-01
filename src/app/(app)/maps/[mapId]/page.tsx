@@ -35,6 +35,7 @@ export default async function MapPage({ params }: PageProps<"/maps/[mapId]">) {
       initialReadOnly={!can(m.access, "edit")}
       me={{ id: me.id, nickname: me.nickname, username: me.username }}
       canModerate={m.access.isAdmin || m.access.projectRole === "owner"}
+      isAdmin={me.role === "admin"}
     />
   );
 }
