@@ -385,6 +385,7 @@ npm.cmd run build
 **실제 API·실제 Postgres 스모크 (가짜 STT/AI로는 검증되지 않은 것)**
 - [ ] 긴 회의(1시간 이상) 실제 녹음 → 실제 STT 전체 받아쓰기(`run_job`)와 실제 Anthropic API 최종 보고서. **큐 막힘 시간**(최종 보고서가 도는 동안 다음 회의가 기다리는 시간, 최악 부분당 약 10분)을 재고, 최종 호출 제한 시간 **300초**(`FINAL_TIMEOUT_MS`, 재시도 1회)가 맞는지 조정
 - [ ] 실제 PostgreSQL에서 화자 이름 바꾸기와 최종 보고서 저장(`saveFinal`의 행 잠금)이 겹칠 때 새 보고서가 덮어써지지 않는지(테스트는 PGlite)
+  - 확인: 앱 폴더에서 `npx tsx scripts/smoke-rename-lock.ts`. 임시 Postgres(포트 54340, `runtime/smoke-rename-pg`, 끝나면 지움)에서 두 순서로 각 25번 겹치게 돌린다. `SMOKE OK: new final report kept and renamed in every run …`가 나와야 한다.
 - [ ] 화자 수 추정: 혼자 녹음한 메모가 화자 2명으로 나뉘면 이름 붙이기로 합칠 수 있는지(R3/R11)
 - [ ] **종료 시간 예산**: 회의록을 켜면 Ctrl+C 때 실시간 편집 저장(최대 5초)과 녹음 소켓 정리(최대 3초)가 이어져 강제 종료 한도 **8초**를 다 쓸 수 있다. 실제 녹음 중인 회의가 있을 때 Ctrl+C → `> shutdown complete`가 나오는지(`forcing exit`가 아닌지) 한 번 확인. `forcing exit`면 미저장 편집을 잃을 수 있으니 원인 확인 전에는 녹음 중 재시작하지 않는다
 - [ ] 스모크 중 `npm test`를 돌린다면 `mcp.test.ts`의 `editMap`/`delete_branch` 간헐 실패를 지켜본다(원인 미확인, collab 언로드·재로드 경합 의심). 실패하면 **메시지를 기록**한다. 실제 맵에서도 AI·MCP로 가지를 연달아 지울 때 이상이 없는지 본다
