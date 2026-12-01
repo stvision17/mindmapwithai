@@ -156,7 +156,7 @@ test("가지 늘리기 on a 검색 node: web search wording, source per idea, li
   // A toolbar or menu click on a 검색 node opens the same ready state: no paid call before 실행.
   const aiCalls: string[] = [];
   page.on("request", (r) => {
-    if (r.url().includes("/api/ai/")) aiCalls.push(r.url());
+    if (r.method() === "POST" && r.url().includes("/api/ai/")) aiCalls.push(r.url());
   });
   await target.click();
   await page.getByRole("button", { name: "AI 가지 늘리기" }).click();
@@ -238,7 +238,7 @@ test("가지 정리하기 with several long nodes selected: one call each, one p
 
   const aiCalls: string[] = [];
   page.on("request", (r) => {
-    if (r.url().includes("/api/ai/")) aiCalls.push(r.url());
+    if (r.method() === "POST" && r.url().includes("/api/ai/")) aiCalls.push(r.url());
   });
   await page.keyboard.press("w");
   const dialog = page.getByRole("dialog", { name: "AI 가지 정리하기" });

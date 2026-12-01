@@ -75,6 +75,7 @@ import { buildFlowEdges, buildFlowNodes, remoteMarks, type NodeCache } from "./f
 import { EDGE_TYPES as EDGE_COMPONENTS } from "./MindEdges";
 import { AiPreviewDialog, MAX_BATCH, type AiApply, type AiKind, type AiTarget, type OrganizeApply } from "./AiPreviewDialog";
 import { ShortcutHelp } from "./ShortcutHelp";
+import { CreditChip } from "@/components/shell/CreditChip";
 import { applyExpand, applyOrganize, applyReduce, applySplit, type CommentMove } from "@/lib/mindmap/aiApply";
 import { canOrganizeNode, organizeBatchOrder } from "@/lib/mindmap/organizeTarget";
 
@@ -100,6 +101,8 @@ export interface MapEditorProps {
   me: { id: string; nickname: string; username: string };
   /** Project owner or admin: may delete anyone's comment. */
   canModerate: boolean;
+  /** Site admin: the credit chip's popover links to the admin AI page. */
+  isAdmin?: boolean;
   /**
    * Inside another page (the meeting page's map pane): no back link or title, fills its container, and canvas
    * shortcuts only while focus is inside the canvas (never from the page around it). Toolbar and collab unchanged.
@@ -224,7 +227,7 @@ type BoxState = {
 
 const RECENT_KEY = "mindmap.recentEdits";
 
-function Editor({ mapId, title, projectName, backHref, me, canModerate, embedded = false, collab }: MapEditorProps & { collab: CollabDoc }) {
+function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin = false, embedded = false, collab }: MapEditorProps & { collab: CollabDoc }) {
   const { doc, status, readOnly, awareness, unsynced } = collab;
   const editable = !readOnly;
   const rf = useReactFlow<MindFlowNode>();
@@ -1257,6 +1260,8 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, embedded
             </div>
           </>
         )}
+        {/* the app top bar's credit chip; embedded (meeting page) already sits under that bar */}
+        {!embedded && <CreditChip isAdmin={isAdmin} compactBelow="xl" />}
         <PresenceAvatars peers={peers} />
         <StatusBadge status={status} unsynced={unsynced} readOnly={readOnly} />
         {readOnly && (

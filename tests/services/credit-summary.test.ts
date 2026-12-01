@@ -129,9 +129,16 @@ describe("creditState", () => {
     expect(st(100, 0)).toEqual({ percent: 0, tone: "normal", spent: false });
     expect(st(100, 79.4)).toEqual({ percent: 79, tone: "normal", spent: false });
     expect(st(100, 80)).toEqual({ percent: 80, tone: "warning", spent: false });
-    expect(st(100, 99.9)).toEqual({ percent: 100, tone: "warning", spent: false });
     expect(st(100, 100)).toEqual({ percent: 100, tone: "danger", spent: true });
     expect(st(100, 250)).toEqual({ percent: 250, tone: "danger", spent: true });
+  });
+  it("percent is floored: 99.5–99.9% reads 99, never 100 before the budget is spent", () => {
+    expect(st(100, 99.5)).toEqual({ percent: 99, tone: "warning", spent: false });
+    expect(st(100, 99.9)).toEqual({ percent: 99, tone: "warning", spent: false });
+    expect(st(100, 79.6)).toEqual({ percent: 79, tone: "normal", spent: false });
+    // float noise: 0.29 * 100 = 28.999999999999996 still reads 29
+    expect(st(1, 0.29).percent).toBe(29);
+    expect(st(100, 104.7).percent).toBe(104);
   });
   it("budget 0: no percent, never NaN/Infinity; exhausted is danger whatever the ratio", () => {
     expect(st(0, 0)).toEqual({ percent: null, tone: "normal", spent: false });
