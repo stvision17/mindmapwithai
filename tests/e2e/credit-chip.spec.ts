@@ -3,15 +3,15 @@ import path from "node:path";
 import { E2E_USERS } from "./seed";
 
 // The top-bar AI credit chip. The e2e server runs with AI_FAKE=1; the DB is shared by parallel
-// workers, so each test uses a fresh user and never asserts the shared 총 or the tone.
+// workers, so each test uses a fresh user and never asserts the shared 총; tones use a mocked response.
 // CREDIT_SHOTS=<dir> also saves chip + popover screenshots in the three themes there.
 
 const unique = (p: string) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 
-async function freshUser(browser: Browser) {
+async function freshUser(browser: Browser, nickname = "김민지") {
   const u = { username: unique("crd"), password: "credit-pass-1" };
   const ctx = await browser.newContext();
-  await ctx.request.post("/api/account/signup", { data: { ...u, nickname: "김민지" } });
+  await ctx.request.post("/api/account/signup", { data: { ...u, nickname } });
   await ctx.request.post("/api/auth/sign-in/username", { data: { username: E2E_USERS.admin.username, password: E2E_USERS.admin.password } });
   const list = await (await ctx.request.get(`/api/admin/users?query=${u.username}`)).json();
   const id = list.users.find((x: { username: string }) => x.username === u.username).id;
@@ -111,23 +111,97 @@ test("admins get the 관리자 AI link in the popover", async ({ page }) => {
   await expect(page.getByLabel("환율 (1달러당 원)")).toHaveValue(/^\d+$/);
 });
 
-test("phone width: the header does not overflow and the chip shows just the percent", async ({ page, browser }, info) => {
+
+test("the credit route needs a session (through the proxy)", async ({ playwright, baseURL }) => {
+  const anon = await playwright.request.newContext({ baseURL });
+  expect((await anon.get("/api/ai/credit")).status()).toBe(401);
+  await anon.dispose();
+});
+
+const noOverflow = async (page: Page) =>
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+
+test("narrow widths: no header overflow, the search box keeps some room, the popover stays on screen", async ({ page, browser }, info) => {
   test.skip(info.project.name !== "desktop", "one viewport check is enough");
-  const u = await freshUser(browser);
+  test.setTimeout(60_000);
+  const u = await freshUser(browser, "아주긴닉네임을가진사용자");
   await login(page, u); // whoami (the login check) is hidden below sm
-  await page.setViewportSize({ width: 375, height: 812 });
-  await page.reload();
-  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
-  // innerText: only the visible (narrow) label, not the display:none wide one
-  await expect(chip(page)).toHaveText(/^AI (\d+%|한도 없음)( ?소진)?$/, { useInnerText: true });
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  expect(overflow).toBeLessThanOrEqual(0);
-  await chip(page).click();
-  const box = (await popover(page).boundingBox())!;
-  expect(box.x).toBeGreaterThanOrEqual(0);
-  expect(box.x + box.width).toBeLessThanOrEqual(375);
+  for (const width of [375, 640, 700, 768]) {
+    await page.setViewportSize({ width, height: 812 });
+    await page.reload();
+    await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+    // below md only the percent label shows (innerText skips the display:none wide label)
+    if (width < 768) await expect(chip(page)).toHaveText(/^AI (\d+%|한도 없음)(\s*소진)?$/, { useInnerText: true });
+    else await expect(chip(page)).toContainText(/내 ₩/, { useInnerText: true });
+    await noOverflow(page);
+    const search = (await page.getByRole("searchbox", { name: "맵 검색" }).boundingBox())!;
+    expect(search.width, `search width at ${width}px`).toBeGreaterThanOrEqual(44);
+    await chip(page).click();
+    const box = (await popover(page).boundingBox())!;
+    expect(box.x, `popover left at ${width}px`).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width, `popover right at ${width}px`).toBeLessThanOrEqual(width);
+    const dir = process.env.CREDIT_SHOTS;
+    if (dir) await page.screenshot({ path: path.join(dir, `chip-w${width}-white.png`) });
+    await page.keyboard.press("Escape");
+  }
+});
+
+/** Shows the chip with mocked figures (no shared settings are touched). */
+async function mockCredit(page: Page, o: { totalUsd: number; budgetUsd?: number; exhausted?: boolean }) {
+  const budgetUsd = o.budgetUsd ?? 100;
+  await page.route("**/api/ai/credit", (route) =>
+    route.fulfill({
+      json: {
+        month: "2026-12", rate: 1400, budgetUsd, totalUsd: o.totalUsd, mineUsd: 1.5,
+        budgetKrw: budgetUsd * 1400, totalKrw: Math.round(o.totalUsd * 1400), mineKrw: 2100,
+        exhausted: !!o.exhausted, used: 12, limit: 300,
+      },
+    }),
+  );
+}
+
+test("tones: 80% warning and 소진 danger render from the figures", async ({ page, browser }, info) => {
+  test.skip(info.project.name !== "desktop", "one check is enough");
+  test.setTimeout(90_000);
+  const u = await freshUser(browser);
+  await login(page, u);
   const dir = process.env.CREDIT_SHOTS;
-  if (dir) await page.screenshot({ path: path.join(dir, "chip-phone-white.png") });
+  const cases = [
+    { name: "warning", mock: { totalUsd: 85 }, tone: "warning", label: /AI ₩119,000 \/ ₩140,000/ },
+    { name: "spent", mock: { totalUsd: 104 }, tone: "danger", label: /소진/ },
+    { name: "exhausted", mock: { totalUsd: 30, exhausted: true }, tone: "danger", label: /소진/ },
+    { name: "nobudget", mock: { totalUsd: 3, budgetUsd: 0 }, tone: "normal", label: /한도 없음/ },
+  ] as const;
+  for (const theme of ["white", "dark", "mix"] as const) {
+    expect((await page.request.patch("/api/account/profile", { data: { theme } })).ok()).toBeTruthy();
+    for (const c of cases) {
+      await page.unroute("**/api/ai/credit");
+      await mockCredit(page, c.mock);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto("/");
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(chip(page)).toHaveAttribute("data-tone", c.tone);
+      await expect(chip(page)).toContainText(c.label);
+      await chip(page).click();
+      await expect(popover(page)).toBeVisible();
+      await expect(popover(page)).not.toContainText(/NaN|Infinity/);
+      if (c.name === "exhausted") await expect(popover(page)).toContainText("AI 크레딧이 소진되었어요");
+      if (c.name === "nobudget") await expect(popover(page).getByRole("progressbar")).toHaveCount(0);
+      if (dir && (c.name === "warning" || c.name === "exhausted")) {
+        await page.waitForTimeout(200);
+        await page.screenshot({ path: path.join(dir, `chip-${c.name}-${theme}.png`), clip: { x: 640, y: 0, width: 800, height: 420 } });
+      }
+    }
+  }
+  // phone: the percent plus 소진 fits
+  await page.unroute("**/api/ai/credit");
+  await mockCredit(page, { totalUsd: 104 });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/");
+  await expect(chip(page)).toHaveText(/^AI 104%\s*소진$/, { useInnerText: true });
+  await noOverflow(page);
+  if (dir) await page.screenshot({ path: path.join(dir, "chip-phone-spent-mix.png"), clip: { x: 0, y: 0, width: 375, height: 120 } });
+  await page.request.patch("/api/account/profile", { data: { theme: "white" } });
 });
 
 test("screenshots: chip and popover in the three themes", async ({ page, browser }, info) => {
