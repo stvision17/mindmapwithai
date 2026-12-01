@@ -1261,7 +1261,12 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
           </>
         )}
         {/* the app top bar's credit chip; embedded (meeting page) already sits under that bar */}
-        {!embedded && <CreditChip isAdmin={isAdmin} compactBelow="xl" />}
+        {/* hidden on phones: this header has no scroll and the chip would push the editor buttons off-screen */}
+        {!embedded && (
+          <div className="hidden shrink-0 sm:block">
+            <CreditChip isAdmin={isAdmin} compactBelow="xl" />
+          </div>
+        )}
         <PresenceAvatars peers={peers} />
         <StatusBadge status={status} unsynced={unsynced} readOnly={readOnly} />
         {readOnly && (

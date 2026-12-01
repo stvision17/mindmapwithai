@@ -257,7 +257,7 @@ test("the map editor's top bar has the chip, and it refreshes after an AI action
   expect(page.url()).toContain(`/maps/${mapId}`);
 });
 
-test("editor at phone width: the chip fits; popover focus-out closes it", async ({ page, browser }, info) => {
+test("editor at phone width: no chip (keeps the editor buttons on screen); at sm it shows and focus-out closes it", async ({ page, browser }, info) => {
   test.skip(info.project.name !== "desktop", "one viewport check is enough");
   const u = await freshUser(browser);
   await login(page, u);
@@ -266,17 +266,12 @@ test("editor at phone width: the chip fits; popover focus-out closes it", async 
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto(`/maps/${mapId}`);
   await expect(page.getByTestId("collab-status")).toHaveAttribute("data-status", "connected", { timeout: 15_000 });
-  await expect(chip(page)).toHaveText(/^AI( \d+%| 소진)?$/, { useInnerText: true });
-  const box = (await chip(page).boundingBox())!;
-  expect(box.x + box.width).toBeLessThanOrEqual(375);
+  await expect(chip(page)).toBeHidden();
   await noOverflow(page);
-  const title = (await page.getByRole("heading", { level: 1 }).boundingBox())!;
-  info.annotations.push({ type: "editor title width at 375", description: String(Math.round(title.width)) });
-  const redo = (await page.getByRole("button", { name: "다시 실행" }).boundingBox())!;
-  info.annotations.push({ type: "editor redo button right edge at 375", description: String(Math.round(redo.x + redo.width)) });
-  console.log(`EDITOR375 title=${Math.round(title.width)} redoRight=${Math.round(redo.x + redo.width)}`);
   const dir = process.env.CREDIT_SHOTS;
   if (dir) await page.screenshot({ path: path.join(dir, "editor-phone-white.png"), clip: { x: 0, y: 0, width: 375, height: 200 } });
+  await page.setViewportSize({ width: 640, height: 812 });
+  await expect(chip(page)).toBeVisible();
   // Tab out of the open popover (no links in it for a normal user) closes it
   await chip(page).click();
   await expect(popover(page)).toBeFocused();
