@@ -7,6 +7,7 @@ import type { ExpandIdea, OrganizeItem, ReduceItem, SplitResult } from "@/lib/mi
 import { isLongText } from "@/lib/mindmap/editRules";
 import { resolveBatchParts } from "@/lib/mindmap/organizeTarget";
 import { safeLink } from "@/lib/mindmap/links";
+import { notifyAiUsageChanged } from "@/lib/aiCredit";
 import { categoryFromText, SEARCH_CATEGORIES, SEARCH_CATEGORY_LABELS, type SearchCategory } from "@/lib/mindmap/searchCategory";
 
 export type AiKind = "expand" | "organize" | "reduce" | "summarize" | "document";
@@ -193,7 +194,7 @@ export function AiPreviewDialog({
         const todo = parts.filter((p) => !p.result);
         for (const [k, part] of todo.entries()) {
           // Closing the dialog stops the run: no further call is made (or billed).
-          if (!mounted.current) return;
+          if (!mounted.current) break;
           setProgress({ at: k + 1, of: todo.length });
           try {
             const res = await fetch("/api/ai/organize", {
@@ -211,6 +212,8 @@ export function AiPreviewDialog({
             part.error = "네트워크 오류로 AI를 부르지 못했어요";
           }
         }
+        // calls may have been made (and billed) even if the dialog closed mid-run
+        notifyAiUsageChanged();
         if (!mounted.current) return;
         setProgress(null);
         setState({ status: "done", result: { feature: "batch", parts: parts.map((p) => ({ ...p })) } });
@@ -224,6 +227,8 @@ export function AiPreviewDialog({
     })
       .then(async (res) => {
         const body = (await res.json().catch(() => ({}))) as Result & { message?: string };
+        // a failed request may still have been billed: refresh either way
+        notifyAiUsageChanged();
         if (!mounted.current) return;
         if (!res.ok) return setState({ status: "error", message: body.message ?? "AI 요청을 처리하지 못했어요" });
         if (body.feature === "expand") setPicked(body.ideas.map(() => true));

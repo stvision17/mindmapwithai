@@ -15,6 +15,7 @@ import { createAuth } from "@/server/auth/auth";
 import { AI_MONTHLY_LIMIT_KEY, setSetting } from "@/server/services/settings";
 import { AI_KEYS } from "@/server/ai/service";
 import { buildCliArgs } from "@/server/ai/cli";
+import { creditSummary } from "@/server/ai/usage";
 import { createFakeAiClient } from "@/server/ai/fake";
 import type { AiClient, AiRequest } from "@/server/ai/client";
 import { FLAG_KEY, SPAN_KEY, getTree, type TreeNode } from "@/lib/mindmap/doc";
@@ -225,6 +226,10 @@ describe("meeting AI: reports", () => {
     // billed to the meeting creator, logged as meeting_interim
     const logs = await db.select().from(aiCallLog);
     expect(logs.map((l) => [l.userId, l.feature])).toEqual([[owner.id, "meeting_interim"]]);
+    // ...so it shows in the creator's own credit figure (내 사용량), not the editor's
+    expect((await creditSummary(db, owner.id)).mineUsd).toBeCloseTo(logs[0].costUsdEstimate, 10);
+    expect(logs[0].costUsdEstimate).toBeGreaterThan(0);
+    expect((await creditSummary(db, editor.id)).mineUsd).toBe(0);
   });
 
   it("interim skipped when nothing new", async () => {

@@ -39,6 +39,8 @@
   --color-destructive: var(--destructive);
   --color-destructive-soft: var(--destructive-soft);
   --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -101,6 +103,8 @@
   --destructive: #b83227;
   --destructive-soft: #fde2e1;
   --success: #2f7d46;
+  --warning: #8a5000;
+  --warning-soft: #fdf0d5;
   --border: #dde2ec;
   --input: #c3cad8;
   --ring: #2f5bd3;
@@ -145,6 +149,8 @@
   --destructive: #f2877f;
   --destructive-soft: #5a2326;
   --success: #6fcf8a;
+  --warning: #f2bd5c;
+  --warning-soft: #4a3714;
 
   /* brighter than white-theme hues so every mark holds 3:1 against the dark canvas */
   --branch-1: #3ec5b4;
@@ -225,6 +231,8 @@
     --destructive: #b83227;
     --destructive-soft: #fde2e1;
     --success: #1f7a3a;
+    --warning: #7a4600;
+    --warning-soft: #fbe7bf;
     --border: #b9d3e8;
     --input: #8fb2cf;
     --ring: #1f5f99;

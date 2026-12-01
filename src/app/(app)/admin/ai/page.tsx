@@ -20,6 +20,7 @@ type Snapshot = {
     byFeature: (Row & { feature: string })[];
   };
   budgetUsd: number;
+  krwPerUsd: number;
   exhausted: { since: string } | null;
   cliFallbackUserId: string | null;
   models: Record<string, string>;
@@ -56,12 +57,14 @@ export default function AdminAiPage() {
   const [data, setData] = useState<Snapshot | null>(null);
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [budget, setBudget] = useState("");
+  const [rate, setRate] = useState("");
   const [msg, setMsg] = useState("");
   const [rechecking, setRechecking] = useState(false);
 
   const apply = useCallback((s: Snapshot) => {
     setData(s);
     setBudget(String(s.budgetUsd));
+    setRate(String(s.krwPerUsd));
   }, []);
 
   useEffect(() => {
@@ -174,12 +177,16 @@ export default function AdminAiPage() {
             className="mt-4 flex flex-wrap items-end gap-3"
             onSubmit={(e: FormEvent) => {
               e.preventDefault();
-              void put({ budgetUsd: Number(budget) });
+              void put({ budgetUsd: Number(budget), krwPerUsd: Number(rate) });
             }}
           >
             <label className="min-w-40 flex-1 space-y-1.5">
               <span className="text-sm font-medium">월 크레딧 예산 (USD)</span>
               <Input type="number" min={0} step="1" value={budget} onChange={(e) => setBudget(e.target.value)} />
+            </label>
+            <label className="min-w-40 flex-1 space-y-1.5">
+              <span className="text-sm font-medium">환율 (1달러당 원)</span>
+              <Input type="number" min={500} max={5000} step="1" value={rate} onChange={(e) => setRate(e.target.value)} />
             </label>
             <Button type="submit">저장</Button>
           </form>
