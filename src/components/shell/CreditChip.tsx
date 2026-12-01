@@ -96,12 +96,12 @@ export function CreditChip({ isAdmin }: { isAdmin: boolean }) {
           setOpen(!open);
         }}
         className={cn(
-          "inline-flex h-11 cursor-pointer items-center gap-1 rounded-control px-2 text-sm font-semibold whitespace-nowrap tabular-nums transition-colors duration-150 sm:px-2.5",
+          "inline-flex h-11 cursor-pointer items-center gap-1 rounded-control px-2 text-sm font-semibold whitespace-nowrap tabular-nums transition-colors duration-150 md:px-2.5",
           TONE_CLS[tone],
         )}
       >
-        <span className="sm:hidden">{narrow}</span>
-        <span className="flex flex-col items-start leading-tight max-sm:hidden">
+        <span className="md:hidden">{narrow}</span>
+        <span className="flex flex-col items-start leading-tight max-md:hidden">
           <span>
             AI {wonSign(data.totalKrw)} / {hasBudget ? wonSign(data.budgetKrw) : "한도 없음"}
           </span>
@@ -120,7 +120,7 @@ export function CreditChip({ isAdmin }: { isAdmin: boolean }) {
           data-testid="credit-popover"
           className={cn(
             "z-50 rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-raised outline-none",
-            "max-sm:fixed max-sm:inset-x-3 max-sm:top-[4.25rem] sm:absolute sm:top-full sm:right-0 sm:mt-2 sm:w-80",
+            "max-md:fixed max-md:right-3 max-md:top-[4.25rem] max-md:w-[min(20rem,calc(100vw-1.5rem))] md:absolute md:top-full md:right-0 md:mt-2 md:w-80",
           )}
         >
           <p className="text-sm font-semibold">이번 달 AI 크레딧 · {monthLabel(data.month)}</p>
