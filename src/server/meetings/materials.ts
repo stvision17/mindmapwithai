@@ -155,7 +155,8 @@ export async function meetingHotwords(db: DB, meetingId: string): Promise<string
   let len = 0;
   for (const raw of [...names.map((n) => n.name), ...terms.flatMap((t) => t.terms)]) {
     const w = raw.replace(/,/g, "").replace(/\s+/g, " ").trim();
-    if (!w || seen.has(w)) continue;
+    // Whisper special tokens (<|endoftext|> ...) are not words
+    if (!w || w.includes("<|") || w.includes("|>") || seen.has(w)) continue;
     const next = len + (words.length ? 1 : 0) + w.length;
     if (next > HOTWORDS_MAX_CHARS) continue;
     seen.add(w);
