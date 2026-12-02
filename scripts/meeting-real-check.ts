@@ -124,6 +124,7 @@ async function main(): Promise<number> {
     termsRaw: (final.terms ?? []).length,
     schedulesRaw: (final.schedules ?? []).length,
   });
+  for (const w of final.schedules ?? []) console.log("  raw schedule:", JSON.stringify(w));
   for (const t of terms) console.log(`  term: ${t.from} → ${t.to}`);
   for (const s of schedules) console.log(`  schedule: ${s.title} | ${s.startDate}${s.endDate !== s.startDate ? `..${s.endDate}` : ""}${s.assignee ? ` | ${s.assignee}` : ""}`);
 

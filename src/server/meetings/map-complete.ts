@@ -324,11 +324,13 @@ export function applyMapCompletion(doc: Y.Doc, ops: CompleteOps, o: { commented:
         continue;
       }
       const kids = childrenOf(parent);
-      const ids = Array.isArray(ro.ids) ? ro.ids : [];
-      if (ids.some((id) => !node(id))) {
+      // ids may name addCategory refs created in this run, like the parent
+      const resolved = (Array.isArray(ro.ids) ? ro.ids : []).map(resolve);
+      if (resolved.some((id) => !id)) {
         drop("reorder", parent, "unknown-id");
         continue;
       }
+      const ids = resolved as string[];
       if (!ids.length || new Set(ids).size !== ids.length || ids.some((id) => !kids.includes(id))) {
         drop("reorder", parent, "invalid");
         continue;
