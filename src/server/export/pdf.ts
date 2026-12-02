@@ -42,7 +42,9 @@ function fonts(): Fonts {
   let fallback: Font | null = null;
   try {
     if (existsSync(/*turbopackIgnore: true*/ FALLBACK_FILE)) fallback = openFont(FALLBACK_FILE);
-  } catch {
+  } catch (e) {
+    // Once per process (the result is cached): 漢字 and other non-Pretendard glyphs will be left out.
+    console.warn(`[export/pdf] fallback font ${FALLBACK_FILE} failed to load; characters Pretendard lacks are omitted`, e);
     fallback = null;
   }
   fontCache = { main, fallback };
@@ -306,8 +308,18 @@ function drawNode(doc: PDFKit.PDFDocument, n: PdfNode, fs: Fonts) {
   if (n.link) doc.link(x, y, w, h, n.link);
 }
 
-/** The whole map as a one-page vector PDF. */
-export async function mapToPdf(title: string, tree: TreeNode): Promise<Buffer> {
+// Generation is synchronous CPU work on the server process (≈1.5 s near MAX_EXPORT_NODES):
+// exports run one at a time, so parallel requests queue instead of stacking their blocks.
+let queue: Promise<unknown> = Promise.resolve();
+
+/** The whole map as a one-page vector PDF. One at a time per process (see `queue`). */
+export function mapToPdf(title: string, tree: TreeNode): Promise<Buffer> {
+  const run = queue.then(() => renderPdf(title, tree));
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+async function renderPdf(title: string, tree: TreeNode): Promise<Buffer> {
   const fs = fonts();
   const lay = pdfLayout(tree);
   const doc = new PDFDocument({ autoFirstPage: false, info: { Title: oneLine(title), Author: "STvision Mindmap" } });
@@ -317,6 +329,9 @@ export async function mapToPdf(title: string, tree: TreeNode): Promise<Buffer> {
     doc.on("end", () => resolve(Buffer.concat(chunks)));
     doc.on("error", reject);
   });
+  // The already-parsed fontkit Font is passed (PDFKit accepts any object with `layout`, see
+  // PDFFontFactory.open): fonts are parsed once per process, and measuring (`runWidth`) and
+  // drawing use the very same font object. @types/pdfkit only types string | Buffer, hence the cast.
   for (const w of [400, 500, 600, 700] as Weight[]) doc.registerFont(`p${w}`, fs.main[w] as never);
   if (fs.fallback) doc.registerFont("fallback", fs.fallback as never);
 

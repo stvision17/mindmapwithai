@@ -5,14 +5,14 @@ import { getTree } from "@/lib/mindmap/doc";
 import type { CollabHandle } from "@/server/runtime";
 import { getMapSummary } from "@/server/services/maps";
 import { currentState } from "@/server/services/versions";
-import { MAX_EXPORT_NODES, countNodes } from "./common";
+import { MAX_EXPORT_CHARS, MAX_EXPORT_NODES, countChars, countNodes } from "./common";
 import { mapToMarkdown } from "./markdown";
 import { mapToDocx } from "./docx";
 import { mapToPptx } from "./pptx";
 import { mapToHwpx } from "./hwpx";
 import { mapToPdf } from "./pdf";
 
-export { MAX_EXPORT_NODES };
+export { MAX_EXPORT_CHARS, MAX_EXPORT_NODES };
 export type ExportFormat = "md" | "docx" | "pptx" | "hwpx" | "pdf";
 
 const TYPES: Record<ExportFormat, string> = {
@@ -46,6 +46,7 @@ export async function exportMap(
   if (countNodes(tree) > MAX_EXPORT_NODES) {
     throw new AppError("VALIDATION", `노드가 ${MAX_EXPORT_NODES}개를 넘어 내보낼 수 없습니다`);
   }
+  if (countChars(tree) > MAX_EXPORT_CHARS) throw new AppError("VALIDATION", "맵 글이 너무 많아 내보낼 수 없어요");
   const title = summary.title;
   const body =
     format === "md"

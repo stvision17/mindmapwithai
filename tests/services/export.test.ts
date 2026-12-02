@@ -13,7 +13,7 @@ import { mapToDocx } from "@/server/export/docx";
 import { mapToPptx } from "@/server/export/pptx";
 import { mapToHwpx } from "@/server/export/hwpx";
 import { contentDisposition } from "@/server/export/filename";
-import { exportMap, MAX_EXPORT_NODES } from "@/server/export";
+import { exportMap, MAX_EXPORT_CHARS, MAX_EXPORT_NODES } from "@/server/export";
 import { createTestDb } from "../helpers/testDb";
 import { createProjectFor, createUser } from "../helpers/fixtures";
 
@@ -194,6 +194,25 @@ describe("exportMap service", () => {
     for (let i = 0; i < MAX_EXPORT_NODES; i++) addChild(d, root, `n${i}`);
     await db.update(map).set({ ydoc: Buffer.from(Y.encodeStateAsUpdate(d)) }).where(eq(map.id, mapId));
     await expect(exportMap(db, null, owner.id, mapId, "md")).rejects.toMatchObject({ code: "VALIDATION" });
+  });
+
+  it("caps the total text length without truncating", async () => {
+    const d = new Y.Doc();
+    const [row] = await db.select({ ydoc: map.ydoc }).from(map).where(eq(map.id, mapId));
+    Y.applyUpdate(d, row.ydoc!);
+    const root = getTree(d).id;
+    const used = () => flat(getTree(d)).reduce((s, n) => s + n.text.length + n.note.length, 0);
+    // just under the cap: still exported in full
+    const chunk = "가".repeat(9_000);
+    while (used() + chunk.length <= MAX_EXPORT_CHARS) addChild(d, root, chunk);
+    const live = { getLiveState: () => Y.encodeStateAsUpdate(d) } as never;
+    const ok = await exportMap(db, live, viewer.id, mapId, "md");
+    expect(ok.body.toString().split(chunk).length - 1).toBe(flat(getTree(d)).filter((n) => n.text === chunk).length);
+    // over the cap (via a note): rejected for every format
+    updateNode(d, root, { note: "메".repeat(MAX_EXPORT_CHARS - used() + 1) });
+    for (const f of ["md", "pdf"] as const) {
+      await expect(exportMap(db, live, viewer.id, mapId, f)).rejects.toMatchObject({ code: "VALIDATION", message: "맵 글이 너무 많아 내보낼 수 없어요" });
+    }
   });
 });
 
