@@ -275,6 +275,24 @@ describe("applyMapCompletion", () => {
     expect(node(keep2)!.get("text")).toBe("일정");
   });
 
+  it("a merge's text never overwrites a keep edited after the outline was read: merged without it, noted", () => {
+    const { doc, rootId, add, node } = setup();
+    const keep = add(rootId, "사람이 고친 글", { editedAt: 200 });
+    const ab = add(rootId, "비용");
+    const keep2 = add(rootId, "예산", { editedAt: 50 });
+    const ab2 = add(rootId, "경비");
+    const r = applyMapCompletion(
+      doc,
+      ops({ merge: [{ keep, absorb: [ab], text: "모델 글" }, { keep: keep2, absorb: [ab2], text: "예산과 경비" }] }),
+      { commented: new Set(), readAt: 100 },
+    );
+    expect(r.merged).toBe(2);
+    expect(node(ab)).toBeUndefined();
+    expect(node(keep)!.get("text")).toBe("사람이 고친 글");
+    expect(node(keep2)!.get("text")).toBe("예산과 경비");
+    expect(r.dropped).toEqual([{ op: "merge-text", id: keep, reason: "stale" }]);
+  });
+
   it("rename: only a category added or a merge keep applied in this run (a ref names a new category)", () => {
     const { doc, rootId, add, node, childrenOf } = setup();
     const human = add(rootId, "사람 가지", { editedKind: "human" });
