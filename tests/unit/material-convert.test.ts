@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import JSZip from "jszip";
-import { Document, HeadingLevel, Packer, Paragraph } from "docx";
+import { Document, HeadingLevel, ImageRun, Packer, Paragraph } from "docx";
 import PptxGenJS from "pptxgenjs";
 import {
   checkInflatedSizes, checkZipLimits, convertMaterial, CONVERT_MAX_WAITING, htmlToMarkdown, MATERIAL_BUSY_MESSAGE, materialConversionBusy,
@@ -228,6 +228,37 @@ describe("convertMaterial", () => {
     );
     styles.file("word/media/s.jpg", "<w:styles/>");
     await expect(convertMaterial("styles.docx", await styles.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: UNREADABLE });
+  });
+
+  it("docx: a rels Target hidden behind a quoted '>' cannot lead mammoth to an uncapped media entry", async () => {
+    const zip = await JSZip.loadAsync(await agendaDocx());
+    zip.file("_rels/.rels",
+      '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="r" Foo=">" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/media/doc.png"/>' +
+      "</Relationships>");
+    zip.file("word/media/doc.png",
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>숨은 글</w:t></w:r></w:p>${"<w:p/>".repeat(2_000_000)}</w:body></w:document>`);
+    const bytes = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    const started = Date.now();
+    const r = await convertMaterial("crafted.docx", bytes);
+    const elapsed = Date.now() - started;
+    expect(r.markdown).not.toContain("숨은 글");
+    expect(r.markdown).toContain("# 안건");
+    expect(elapsed).toBeLessThan(5_000);
+  }, 20_000);
+
+  it("docx: a normal document with an image still converts (images are skipped)", async () => {
+    const png = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="), (c) => c.charCodeAt(0));
+    const doc = new Document({ sections: [{ children: [
+      new Paragraph({ text: "그림 안건", heading: HeadingLevel.HEADING_1 }),
+      new Paragraph({ children: [new ImageRun({ type: "png", data: png, transformation: { width: 10, height: 10 } })] }),
+      new Paragraph("그림 뒤 문단"),
+    ] }] });
+    const r = await convertMaterial("image.docx", new Uint8Array(await Packer.toBuffer(doc)));
+    expect(r.markdown).toContain("# 그림 안건");
+    expect(r.markdown).toContain("그림 뒤 문단");
+    expect(r.markdown).not.toMatch(/<img|data:image/);
   });
 
   it("pptx: notes only from ppt/notesSlides, each notes file parsed once, within the time budget", async () => {

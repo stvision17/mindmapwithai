@@ -266,20 +266,26 @@ async function checkDocxParts(zip: JSZip): Promise<void> {
 
 async function docxToMarkdown(bytes: Uint8Array, maxChars: number): Promise<string> {
   const zip = await loadZip(bytes);
-  // mammoth builds a DOM of what it parses (gigabytes for tens of MB of XML): the parsable parts are bounded, may not
-  // hide in media, and too much text is refused before it runs (counted over every non-media part)
+  // mammoth builds a DOM of what it parses (gigabytes for tens of MB of XML). The safety boundary: mammoth only ever
+  // sees a rebuilt zip of the non-media entries, which are held to 10 MB together, however the rels are written. Too
+  // much text is refused before it runs (counted over every non-media part). checkDocxParts is an extra early refusal
+  // of parts named as media, not the boundary (its tag scan is not a full XML parser).
   checkTextParts(zip);
   await checkDocxParts(zip);
+  const textOnly = new JSZip();
   let chars = 0;
   for (const f of textParts(zip)) {
-    chars += wordTextLength(await f.async("string"));
+    const data = await f.async("uint8array");
+    textOnly.file(f.name, data, { createFolders: false });
+    chars += wordTextLength(new TextDecoder().decode(data));
     if (chars > maxChars) throw tooLong();
   }
+  const buffer = await textOnly.generateAsync({ type: "nodebuffer", compression: "STORE" });
   const { default: mammoth } = await import("mammoth");
   let html: string;
   try {
     const r = await mammoth.convertToHtml(
-      { buffer: Buffer.from(bytes) },
+      { buffer },
       {
         // images are never read (nothing is inlined as base64) and linked files never opened
         convertImage: mammoth.images.imgElement(async () => ({ src: "" })),
