@@ -1,13 +1,14 @@
+import { createHash } from "node:crypto";
 import { and, asc, count, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meeting, meetingMaterial } from "@/server/db/schema";
+import { meeting, meetingMaterial, meetingMaterialTerms } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import type { AiClient } from "@/server/ai/client";
 import { EFFORT, SYSTEM_PROMPTS } from "@/server/ai/branch";
 import { modelFor, runAiCall, type AiDeps } from "@/server/ai/service";
-import { convertMaterial } from "./material-convert";
+import { convertMaterial, MATERIAL_MAX_TOTAL_CHARS, MATERIAL_TOO_LONG_MESSAGE } from "./material-convert";
 import { getMeetingAccess } from "./service";
 import type { MaterialDto } from "./types";
 
@@ -18,7 +19,8 @@ import type { MaterialDto } from "./types";
 
 /** Per file. Next's proxy buffer (10 MB) silently truncates larger bodies, so the limit stays under it. */
 export const MATERIAL_MAX_BYTES = 9_000_000;
-export const MATERIAL_MAX_TOTAL_CHARS = 100_000;
+/** 100,000 (defined beside the converter, which refuses a single file over it early). */
+export { MATERIAL_MAX_TOTAL_CHARS };
 export const MATERIAL_MAX_FILES = 10;
 export const MATERIAL_MAX_TERMS = 50;
 
@@ -31,7 +33,7 @@ const TERMS_MAX_RETRIES = 1;
 
 const TOO_BIG_MESSAGE = "파일이 너무 커요 (최대 9MB)";
 const TOO_MANY_MESSAGE = "자료는 회의당 10개까지 올릴 수 있어요";
-const TOO_LONG_MESSAGE = "자료 글자 수가 너무 많아요 (회의당 10만 자)";
+const TOO_LONG_MESSAGE = MATERIAL_TOO_LONG_MESSAGE;
 
 /** The meeting_terms answer (constraint-free: structured outputs and the CLI's --json-schema); cleaned below. */
 export const MaterialTermsSchema = z.object({ terms: z.array(z.string()) });
@@ -150,6 +152,32 @@ export async function extractMaterialTerms(deps: AiDeps, billTo: string | null, 
 }
 
 /**
+ * Key terms of a material's text: the terms once found for the same text in this meeting (the material may since be
+ * deleted) are reused without an AI call, so uploading and deleting the same file again costs no quota. Terms the AI
+ * finds are remembered by the text's sha-256; an empty answer is not.
+ */
+async function termsFor(
+  db: DB,
+  ai: { api: AiClient | null; cli: AiClient | null },
+  meetingId: string,
+  billTo: string | null,
+  markdown: string,
+): Promise<string[]> {
+  const contentHash = createHash("sha256").update(markdown).digest("hex");
+  const key = and(eq(meetingMaterialTerms.meetingId, meetingId), eq(meetingMaterialTerms.contentHash, contentHash));
+  const [known] = await db.select({ terms: meetingMaterialTerms.terms }).from(meetingMaterialTerms).where(key).limit(1);
+  if (known?.terms.length) return known.terms;
+  const terms = await extractMaterialTerms({ db, api: ai.api, cli: ai.cli }, billTo, markdown);
+  if (terms.length) {
+    await db
+      .insert(meetingMaterialTerms)
+      .values({ meetingId, contentHash, terms })
+      .onConflictDoUpdate({ target: [meetingMaterialTerms.meetingId, meetingMaterialTerms.contentHash], set: { terms } });
+  }
+  return terms;
+}
+
+/**
  * Converts and stores one material, then fills its key terms. Manage access, any meeting status. The file count and
  * the meeting's total characters are checked under a lock on the meeting row, so parallel uploads cannot pass them.
  * Terms are extracted after the row is committed; a failure there leaves the material with no terms.
@@ -185,7 +213,7 @@ export async function addMaterial(
 
   let terms: string[] = [];
   try {
-    terms = await extractMaterialTerms({ db, api: ai.api, cli: ai.cli }, billTo, markdown);
+    terms = await termsFor(db, ai, meetingId, billTo, markdown);
   } catch (e) {
     console.error(`[meetings] ${meetingId} material terms failed`, e);
   }
