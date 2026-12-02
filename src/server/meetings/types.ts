@@ -48,3 +48,18 @@ export type DeltaResult = {
 };
 
 export type { MapDelta } from "./map-delta";
+
+/** A schedule the final pass found in the meeting (일정 검토). Approving it creates a `schedule_item`. */
+export type ScheduleCandidate = {
+  id: string;
+  title: string;
+  startDate: string;
+  endDate: string;
+  timeText?: string;
+  assignee?: string;
+  /** The transcript line (segment text) the schedule comes from, and its start time. */
+  quote: string;
+  atMs: number;
+  state: "open" | "approved" | "skipped";
+  scheduleItemId?: string;
+};

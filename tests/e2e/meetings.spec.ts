@@ -182,6 +182,26 @@ test.describe("meeting pages", () => {
     await expect(item).toContainText("직접 고침");
   });
 
+  test("schedule review: 승인 adds the item to the schedule page", async ({ page }) => {
+    test.skip(test.info().project.name !== "desktop", "one project is enough");
+    const ffmpeg = ffmpegRuns();
+    if (!ffmpeg) console.warn("[meetings.e2e] no runnable ffmpeg (FFMPEG_PATH or PATH): upload SKIPPED");
+    test.skip(!ffmpeg, "ffmpeg not available");
+    await login(page, E2E_USERS.alice);
+    const projectId = await newProject(page, "일정검토");
+    const id = await newMeeting(page, projectId, "일정 검토 회의", "upload");
+    await openMeeting(page, id);
+    await page.getByLabel("녹음 파일", { exact: true }).setInputFiles({ name: "회의.wav", mimeType: "audio/wav", buffer: wav(70) });
+    await expect(status(page)).toHaveText("완료", { timeout: 70_000 });
+    const row = page.getByTestId("schedule-candidate");
+    await expect(row).toHaveCount(1);
+    await expect(row.getByLabel("일정 제목")).toHaveValue("일정 검토 회의 · 테스트 일정");
+    await row.getByRole("button", { name: "승인", exact: true }).click();
+    await expect(row).toHaveAttribute("data-state", "approved");
+    await page.goto("/schedule");
+    await expect(page.getByText("테스트 일정").first()).toBeVisible();
+  });
+
   test("name speakers updates transcript labels and the map node", async ({ page }) => {
     test.skip(portrait(), "recording runs on desktop and tablet-landscape");
     await login(page, E2E_USERS.alice);

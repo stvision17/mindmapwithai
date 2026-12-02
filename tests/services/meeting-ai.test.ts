@@ -351,7 +351,7 @@ describe("meeting AI: reports", () => {
     const seen: Record<string, unknown>[] = [];
     const reply = async (params: Record<string, unknown>) => {
       seen.push(params);
-      return { model: params.model, stop_reason: "end_turn", parsed_output: { report: REPORT, review: [], delta: EMPTY_DELTA }, usage: {} };
+      return { model: params.model, stop_reason: "end_turn", parsed_output: { report: REPORT, review: [], delta: EMPTY_DELTA, schedules: [] }, usage: {} };
     };
     const client = createAnthropicAiClient("k", { sdk: { messages: { parse: reply, create: reply }, beta: { messages: { parse: reply } } } });
     const cases = [

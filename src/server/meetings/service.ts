@@ -9,6 +9,7 @@ import { getSetting, setSetting } from "@/server/services/settings";
 import { getRuntime } from "@/server/runtime";
 import { publish, type SegmentDto } from "./events";
 import { hasAssembledAudio, removeMeetingFiles } from "./files";
+import { canAddSchedule } from "./schedule-review";
 import { renameSpeakersInReport } from "./speakers";
 
 export type MeetingStatus =
@@ -259,8 +260,11 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
     .orderBy(asc(meetingAttendee.name));
   const [r] = await db.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
   // the meeting map is `meeting.mapId`; the report is null until the first interim or final report
-  const report = r ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review } : null;
-  return { meeting: m, attendees, access, report, segments: await transcriptOf(db, meetingId) };
+  const report = r ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review, schedules: r.schedules } : null;
+  return {
+    meeting: m, attendees, access, report, segments: await transcriptOf(db, meetingId),
+    canAddSchedule: await canAddSchedule(db, u.id, m.projectId),
+  };
 }
 
 /** The transcript shown on the meeting page: the final segments once the final pass wrote any, else the live ones. */

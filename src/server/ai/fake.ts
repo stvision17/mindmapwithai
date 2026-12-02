@@ -10,6 +10,7 @@ const EMPTY_DELTA = { add: [], rewrite: [], remove: [], flags: [] };
  * - final: a fixed report, a review with one `fix` (the first word of line 1 → "<word>(수정)") and a delta that
  *   rewrites `테스트 주제 1` to `테스트 주제 1 (정리)` (ids and `seen` from the outline in the prompt). When line 1
  *   has a speaker label (`[mm:ss 화자1]`), it also adds `<label> 발언` under the root (naming speakers renames it).
+ * - final also lists one schedule `테스트 일정` on the meeting date (the `Meeting date:` line of the prompt), line 1.
  * - the merge of a long meeting's parts: the fixed final report.
  */
 function fakeMeeting(feature: "meeting_interim" | "meeting_final", prompt: string): unknown {
@@ -34,8 +35,10 @@ function fakeMeeting(feature: "meeting_interim" | "meeting_final", prompt: strin
   const topic = lines.find((m) => m[3] === "테스트 주제 1");
   const speaker = /^1\. \[\d+:\d+ (화자\d+)\]/m.exec(prompt)?.[1];
   const root = lines[0]?.[1];
+  const meetingDay = /Meeting date: (\d{4}-\d{2}-\d{2})/.exec(prompt)?.[1];
   return {
     report,
+    schedules: first && meetingDay ? [{ title: "테스트 일정", startDate: meetingDay, line: 1 }] : [],
     review: first ? [{ kind: "fix", line: 1, original: first, suggestion: `${first}(수정)`, reason: "테스트 수정" }] : [],
     delta: {
       ...EMPTY_DELTA,

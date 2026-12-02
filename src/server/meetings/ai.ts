@@ -19,8 +19,9 @@ import { isAiOwned, MapDeltaSchema, type MapDelta } from "./map-delta";
 import { renameSpeakersInMap, writeMeetingMap } from "./map-writer";
 import { meetingSettings, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
 import { attendeeNames, mmss, renameSpeakersInReport, speakerLabel } from "./speakers";
-import type { DeltaResult, MeetingReport, ReviewItem } from "./types";
+import type { DeltaResult, MeetingReport, ReviewItem, ScheduleCandidate } from "./types";
 import { mergeReviewItems } from "./review-merge";
+import { cleanScheduleCandidates, mergeScheduleCandidates, meetingDayOf } from "./schedule-review";
 
 /**
  * Meeting AI: the interim report + live meeting map refresh (one call), and the final report + transcript review +
@@ -68,6 +69,7 @@ export const MIN_INTERIM_SPAN_MS = 30_000;
 const MAX_INTERIM_LINES = 300;
 const MAX_INTERIM_CHARS = 20_000;
 const MAX_REVIEW_ITEMS = 100;
+const MAX_SCHEDULES = 30;
 const MAX_REASON = 200;
 const EMPTY_REPORT: MeetingReport = { summary: [], decisions: [], todos: [] };
 
@@ -106,7 +108,20 @@ const WireReview = z.array(
   }),
 );
 export const InterimSchema = z.object({ report: WireReport, delta: WireDelta });
-export const FinalSchema = z.object({ report: WireReport, review: WireReview, delta: WireDelta });
+/** Optional with a default (an answer without it is fine): the dated schedules of 일정 검토. */
+const WireSchedules = z
+  .array(
+    z.object({
+      title: z.string(),
+      startDate: z.string(),
+      endDate: z.string().optional(),
+      timeText: z.string().optional(),
+      assignee: z.string().optional(),
+      line: z.number(),
+    }),
+  )
+  .default([]);
+export const FinalSchema = z.object({ report: WireReport, review: WireReview, delta: WireDelta, schedules: WireSchedules });
 export const MergeSchema = z.object({ report: WireReport });
 type WireDeltaT = z.infer<typeof WireDelta>;
 
@@ -506,6 +521,10 @@ async function runFinal(
     }) as Promise<z.infer<S>>;
 
   const review: ReviewItem[] = [];
+  const schedules: ScheduleCandidate[] = [];
+  const meetingDay = meetingDayOf(m);
+  const weekday = "일월화수목금토"[new Date(`${meetingDay}T00:00:00Z`).getUTCDay()];
+  const attendees = [...nameOf.values()];
   const partials: MeetingReport[] = [];
   let current = rep?.final ?? rep?.interim ?? null;
   for (const [k, part] of parts.entries()) {
@@ -516,7 +535,7 @@ async function runFinal(
         lines: part.map(lineOf),
         report: current,
         outline,
-        extra: [...rerunHint(outline), ...where, "The meeting is over: return the final report, the transcript review and the map delta."],
+        extra: [...rerunHint(outline), ...where, `Meeting date: ${meetingDay} (${weekday}, Asia/Seoul). Resolve relative dates against it.`, "The meeting is over: return the final report, the transcript review, the schedules and the map delta."],
       }),
       FinalSchema,
     );
@@ -524,6 +543,7 @@ async function runFinal(
     partials.push(partial);
     current = partial;
     review.push(...reviewItems(out.review, part));
+    schedules.push(...cleanScheduleCandidates(out.schedules ?? [], part, { meetingDay, attendees }));
     const delta = toDelta(out.delta);
     if (outline && !deltaEmpty(delta)) {
       await writeMeetingMap(deps, meetingId, delta, {
@@ -545,7 +565,11 @@ async function runFinal(
   }
   // the review as the carry left it (and as accepts during this pass changed it): decided items stay, fresh ones are added
   const currentReview = (await reportRow(db, meetingId))?.review ?? [];
-  await saveFinal(db, meetingId, report, mergeReviewItems(currentReview, review, MAX_REVIEW_ITEMS), hash);
+  const currentSchedules = (await reportRow(db, meetingId))?.schedules ?? [];
+  await saveFinal(
+    db, meetingId, report, mergeReviewItems(currentReview, review, MAX_REVIEW_ITEMS), hash,
+    mergeScheduleCandidates(currentSchedules, schedules, MAX_SCHEDULES),
+  );
   // the model-made report is saved: mail the creator (best-effort, never throws; keyed by the run count)
   await notifyMeetingReport(db, meetingId);
   // M-1: names saved while this pass ran (it read speakerMap at its start) reach the report and its map branches.
@@ -561,10 +585,17 @@ async function runFinal(
 /**
  * Replaces the final report and review (the attempt was counted already). The upsert's ON CONFLICT DO UPDATE takes
  * the row lock, so it waits for a running renameSpeakersInReport (select … for update) instead of racing it.
- * `hash` null keeps the stored finalHash.
+ * `hash` null keeps the stored finalHash; `schedules` undefined keeps the stored schedule candidates.
  */
-export async function saveFinal(db: DB, meetingId: string, report: MeetingReport, review: ReviewItem[], hash: string | null) {
-  const set = { final: report, review, ...(hash === null ? {} : { finalHash: hash }) };
+export async function saveFinal(
+  db: DB,
+  meetingId: string,
+  report: MeetingReport,
+  review: ReviewItem[],
+  hash: string | null,
+  schedules?: ScheduleCandidate[],
+) {
+  const set = { final: report, review, ...(hash === null ? {} : { finalHash: hash }), ...(schedules ? { schedules } : {}) };
   await db.insert(meetingReport).values({ meetingId, ...set }).onConflictDoUpdate({ target: meetingReport.meetingId, set });
 }
 
