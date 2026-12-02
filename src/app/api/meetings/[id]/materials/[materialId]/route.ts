@@ -16,6 +16,7 @@ export async function DELETE(req: Request, { params }: Ctx) {
     const { id, materialId } = await params;
     const db = getRuntime().db;
     await deleteMaterial(db, me, id, materialId);
+    getRuntime().onMaterialsChanged?.(id);
     return Response.json({ materials: await listMaterials(db, id) });
   } catch (e) {
     return errorResponse(e);

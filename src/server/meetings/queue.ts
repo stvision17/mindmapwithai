@@ -7,6 +7,7 @@ import {
   AUDIO_MISSING_MESSAGE, JOB_FAILED_MESSAGE, meetingSettings, REPORT_FAILED_MESSAGE, replaceFinalSegments,
   STT_DOWN_MESSAGE, type Meeting, type MeetingStatus,
 } from "./service";
+import { meetingHotwords } from "./materials";
 import { SttHttpError, type SttClient, type SttJobStatus } from "./stt-client";
 import { sweepAbandonedUploads } from "./upload";
 
@@ -280,7 +281,7 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
         .from(meetingAttendee)
         .where(eq(meetingAttendee.meetingId, m.id))
         .orderBy(asc(meetingAttendee.name));
-      const hotwords = attendees.map((a) => a.name.trim()).filter(Boolean);
+      const hotwords = await meetingHotwords(db, m.id);
       const { sttModel } = await meetingSettings(db);
       const request = {
         audioPath: jobFile,

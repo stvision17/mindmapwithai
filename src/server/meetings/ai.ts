@@ -17,6 +17,7 @@ import { publish } from "./events";
 import { ensureMeetingMap, meetingMapRow } from "./map";
 import { isAiOwned, MapDeltaSchema, type MapDelta } from "./map-delta";
 import { renameSpeakersInMap, writeMeetingMap } from "./map-writer";
+import { INTERIM_MATERIAL_CHARS, materialsForPrompt } from "./materials";
 import { meetingSettings, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
 import { attendeeNames, mmss, renameSpeakersInReport, speakerLabel } from "./speakers";
 import type { DeltaResult, MeetingReport, ReviewItem, ScheduleCandidate } from "./types";
@@ -205,12 +206,13 @@ async function loadOutline(deps: MeetingAiDeps, meetingId: string): Promise<stri
 }
 
 /** `outline: undefined` = the report-only (manual map mode) prompt: no `<map>`, no delta talk. null = a map-mode call without a usable map. */
-function buildPrompt(p: { lines: string[]; report: MeetingReport | null; outline: string | null | undefined; extra?: string[] }): string {
+function buildPrompt(p: { lines: string[]; report: MeetingReport | null; outline: string | null | undefined; materials?: string | null; extra?: string[] }): string {
   return [
     `<transcript>\n${p.lines.join("\n")}\n</transcript>`,
     `<report>\n${JSON.stringify(p.report ?? EMPTY_REPORT)}\n</report>`,
     ...(p.outline === undefined ? [] : [`<map>\n${p.outline ?? "(no map)"}\n</map>`]),
     ...(p.outline === null ? ["There is no meeting map: return an empty delta."] : []),
+    ...(p.materials ? [`<materials>\n${p.materials}\n</materials>`] : []),
     ...(p.extra ?? []),
   ].join("\n\n");
 }
@@ -277,6 +279,7 @@ export async function generateInterimReport(
     lines: sent.map((g, i) => `${i + 1}. [${mmss(g.startMs)}] ${oneLine(g.text)}`),
     report: rep?.interim ?? null,
     outline: manual ? undefined : outline,
+    materials: await materialsForPrompt(db, meetingId, INTERIM_MATERIAL_CHARS),
     extra: [manual ? "Return the updated report for these new lines." : "Return the updated report and a small map delta for these new lines."],
   });
   const model = await modelFor(db, "meeting_interim");

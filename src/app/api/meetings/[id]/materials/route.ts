@@ -34,6 +34,7 @@ export async function PUT(req: Request, { params }: Ctx) {
     const bytes = await readBodyLimited(req.body, declared, MATERIAL_MAX_BYTES);
     const ai = getAi();
     await addMaterial(db, { api: ai.api, cli: ai.cli }, me, id, { name, bytes });
+    getRuntime().onMaterialsChanged?.(id);
     return Response.json({ materials: await listMaterials(db, id) });
   } catch (e) {
     return errorResponse(e);

@@ -3,7 +3,7 @@ import { and, asc, count, eq, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meeting, meetingMaterial, meetingMaterialTerms } from "@/server/db/schema";
+import { meeting, meetingAttendee, meetingMaterial, meetingMaterialTerms } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import type { AiClient } from "@/server/ai/client";
 import { EFFORT, SYSTEM_PROMPTS } from "@/server/ai/branch";
@@ -25,6 +25,11 @@ export const MATERIAL_MAX_FILES = 10;
 export const MATERIAL_MAX_TERMS = 50;
 /** meeting_terms model calls per meeting (counted on `meeting.material_terms_calls`). */
 export const MATERIAL_MAX_TERMS_CALLS = 20;
+
+/** The live and final STT hotwords string (`words.join(",")`) is at most this long. */
+export const HOTWORDS_MAX_CHARS = 400;
+/** Materials in the interim prompt: at most this many characters. */
+export const INTERIM_MATERIAL_CHARS = 8_000;
 
 const MAX_NAME = 200;
 const MAX_TERM = 40;
@@ -128,6 +133,52 @@ export async function extractMaterialTerms(deps: AiDeps, billTo: string | null, 
  * a full-width `＜`), so the text cannot close the fence it is put in.
  */
 export const materialForPrompt = (text: string) => text.replace(/<(\s*\/?\s*material)/gi, "＜$1");
+
+/**
+ * STT hotwords of a meeting: attendee names first (by name), then each material's terms in upload order. Trimmed,
+ * commas removed, empty values dropped, distinct; cut so that the comma-joined string is at most HOTWORDS_MAX_CHARS
+ * (a word that does not fit is skipped, never split).
+ */
+export async function meetingHotwords(db: DB, meetingId: string): Promise<string[]> {
+  const names = await db
+    .select({ name: meetingAttendee.name })
+    .from(meetingAttendee)
+    .where(eq(meetingAttendee.meetingId, meetingId))
+    .orderBy(asc(meetingAttendee.name));
+  const terms = await db
+    .select({ terms: meetingMaterial.terms })
+    .from(meetingMaterial)
+    .where(eq(meetingMaterial.meetingId, meetingId))
+    .orderBy(asc(meetingMaterial.createdAt), asc(meetingMaterial.id));
+  const seen = new Set<string>();
+  const words: string[] = [];
+  let len = 0;
+  for (const raw of [...names.map((n) => n.name), ...terms.flatMap((t) => t.terms)]) {
+    const w = raw.replace(/,/g, "").replace(/\s+/g, " ").trim();
+    if (!w || seen.has(w)) continue;
+    const next = len + (words.length ? 1 : 0) + w.length;
+    if (next > HOTWORDS_MAX_CHARS) continue;
+    seen.add(w);
+    words.push(w);
+    len = next;
+  }
+  return words;
+}
+
+/**
+ * The meeting's materials as prompt text: each `### <name>`, a newline, then the markdown, in upload order, cut to `maxChars` from the
+ * front (characters, not UTF-16 units). Fence-safe (materialForPrompt). null when there are none.
+ */
+export async function materialsForPrompt(db: DB, meetingId: string, maxChars: number): Promise<string | null> {
+  const rows = await db
+    .select({ name: meetingMaterial.name, markdown: meetingMaterial.markdown })
+    .from(meetingMaterial)
+    .where(eq(meetingMaterial.meetingId, meetingId))
+    .orderBy(asc(meetingMaterial.createdAt), asc(meetingMaterial.id));
+  if (!rows.length) return null;
+  const text = rows.map((r) => `### ${r.name}\n${r.markdown}`).join("\n\n");
+  return materialForPrompt([...text].slice(0, maxChars).join(""));
+}
 
 /** extractMaterialTerms, plus whether a model was asked (false: nobody to bill, or AI off / out of credit / over quota). */
 async function requestTerms(deps: AiDeps, billTo: string | null, markdown: string): Promise<{ terms: string[]; called: boolean }> {

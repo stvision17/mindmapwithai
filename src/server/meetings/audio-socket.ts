@@ -4,7 +4,7 @@ import { and, count, eq, inArray, isNull, lt, max, ne, or } from "drizzle-orm";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meeting, meetingAttendee, meetingSegment, user } from "@/server/db/schema";
+import { meeting, meetingSegment, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { getMeetingAccess, meetingSettings, monthlyLimitReached, type Meeting, type MeetingStatus } from "./service";
 import { ASSEMBLY_RETRY_ERROR, acceptsAudio, liveLimits, verifyMeetingToken, type LiveLimits } from "./audio-auth";
@@ -18,6 +18,7 @@ import type { AiClient } from "@/server/ai/client";
 import { getAi } from "@/server/ai/runtime";
 import { meetingsEnabled } from "./flag";
 import { ensureMeetingMap } from "./map";
+import { meetingHotwords } from "./materials";
 import { generateInterimReport, interimPeriodMs, startInterimTimer, stopInterimTimer } from "./ai";
 
 export interface MeetingAudioDeps {
@@ -56,6 +57,8 @@ export interface MeetingAudioHandle {
   extend(u: SessionUser, meetingId: string): Promise<{ limitSec: number }>;
   /** The current `status` event for a meeting (SSE connect). */
   statusEvent(m: Meeting): MeetingEvent;
+  /** The meeting's materials changed: reload its hotwords; a recording with a live session swaps it (no audio lost). No-op otherwise. */
+  refreshHotwords(meetingId: string): Promise<void>;
   /** Closes sockets, waits for pending chunk writes; recordings stay `recording`. */
   destroy(): Promise<void>;
 }
@@ -235,7 +238,6 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       .select({ top: max(meetingSegment.seq) })
       .from(meetingSegment)
       .where(and(eq(meetingSegment.meetingId, m.id), eq(meetingSegment.kind, "live")));
-    const names = await db.select({ name: meetingAttendee.name }).from(meetingAttendee).where(eq(meetingAttendee.meetingId, m.id));
     return {
       id: m.id,
       mode,
@@ -263,7 +265,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
       queue: Promise.resolve(),
       pendingFrames: 0,
       segWrites: Promise.resolve(),
-      hotwords: names.map((n) => n.name.trim()).filter(Boolean),
+      hotwords: await meetingHotwords(db, m.id),
       sentLimit: new WeakSet(),
       sentStop: new WeakSet(),
       mapId: m.mapId,
@@ -340,8 +342,10 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
         s.segWrites = s.segWrites.then(() => saveFinals(s, segs)).catch((e) => console.error("[meeting-audio] live segment", e));
       });
       live.onClose((err) => {
-        if (s.live === live) s.live = null;
-        if (err && !s.ending && !destroyed) {
+        // a session swapped out by refreshHotwords is no longer s.live: its close is not an STT failure
+        const current = s.live === live;
+        if (current) s.live = null;
+        if (current && err && !s.ending && !destroyed) {
           console.warn(`[meeting-audio] ${s.id} live STT closed`, err.message);
           markSttDown(s).catch((e) => console.error(e));
         }
@@ -349,6 +353,28 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     } finally {
       s.liveOpening = false;
     }
+  }
+
+  /**
+   * Materials changed (upload / delete): reloads the meeting's hotwords and, when they differ and a live session is
+   * open, swaps the session on the meeting queue. Frames wait on the same queue, so no audio is lost; the old
+   * session's tail final is saved with the old offset before the new session (which resets it) opens.
+   */
+  async function refreshHotwords(meetingId: string): Promise<void> {
+    const s = states.get(meetingId);
+    if (!s || s.mode !== "recording" || !s.sttLive || destroyed) return;
+    const next = await meetingHotwords(db, meetingId);
+    await run(s, async () => {
+      if (s.mode !== "recording" || s.ending || !s.sttLive || destroyed) return;
+      if (next.join(",") === s.hotwords.join(",")) return;
+      s.hotwords = next;
+      const old = s.live;
+      if (!old) return; // not open (yet): the next openLive uses the new words
+      s.live = null; // before end(): the old session's close is not a failure (see onClose)
+      await withTimeout(old.end().catch(() => {}), LIVE_END_TIMEOUT_MS);
+      await s.segWrites;
+      await openLive(s);
+    });
   }
 
   // ── limits ──────────────────────────────────────────────────────────────────────────────
@@ -892,5 +918,5 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     await new Promise<void>((r) => wss.close(() => r()));
   }
 
-  return { handleUpgrade, extend, statusEvent, destroy };
+  return { handleUpgrade, extend, statusEvent, refreshHotwords, destroy };
 }
