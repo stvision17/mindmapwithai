@@ -161,6 +161,8 @@ export function MeetingView({
 
 
   async function requestTranscription() {
+    // R1: a re-STT replaces the text, so what was accepted or typed by hand may be lost
+    if (detail.report?.review.some((r) => r.state === "accepted" && r.suggestion) && !window.confirm("다시 받아쓰면 고친 내용 일부가 사라질 수 있어요. 계속할까요?")) return;
     setRequestError(null);
     const res = await fetch(`/api/meetings/${encodeURIComponent(id)}/transcribe`, { method: "POST" }).catch(() => null);
     if (!res?.ok) {

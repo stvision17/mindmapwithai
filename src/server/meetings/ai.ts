@@ -20,6 +20,7 @@ import { renameSpeakersInMap, writeMeetingMap } from "./map-writer";
 import { meetingSettings, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
 import { attendeeNames, mmss, renameSpeakersInReport, speakerLabel } from "./speakers";
 import type { DeltaResult, MeetingReport, ReviewItem } from "./types";
+import { mergeReviewItems } from "./review-merge";
 
 /**
  * Meeting AI: the interim report + live meeting map refresh (one call), and the final report + transcript review +
@@ -349,9 +350,13 @@ function reviewItems(w: z.infer<typeof WireReview>, part: Seg[]): ReviewItem[] {
 /**
  * Keeps the review of a report that is not regenerated (same transcript, or the cost bound) valid after the final
  * segments were replaced: each item follows its seq to the new segment id; an accepted fix is applied again to the
- * new (raw) text; an item whose words are no longer in its segment is dropped.
+ * new (raw) text (any kind: a fix, or a 🔴 or 🔵 the user edited by hand); an item whose words are no longer in its
+ * segment is dropped.
+ * Call it only when the segments were replaced by raw STT text (a real re-STT), at most once per replacement: applying
+ * a suggestion that contains its original (대시 → 대시보드) to text that already holds it would apply it twice. A run that
+ * keeps the stored segments (a materials-only re-run) must not call it.
  */
-async function carryReview(db: DB, meetingId: string, review: ReviewItem[], segs: Seg[]): Promise<void> {
+export async function carryReview(db: DB, meetingId: string, review: ReviewItem[], segs: Seg[]): Promise<void> {
   if (!review.length) return;
   const bySeq = new Map(segs.map((g) => [g.seq, g]));
   const texts = new Map<string, string>();
@@ -360,7 +365,7 @@ async function carryReview(db: DB, meetingId: string, review: ReviewItem[], segs
     const seg = typeof item.seq === "number" ? bySeq.get(item.seq) : undefined;
     if (!seg) continue;
     const text = texts.get(seg.id) ?? seg.text;
-    if (item.kind === "fix" && item.state === "accepted" && item.suggestion) {
+    if (item.state === "accepted" && item.suggestion) {
       const suggestion = item.suggestion;
       if (text.includes(item.original)) texts.set(seg.id, text.replace(item.original, () => suggestion));
       else if (!text.includes(item.suggestion)) continue;
@@ -373,16 +378,24 @@ async function carryReview(db: DB, meetingId: string, review: ReviewItem[], segs
   });
 }
 
+const finalSegments = (db: DB, meetingId: string) =>
+  db
+    .select()
+    .from(meetingSegment)
+    .where(and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, "final")))
+    .orderBy(asc(meetingSegment.seq));
+
 /**
  * The final report (queue onTranscribed; also every 「받아쓰기 요청」 re-run). Order:
  * 1. The first final pass (no final report yet) creates the meeting map when it has none: an upload meeting gets
  *    its map here. A re-run never recreates a map the user deleted.
  * 2. Same transcript as the last report (hash) → no AI call. The attempt is counted before the first model call;
- *    past MAX_FINAL_REPORTS → no AI call, `{ note: REPORT_LIMIT_MESSAGE }`. A skipped or failed run still moves the
- *    review to the new segment ids.
+ *    past MAX_FINAL_REPORTS → no AI call, `{ note: REPORT_LIMIT_MESSAGE }`. The review follows the new segment ids
+ *    (carryReview) exactly once per call: in the hash-equal path, or early on a re-run, so a skipped or failed run
+ *    has moved it too. The stored hash stays the raw transcript's, computed before the carry.
  * 3. One `meeting_final` call ({report, review, delta}) per part; each part's delta is applied (mode final, same
  *    protection rule) before the next part, which re-reads the outline. Several parts end with a merge call.
- * 4. The report and review are replaced, never appended.
+ * 4. The report is replaced; the review keeps the decided items and takes the fresh ones (mergeReviewItems).
  * An AI failure throws (the queue sets `done` + REPORT_FAILED_MESSAGE): with one part the map is untouched; with
  * several, the deltas of the parts already done stay (each was a complete, validated write).
  */
@@ -392,23 +405,23 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
   if (!m || m.deletedAt) return;
   const rep = await reportRow(db, meetingId);
   if (!rep?.final) await ensureMeetingMap(db, meetingId);
-  const segs = await db
-    .select()
-    .from(meetingSegment)
-    .where(and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, "final")))
-    .orderBy(asc(meetingSegment.seq));
+  let segs = await finalSegments(db, meetingId);
   const hash = transcriptHash(segs);
   if (rep?.final && rep.finalHash === hash) return void (await carryReview(db, meetingId, rep.review, segs));
   if (!segs.length) {
     await saveFinal(db, meetingId, EMPTY_REPORT, [], hash);
     return;
   }
+  // a re-STT replaced the segments (raw text): the review follows them now, once, before any bound or failure path
+  if (rep) {
+    await carryReview(db, meetingId, rep.review, segs);
+    segs = await finalSegments(db, meetingId);
+  }
   if (!m.createdBy) throw new AppError("AI_UNAVAILABLE", "회의를 만든 사람이 없어 보고서를 만들 수 없어요");
   // I-1: the attempt is counted before the first model call, so a final that keeps failing (boot requeue of
   // `reporting`, boot re-assembly, late chunks) still reaches the bound
   if (!(await countAttempt(db, meetingId))) {
     console.warn(`[meetings] ${meetingId} final report not regenerated: ${MAX_FINAL_REPORTS} attempts already made`);
-    if (rep) await carryReview(db, meetingId, rep.review, segs);
     return { note: REPORT_LIMIT_MESSAGE };
   }
   const progress = { answered: 0 };
@@ -417,8 +430,6 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
   } catch (e) {
     // Carry item (Task 10): an attempt that never reached a model costs nothing, so it does not use up the bound
     if (!progress.answered && isUnbilled(e)) await giveBackAttempt(db, meetingId).catch((e2) => console.error(`[meetings] ${meetingId} give back`, e2));
-    // the old report stays; its review must still follow the new segment ids
-    if (rep) await carryReview(db, meetingId, rep.review, segs).catch((e2) => console.error(`[meetings] ${meetingId} review carry`, e2));
     throw e;
   }
 }
@@ -529,7 +540,9 @@ async function runFinal(
     );
     report = cleanReport(out.report);
   }
-  await saveFinal(db, meetingId, report, review.slice(0, MAX_REVIEW_ITEMS), hash);
+  // the review as the carry left it (and as accepts during this pass changed it): decided items stay, fresh ones are added
+  const currentReview = (await reportRow(db, meetingId))?.review ?? [];
+  await saveFinal(db, meetingId, report, mergeReviewItems(currentReview, review, MAX_REVIEW_ITEMS), hash);
   // the model-made report is saved: mail the creator (best-effort, never throws; keyed by the run count)
   await notifyMeetingReport(db, meetingId);
   // M-1: names saved while this pass ran (it read speakerMap at its start) reach the report and its map branches.
@@ -545,9 +558,10 @@ async function runFinal(
 /**
  * Replaces the final report and review (the attempt was counted already). The upsert's ON CONFLICT DO UPDATE takes
  * the row lock, so it waits for a running renameSpeakersInReport (select … for update) instead of racing it.
+ * `hash` null keeps the stored finalHash.
  */
-export async function saveFinal(db: DB, meetingId: string, report: MeetingReport, review: ReviewItem[], hash: string) {
-  const set = { final: report, review, finalHash: hash };
+export async function saveFinal(db: DB, meetingId: string, report: MeetingReport, review: ReviewItem[], hash: string | null) {
+  const set = { final: report, review, ...(hash === null ? {} : { finalHash: hash }) };
   await db.insert(meetingReport).values({ meetingId, ...set }).onConflictDoUpdate({ target: meetingReport.meetingId, set });
 }
 
