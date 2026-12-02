@@ -239,7 +239,7 @@ export function MeetingView({
       mapMode={m.mapMode}
       mapGone={detail.mapGone}
       manage={manage}
-      onDetail={applyDetail}
+      onManual={() => setDetail((d) => ({ ...d, meeting: { ...d.meeting, mapMode: "manual" } }))}
       readOnly={!manage}
       me={me}
       canModerate={canModerate}

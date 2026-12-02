@@ -109,6 +109,7 @@ describe("meeting map mode", () => {
     expect(ai.calls).toHaveLength(1);
     expect(ai.calls[0].system).toBe(MEETING_INTERIM_REPORT_SYSTEM);
     expect(ai.calls[0].prompt).not.toContain("<map>");
+    expect(ai.calls[0].system).not.toContain("<map>");
     expect(ai.calls[0].maxTokens).toBe(4000);
     expect(r?.map).toBeNull();
     expect(r?.report.summary.length).toBeGreaterThan(0);
@@ -157,6 +158,7 @@ describe("meeting map mode", () => {
     expect(ai.calls[0].prompt).not.toContain("<map>");
     expect(ai.calls[0].prompt).not.toContain("empty delta");
     expect(ai.calls[0].system).toBe(MEETING_FINAL_NO_MAP_SYSTEM);
+    expect(MEETING_FINAL_NO_MAP_SYSTEM).not.toContain("<map>");
     const rep = await reportOf(db, id);
     expect(rep.final?.summary.length).toBeGreaterThan(0);
     expect(rep.review.length).toBeGreaterThan(0);
@@ -189,6 +191,13 @@ describe("meeting map mode", () => {
     const d = await getMeetingDetail(db, owner, id);
     expect(d.mapGone).toBe(true);
     expect(d.meeting.mapMode).toBe("auto");
+  });
+
+  it("a meeting whose map was never created answers with its own message", async () => {
+    const id = await newMeeting(db, owner, projectId, { status: "recording" });
+    await expect(setManualMapMode(db, owner, id)).rejects.toMatchObject({
+      code: "CONFLICT", message: "회의 맵이 아직 없어서 직접 정리로 바꿀 수 없어요",
+    });
   });
 
   it("viewer cannot switch; done or upload meeting cannot switch; already manual is a no-op", async () => {
