@@ -121,6 +121,12 @@ export function createFakeAiClient(): AiClient {
         case "meeting_final":
           answer = fakeMeeting(req.feature, req.prompt);
           break;
+        case "meeting_terms": {
+          // the first 5 distinct word tokens (2+ letters or digits) of the <material> block
+          const material = /<material>([\s\S]*?)<\/material>/.exec(req.prompt)?.[1] ?? "";
+          answer = { terms: [...new Set(material.split(/\s+/).filter((t) => /^[A-Za-z0-9가-힣]{2,}$/.test(t)))].slice(0, 5) };
+          break;
+        }
         default:
           answer = { ok: true };
       }

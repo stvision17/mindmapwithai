@@ -266,6 +266,20 @@ export const meetingReport = pgTable("meeting_report", {
   updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
 });
 
+/** Meeting materials (자료): only the converted markdown is kept, never the uploaded file. */
+export const meetingMaterial = pgTable("meeting_material", {
+  id: id(),
+  meetingId: text("meeting_id").notNull().references(() => meeting.id, { onDelete: "cascade" }),
+  /** The uploaded file name. */
+  name: text("name").notNull(),
+  format: text("format", { enum: ["md", "txt", "docx", "pptx"] }).notNull(),
+  markdown: text("markdown").notNull(),
+  /** Key terms the AI found (meeting_terms); empty when AI was off or out of credit. */
+  terms: jsonb("terms").$type<string[]>().default([]).notNull(),
+  uploadedBy: text("uploaded_by").references(() => user.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [index("meeting_material_meeting_idx").on(t.meetingId)]);
+
 // ---- Personal API tokens (Claude CLI / MCP) ----
 export const apiToken = pgTable("api_token", {
   id: id(),

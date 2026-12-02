@@ -1,0 +1,198 @@
+import { and, asc, count, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+import type { DB } from "@/server/db/client";
+import type { SessionUser } from "@/server/auth/session";
+import { meeting, meetingMaterial } from "@/server/db/schema";
+import { AppError } from "@/server/errors";
+import type { AiClient } from "@/server/ai/client";
+import { EFFORT, SYSTEM_PROMPTS } from "@/server/ai/branch";
+import { modelFor, runAiCall, type AiDeps } from "@/server/ai/service";
+import { convertMaterial } from "./material-convert";
+import { getMeetingAccess } from "./service";
+import type { MaterialDto } from "./types";
+
+/**
+ * Meeting materials (spec 5.2): files people upload to a meeting, kept as converted markdown only. Manage access, any
+ * meeting status. Key terms (meeting_terms) are extracted once on upload and billed to the meeting creator (R5).
+ */
+
+/** Per file. Next's proxy buffer (10 MB) silently truncates larger bodies, so the limit stays under it. */
+export const MATERIAL_MAX_BYTES = 9_000_000;
+export const MATERIAL_MAX_TOTAL_CHARS = 100_000;
+export const MATERIAL_MAX_FILES = 10;
+export const MATERIAL_MAX_TERMS = 50;
+
+const MAX_NAME = 200;
+const MAX_TERM = 40;
+const TERMS_INPUT_CHARS = 30_000;
+
+const TOO_BIG_MESSAGE = "파일이 너무 커요 (최대 9MB)";
+const TOO_MANY_MESSAGE = "자료는 회의당 10개까지 올릴 수 있어요";
+const TOO_LONG_MESSAGE = "자료 글자 수가 너무 많아요 (회의당 10만 자)";
+
+/** The meeting_terms answer (constraint-free: structured outputs and the CLI's --json-schema); cleaned below. */
+export const MaterialTermsSchema = z.object({ terms: z.array(z.string()) });
+
+/**
+ * Reads a request body into memory, never past `max`: a declared length over `max` is refused before reading, and
+ * reading stops (the stream is cancelled) as soon as the bytes pass `max`, whatever was declared.
+ */
+export async function readBodyLimited(body: ReadableStream<Uint8Array> | null, declared: number | null, max: number): Promise<Uint8Array> {
+  if (declared !== null && declared > max) throw new AppError("VALIDATION", TOO_BIG_MESSAGE);
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      throw new AppError("VALIDATION", TOO_BIG_MESSAGE);
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
+/** The file's own name (no folders), without control characters, at most 200 characters (the extension kept). */
+function cleanName(name: string): string {
+  const base = (name.split(/[\\/]/).pop() ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  const ext = /\.[A-Za-z0-9]{1,10}$/.exec(base)?.[0] ?? "";
+  const stem = [...base.slice(0, base.length - ext.length)].slice(0, MAX_NAME - ext.length).join("");
+  return stem + ext;
+}
+
+const chars = (s: string) => [...s].length;
+
+/** Checks manage access to the meeting (any status). */
+async function requireManage(db: DB, u: SessionUser, meetingId: string) {
+  const { meeting: m, access } = await getMeetingAccess(db, u, meetingId);
+  if (access !== "manage") throw new AppError("FORBIDDEN", "자료를 올리거나 지울 권한이 없습니다");
+  return m;
+}
+
+/** Throws FORBIDDEN / NOT_FOUND before an upload body is read. */
+export async function checkMaterialUpload(db: DB, u: SessionUser, meetingId: string): Promise<void> {
+  await requireManage(db, u, meetingId);
+}
+
+const materialCols = {
+  id: meetingMaterial.id,
+  name: meetingMaterial.name,
+  format: meetingMaterial.format,
+  chars: sql<number>`char_length(${meetingMaterial.markdown})`.mapWith(Number),
+  terms: meetingMaterial.terms,
+  createdAt: meetingMaterial.createdAt,
+};
+const toDto = (r: { id: string; name: string; format: MaterialDto["format"]; chars: number; terms: string[]; createdAt: Date }): MaterialDto => ({
+  ...r,
+  createdAt: r.createdAt.toISOString(),
+});
+
+/** The meeting's materials, oldest first, without their markdown. */
+export async function listMaterials(db: DB, meetingId: string): Promise<MaterialDto[]> {
+  const rows = await db
+    .select(materialCols)
+    .from(meetingMaterial)
+    .where(eq(meetingMaterial.meetingId, meetingId))
+    .orderBy(asc(meetingMaterial.createdAt), asc(meetingMaterial.id));
+  return rows.map(toDto);
+}
+
+/**
+ * Key terms of one material (feature meeting_terms, billed to `billTo`). [] when there is nobody to bill or AI is
+ * off, out of credit, over the limit or failing (R5). Terms are trimmed, comma-free, at most 40 characters, distinct,
+ * at most 50.
+ */
+export async function extractMaterialTerms(deps: AiDeps, billTo: string | null, markdown: string): Promise<string[]> {
+  if (!billTo) return [];
+  const model = await modelFor(deps.db, "meeting_terms");
+  let out: z.infer<typeof MaterialTermsSchema>;
+  try {
+    out = await runAiCall(deps, billTo, "meeting_terms", (ai) =>
+      ai.generate({
+        feature: "meeting_terms",
+        model,
+        effort: EFFORT.meeting_terms,
+        system: SYSTEM_PROMPTS.meeting_terms,
+        prompt: `<material>\n${[...markdown].slice(0, TERMS_INPUT_CHARS).join("")}\n</material>\n\nList the key terms.`,
+        schema: MaterialTermsSchema,
+        maxTokens: 2000,
+      }),
+    );
+  } catch (e) {
+    if (e instanceof AppError && ["AI_EXHAUSTED", "AI_LIMIT", "AI_UNAVAILABLE", "AI_FAILED"].includes(e.code)) return [];
+    throw e;
+  }
+  const seen = new Set<string>();
+  const terms: string[] = [];
+  for (const raw of out.terms) {
+    const t = [...raw.replace(/[,\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim()].slice(0, MAX_TERM).join("").trim();
+    if (!t || seen.has(t)) continue;
+    seen.add(t);
+    terms.push(t);
+    if (terms.length === MATERIAL_MAX_TERMS) break;
+  }
+  return terms;
+}
+
+/**
+ * Converts and stores one material, then fills its key terms. Manage access, any meeting status. The file count and
+ * the meeting's total characters are checked under a lock on the meeting row, so parallel uploads cannot pass them.
+ * Terms are extracted after the row is committed; a failure there leaves the material with no terms.
+ */
+export async function addMaterial(
+  db: DB,
+  ai: { api: AiClient | null; cli: AiClient | null },
+  u: SessionUser,
+  meetingId: string,
+  file: { name: string; bytes: Uint8Array },
+): Promise<MaterialDto> {
+  await requireManage(db, u, meetingId);
+  const name = cleanName(file.name);
+  const countOf = async (q: Pick<DB, "select">) =>
+    (await q.select({ n: count() }).from(meetingMaterial).where(eq(meetingMaterial.meetingId, meetingId)))[0].n;
+  if ((await countOf(db)) >= MATERIAL_MAX_FILES) throw new AppError("VALIDATION", TOO_MANY_MESSAGE);
+  const { format, markdown } = await convertMaterial(name, file.bytes);
+  if (chars(markdown) > MATERIAL_MAX_TOTAL_CHARS) throw new AppError("VALIDATION", TOO_LONG_MESSAGE);
+
+  const { row, billTo } = await db.transaction(async (tx) => {
+    const [m] = await tx.select({ createdBy: meeting.createdBy }).from(meeting).where(eq(meeting.id, meetingId)).limit(1).for("update");
+    if (!m) throw new AppError("NOT_FOUND", "회의를 찾을 수 없습니다");
+    if ((await countOf(tx)) >= MATERIAL_MAX_FILES) throw new AppError("VALIDATION", TOO_MANY_MESSAGE);
+    const [{ total }] = await tx
+      .select({ total: sql<number>`coalesce(sum(char_length(${meetingMaterial.markdown})), 0)`.mapWith(Number) })
+      .from(meetingMaterial)
+      .where(eq(meetingMaterial.meetingId, meetingId));
+    if (total + chars(markdown) > MATERIAL_MAX_TOTAL_CHARS) throw new AppError("VALIDATION", TOO_LONG_MESSAGE);
+    const [r] = await tx.insert(meetingMaterial).values({ meetingId, name, format, markdown, uploadedBy: u.id }).returning();
+    return { row: r, billTo: m.createdBy };
+  });
+
+  let terms: string[] = [];
+  try {
+    terms = await extractMaterialTerms({ db, api: ai.api, cli: ai.cli }, billTo, markdown);
+  } catch (e) {
+    console.error(`[meetings] ${meetingId} material terms failed`, e);
+  }
+  if (terms.length) await db.update(meetingMaterial).set({ terms }).where(eq(meetingMaterial.id, row.id));
+  return toDto({ id: row.id, name: row.name, format: row.format, chars: chars(markdown), terms, createdAt: row.createdAt });
+}
+
+/** Removes one material of the meeting (manage access, any status). */
+export async function deleteMaterial(db: DB, u: SessionUser, meetingId: string, materialId: string): Promise<void> {
+  await requireManage(db, u, meetingId);
+  const r = await db
+    .delete(meetingMaterial)
+    .where(and(eq(meetingMaterial.id, materialId), eq(meetingMaterial.meetingId, meetingId)))
+    .returning({ id: meetingMaterial.id });
+  if (!r.length) throw new AppError("NOT_FOUND", "자료를 찾을 수 없어요");
+}
