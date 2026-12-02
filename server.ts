@@ -14,7 +14,7 @@ import { sttClientFromEnv } from "./src/server/meetings/stt-client";
 import { meetingsEnabled } from "./src/server/meetings/flag";
 import { getAi } from "./src/server/ai/runtime";
 import { applyClientIp, describeTrustedProxies } from "./src/server/clientIp";
-import { createGracefulShutdown } from "./src/server/shutdown";
+import { createGracefulShutdown, shutdownOnStdinEnd } from "./src/server/shutdown";
 import { createKeyedQueue, createMcpHandler, isMcpRequest } from "./src/server/mcp/handler";
 import { generateFinalReport } from "./src/server/meetings/ai";
 import { renameSpeakersInMap } from "./src/server/meetings/map-writer";
@@ -158,4 +158,6 @@ app.prepare().then(() => {
   });
   // SIGBREAK = Ctrl+Break on Windows; SIGINT covers Ctrl+C there too; SIGHUP = console window closed.
   for (const sig of ["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"] as const) process.on(sig, () => void shutdown(sig));
+  // the tray (ServerTray) closes our stdin to stop us; see shutdownOnStdinEnd
+  if (shutdownOnStdinEnd(process.env, process.stdin, shutdown)) console.log("> stops when stdin closes (tray)");
 });

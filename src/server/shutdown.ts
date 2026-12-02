@@ -88,3 +88,24 @@ export function createGracefulShutdown(deps: ShutdownDeps): (signal: string) => 
     return running;
   };
 }
+
+/**
+ * Launcher stop channel: the Windows tray (ServerTray) starts this server with a pipe on stdin and
+ * no console, so it cannot send Ctrl+C. Closing that pipe means "shut down gracefully". Only when
+ * SHUTDOWN_ON_STDIN_END=1 (set by the tray alone): under other launchers stdin may be NUL or a
+ * terminal, and NUL would end at once.
+ */
+export function shutdownOnStdinEnd(
+  env: Record<string, string | undefined>,
+  stdin: NodeJS.ReadableStream,
+  shutdown: (signal: string) => unknown,
+): boolean {
+  if (env.SHUTDOWN_ON_STDIN_END !== "1") return false;
+  const stop = () => void shutdown("stdin closed");
+  stdin.once("end", stop);
+  stdin.once("close", stop);
+  stdin.on("error", stop);
+  stdin.on("data", () => {}); // discard input; flowing mode lets "end" fire
+  stdin.resume();
+  return true;
+}
