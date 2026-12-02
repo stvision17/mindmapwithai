@@ -367,8 +367,11 @@ export async function carryReview(db: DB, meetingId: string, review: ReviewItem[
     const text = texts.get(seg.id) ?? seg.text;
     if (item.state === "accepted" && item.suggestion) {
       const suggestion = item.suggestion;
-      if (text.includes(item.original)) texts.set(seg.id, text.replace(item.original, () => suggestion));
-      else if (!text.includes(item.suggestion)) continue;
+      // already holding the suggestion (대시 → 대시보드 over 대시보드): never replace again
+      if (text.includes(suggestion)) {
+        /* applied already */
+      } else if (text.includes(item.original)) texts.set(seg.id, text.replace(item.original, () => suggestion));
+      else continue;
     } else if (!text.includes(item.original)) continue;
     kept.push({ ...item, segmentId: seg.id });
   }

@@ -30,7 +30,7 @@ export async function applyReview(
   const typed = action === "edit" ? (typeof text === "string" ? text.trim() : "") : "";
   if (action === "edit" && (!typed || typed.length > MAX_EDIT_CHARS)) throw new AppError("VALIDATION", EDIT_MESSAGE);
   await db.transaction(async (tx) => {
-    const [rep] = await tx.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
+    const [rep] = await tx.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1).for("update");
     const review: ReviewItem[] = rep?.review ?? [];
     const k = review.findIndex((r) => r.id === itemId);
     if (k < 0) throw new AppError("NOT_FOUND", "검토 항목을 찾을 수 없습니다");
