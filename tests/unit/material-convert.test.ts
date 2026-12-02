@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import JSZip from "jszip";
-import { Document, HeadingLevel, ImageRun, Packer, Paragraph } from "docx";
+import { Document, FootnoteReferenceRun, HeadingLevel, ImageRun, Packer, Paragraph, TextRun } from "docx";
 import PptxGenJS from "pptxgenjs";
 import {
   checkInflatedSizes, checkZipLimits, convertMaterial, CONVERT_MAX_WAITING, htmlToMarkdown, MATERIAL_BUSY_MESSAGE, materialConversionBusy,
@@ -259,6 +259,53 @@ describe("convertMaterial", () => {
     expect(r.markdown).toContain("# 그림 안건");
     expect(r.markdown).toContain("그림 뒤 문단");
     expect(r.markdown).not.toMatch(/<img|data:image/);
+  });
+
+  async function footnoteDocx(note: string, refs: number): Promise<Uint8Array> {
+    const doc = new Document({
+      footnotes: { 1: { children: [new Paragraph(note)] } },
+      sections: [{ children: [
+        new Paragraph({ text: "각주 안건", heading: HeadingLevel.HEADING_1 }),
+        new Paragraph({ children: [new TextRun("본문 문장"), ...Array.from({ length: refs }, () => new FootnoteReferenceRun(1))] }),
+      ] }],
+    });
+    return new Uint8Array(await Packer.toBuffer(doc));
+  }
+
+  it("docx: one long footnote referenced thousands of times is not expanded by mammoth", async () => {
+    const bytes = await footnoteDocx("가".repeat(90_000), 2_000);
+    const started = Date.now();
+    const r = await convertMaterial("footnotes.docx", bytes);
+    expect(r.markdown.length).toBeLessThan(1_000);
+    expect(r.markdown).toContain("# 각주 안건");
+    expect(r.markdown).not.toContain("가가가");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  }, 20_000);
+
+  it("docx: a note relationship redirected to another part still brings no note text", async () => {
+    const zip = await JSZip.loadAsync(await footnoteDocx("숨은 각주", 3));
+    const notes = await zip.file("word/footnotes.xml")!.async("string");
+    zip.remove("word/footnotes.xml");
+    zip.file("word/fn.xml", notes);
+    const rels = await zip.file("word/_rels/document.xml.rels")!.async("string");
+    expect(rels).toContain('Target="footnotes.xml"');
+    zip.file("word/_rels/document.xml.rels", rels.replace('Target="footnotes.xml"', 'Target="fn.xml"'));
+    const r = await convertMaterial("fn.docx", await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }));
+    expect(r.markdown).toContain("본문 문장");
+    expect(r.markdown).not.toContain("숨은 각주");
+  });
+
+  it("docx: a reference the stripper cannot read is refused, not trusted", async () => {
+    const zip = await JSZip.loadAsync(await footnoteDocx("각주", 1));
+    const doc = await zip.file("word/document.xml")!.async("string");
+    zip.file("word/document.xml", doc.replace(/<w:footnoteReference /, "<w:footnoteReference\u0001 "));
+    await expect(convertMaterial("odd.docx", await zip.generateAsync({ type: "uint8array" }))).rejects.toMatchObject({ message: UNREADABLE });
+  });
+
+  it("docx: a normal document with a footnote converts its body", async () => {
+    const r = await convertMaterial("note.docx", await footnoteDocx("참고 자료 출처", 1));
+    expect(r.markdown).toContain("# 각주 안건");
+    expect(r.markdown).toContain("본문 문장");
   });
 
   it("pptx: notes only from ppt/notesSlides, each notes file parsed once, within the time budget", async () => {
