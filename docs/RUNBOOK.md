@@ -111,6 +111,15 @@ cd E:\webServer\StvisionMindmap
 - **종료는 `start-prod.cmd`를 실행한 그 창에서 Ctrl+C (또는 Ctrl+Break)** — `> shutdown complete`가 보여야 정상이다. 서버는 새 접속을 받지 않고, 실시간 편집 중 아직 저장되지 않은 내용(최대 약 2~10초분)을 DB에 저장한 뒤 DB 연결을 닫고 `> shutdown complete`를 출력하고 끝난다. 8초 안에 끝나지 않으면 강제 종료한다(종료 코드 1, 로그에 `forcing exit`).
 - 콘솔 **창 닫기(X)** 도 같은 저장 절차를 시도한다(SIGHUP). 다만 Windows가 약 10초 뒤 프로세스를 강제로 끝내므로 Ctrl+C가 더 안전하다.
 - 작업 관리자 "작업 끝내기"·`taskkill /F`는 신호 없이 즉시 죽이므로 저장 대기분을 잃을 수 있다.
+
+**운영 PC의 기본 실행 방식 (2026-12-02부터): 「서버 관리」 트레이 (ServerTray)**
+- `E:\webServer\ServerTray\ServerTray.exe`(작업 스케줄러 `STvision-ServerTray`, **로그인할 때** `--autostart`로 실행)가 다른 웹 서버들과 함께 `마인드맵 STT`(9095)와 `마인드맵`(9094)을 창 없이 띄운다. `servers.json` 순서대로 켜므로 STT가 먼저다. 켤 때 최대 180초까지 health를 기다린다.
+- 트레이 아이콘 → `마인드맵` → 켜기/끄기, 또는 명령으로 `E:\webServer\ServerTray\ServerTray.exe --control stop mindmap` (`start`, `stt`도 같은 형식).
+- 트레이가 끌 때는 서버의 표준 입력을 닫는다. 서버는 `SHUTDOWN_ON_STDIN_END=1`(트레이만 설정)일 때 이것을 Ctrl+C와 같은 저장 종료로 처리한다. 20초 안에 안 끝나면 트레이가 강제 종료하고 로그에 `[tray] no exit within 20s`를 남긴다.
+- 로그: `E:\webServer\ServerTray\logs\mindmap.log`, `stt.log` (**켤 때마다 새로 쓴다** — 종료 확인은 다시 켜기 전에 본다).
+- 트레이가 띄운 서버가 있으면 `start-prod.cmd`·`start-stt.cmd`를 따로 실행하지 않는다(포트 충돌). 반대로 터미널로 띄운 서버가 포트를 잡고 있으면 트레이는 「포트 사용 중」으로 보이고 켜지 못한다.
+- 원격(Claude 앱)에서 다시 켤 때는 `--control start`를 앱 터미널에서 실행하지 않는다(앱 종료와 함께 꺼질 수 있다). 트레이 UI 프로세스(`--autostart`)만 끝내고 `Start-ScheduledTask STvision-ServerTray`로 다시 띄우면, 꺼져 있는 자동 실행 서버를 트레이가 켠다(다른 서버의 `--serve` 프로세스는 건드리지 않는다).
+- PC 전원만 켜고 로그인하지 않으면 서버는 뜨지 않는다.
 - DB가 잠깐 끊겨도(DB 재시작·네트워크 순단) 서버는 죽지 않는다. 로그에 `[db] idle client error`가 남고 다음 요청부터 다시 연결한다.
 
 ## 5. ServerTray 등록 (제안 — 사용자 승인 후 별도 작업)
@@ -215,13 +224,14 @@ Remove-Item Env:NEXT_DIST_DIR                        # 꼭 지운다 (start-prod
 git status --short                                   # 출력 없어야 한다 (tsconfig.json 등이 바뀌면 git checkout -- <파일>)
 # 2) 되돌리기용으로 지금 빌드를 .next-old에 복사 (서버가 돌아도 된다)
 robocopy .next .next-old /MIR /XD cache /NFL /NDL /NJH /NP
-# 3) 서버 창에서 Ctrl+C → "> shutdown complete"가 보일 때까지 기다린다
+# 3) 웹 서버 끄기: E:\webServer\ServerTray\ServerTray.exe --control stop mindmap
+#    → logs\mindmap.log 끝에 "> shutdown complete" 확인 (터미널로 띄운 경우: 그 창에서 Ctrl+C)
 # 4) 바꿔 끼우기: .next-staging 내용으로 .next를 맞춘다 (cache 폴더는 그대로 둔다)
 robocopy .next-staging .next /MIR /XD cache /NFL /NDL /NJH /NP
 Get-Content .next\BUILD_ID, .next-staging\BUILD_ID   # 두 줄이 같아야 한다
 # 5) 마이그레이션 → 시작
 npm.cmd run db:migrate:prod
-.\start-prod.cmd
+# 시작: 트레이 아이콘 → 마인드맵 → 켜기 (원격이면 4장 트레이 설명의 Start-ScheduledTask 방법)
 ```
 
 - `next.config.ts`는 `distDir: process.env.NEXT_DIST_DIR || ".next"`이다. 빌드할 때만 `.next-staging`을 쓰고, **운영 서버는 언제나 `.next`에서 뜬다**(`start-prod.cmd`는 `NEXT_DIST_DIR`을 비운 뒤 시작하고, `.env.prod`에는 `NEXT_DIST_DIR`을 넣지 않는다). 빌드 결과에는 빌드 때 폴더 이름이 박혀 있지만(라우트 모듈의 `distDir:".next-staging"`, `required-server-files.json`), 다른 이름 폴더로 옮겨 띄워도 페이지·API·실시간 편집·AI가 정상 동작하는 것을 확인했다(2A 최종 점검: `.next-staging` 빌드를 다른 폴더에 복사해 `NEXT_DIST_DIR`로 띄움).
@@ -371,6 +381,7 @@ npm.cmd run build
 1. 터미널 탭 `mindmap stt`: `.\stt\start-stt.cmd`. `torch ... cuda True`, `Uvicorn running on http://127.0.0.1:9095`가 보이면 다음으로 간다.
 2. 터미널 탭 `mindmap prod`: `.\start-prod.cmd`. `/api/health`가 `{"ok":true,"stt":true}`여야 한다.
 - 끌 때는 반대 순서다. 웹 서버를 Ctrl+C로 끄고 `shutdown complete`를 확인한 뒤 STT를 끈다. PC를 재부팅했으면 두 탭을 위 순서로 다시 띄운다(자동 시작은 아직 없음).
+- **2026-12-02부터는 위 두 탭 대신 「서버 관리」 트레이가 같은 순서로 띄운다**(로그인 시 자동 실행, 4장 트레이 설명).
 - `.env.prod`에 `STT_SECRET`(자동 생성)과 `MEETINGS_ENABLED=1`이 들어 있다. 회의록을 끌 때는 `MEETINGS_ENABLED` 줄을 지우고 웹 서버를 다시 시작한다.
 
 **시험 결과**: 별도 시험 서버(포트 9096, 임시 Postgres, 실제 STT·실제 AI)에서 확인한 뒤 운영을 켰다.
