@@ -25,6 +25,9 @@ export const MATERIAL_MAX_TERMS = 50;
 const MAX_NAME = 200;
 const MAX_TERM = 40;
 const TERMS_INPUT_CHARS = 30_000;
+/** The terms call runs inside the upload request (the row is already saved): short timeout, one retry. */
+const TERMS_TIMEOUT_MS = 30_000;
+const TERMS_MAX_RETRIES = 1;
 
 const TOO_BIG_MESSAGE = "파일이 너무 커요 (최대 9MB)";
 const TOO_MANY_MESSAGE = "자료는 회의당 10개까지 올릴 수 있어요";
@@ -126,6 +129,8 @@ export async function extractMaterialTerms(deps: AiDeps, billTo: string | null, 
         prompt: `<material>\n${[...markdown].slice(0, TERMS_INPUT_CHARS).join("")}\n</material>\n\nList the key terms.`,
         schema: MaterialTermsSchema,
         maxTokens: 2000,
+        timeoutMs: TERMS_TIMEOUT_MS,
+        maxRetries: TERMS_MAX_RETRIES,
       }),
     );
   } catch (e) {
@@ -162,7 +167,8 @@ export async function addMaterial(
     (await q.select({ n: count() }).from(meetingMaterial).where(eq(meetingMaterial.meetingId, meetingId)))[0].n;
   if ((await countOf(db)) >= MATERIAL_MAX_FILES) throw new AppError("VALIDATION", TOO_MANY_MESSAGE);
   const { format, markdown } = await convertMaterial(name, file.bytes);
-  if (chars(markdown) > MATERIAL_MAX_TOTAL_CHARS) throw new AppError("VALIDATION", TOO_LONG_MESSAGE);
+  // a UTF-16 length over twice the limit is over it in code points too (checked before spreading a huge string)
+  if (markdown.length > 2 * MATERIAL_MAX_TOTAL_CHARS || chars(markdown) > MATERIAL_MAX_TOTAL_CHARS) throw new AppError("VALIDATION", TOO_LONG_MESSAGE);
 
   const { row, billTo } = await db.transaction(async (tx) => {
     const [m] = await tx.select({ createdBy: meeting.createdBy }).from(meeting).where(eq(meeting.id, meetingId)).limit(1).for("update");
