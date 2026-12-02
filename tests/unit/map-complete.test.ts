@@ -80,11 +80,12 @@ describe("applyMapCompletion", () => {
     expect(nodes.has(absorb)).toBe(true);
   });
 
-  it("root, cycle, unknown id, stale rename are dropped individually", () => {
+  it("root, cycle, unknown id, a rename of a node that is no category or merge keep are dropped individually", () => {
     const { doc, rootId, add, node } = setup();
     const a = add(rootId, "가");
     const b = add(a, "나");
     const c = add(rootId, "다");
+    const d = add(rootId, "라");
     const r = applyMapCompletion(
       doc,
       ops({
@@ -94,8 +95,9 @@ describe("applyMapCompletion", () => {
           { id: "nope", parent: rootId },
           { id: c, parent: a },
         ],
+        merge: [{ keep: c, absorb: [d] }],
         rename: [
-          { id: b, seen: "옛 글", text: "새 글" },
+          { id: b, seen: "나", text: "새 글" },
           { id: c, seen: " 다 ", text: "다 (정리)" },
         ],
       }),
@@ -110,7 +112,7 @@ describe("applyMapCompletion", () => {
       { op: "move", id: rootId, reason: "root" },
       { op: "move", id: a, reason: "cycle" },
       { op: "move", id: "nope", reason: "unknown-id" },
-      { op: "rename", id: b, reason: "stale" },
+      { op: "rename", id: b, reason: "invalid" },
     ]);
   });
 
@@ -141,6 +143,7 @@ describe("applyMapCompletion", () => {
   it("rename and merge text keep the red flag", () => {
     const { doc, rootId, add, node } = setup();
     const a = add(rootId, "가", { [FLAG_KEY]: { reason: "확인" } });
+    const a2 = add(rootId, "가2");
     const k = add(rootId, "나", { [FLAG_KEY]: { reason: "숫자" } });
     const ab = add(rootId, "다");
     const written: string[] = [];
@@ -149,9 +152,13 @@ describe("applyMapCompletion", () => {
       for (const e of events) if (e.path.length === 1) for (const key of e.changes.keys.keys()) written.push(`${e.path[0]}:${key}`);
     };
     nodes.observeDeep(observer);
-    applyMapCompletion(doc, ops({ merge: [{ keep: k, absorb: [ab], text: "나다" }], rename: [{ id: a, seen: "가", text: "가가" }] }), {
-      commented: new Set(),
-    });
+    const r = applyMapCompletion(
+      doc,
+      ops({ merge: [{ keep: k, absorb: [ab], text: "나다" }, { keep: a, absorb: [a2] }], rename: [{ id: a, seen: "가", text: "가가" }] }),
+      { commented: new Set() },
+    );
+    expect(r).toMatchObject({ merged: 2, renamed: 1, dropped: [] });
+    expect(node(a)!.get("text")).toBe("가가");
     nodes.unobserveDeep(observer);
     expect(node(a)!.get(FLAG_KEY)).toEqual({ reason: "확인" });
     expect(node(k)!.get(FLAG_KEY)).toEqual({ reason: "숫자" });
@@ -187,6 +194,105 @@ describe("applyMapCompletion", () => {
     expect(kids).toHaveLength(3);
     expect(kids.slice(1)).toEqual([b, a]);
     expect(kids[0]).not.toBe("c1");
+  });
+
+  it("merge drops an absorb node with a note, link, image or check state (has-content); nothing is deleted", () => {
+    const { doc, rootId, add, node } = setup();
+    const keep = add(rootId, "예산");
+    const cases: Record<string, unknown>[] = [{ note: "메모" }, { link: "https://example.com" }, { imageUrl: "/img/1.png" }, { checked: false }];
+    const ids = cases.map((extra, i) => add(rootId, `비용 ${i}`, { note: "", link: null, imageUrl: null, checked: null, ...extra }));
+    const plain = add(rootId, "빈 가지", { note: "  ", link: null, imageUrl: null, checked: null });
+    const r = applyMapCompletion(doc, ops({ merge: [...ids.map((id) => ({ keep, absorb: [id] })), { keep, absorb: [plain] }] }), {
+      commented: new Set(),
+    });
+    expect(r.dropped).toEqual(ids.map((id) => ({ op: "merge", id, reason: "has-content" })));
+    for (const id of ids) expect(node(id)).toBeDefined();
+    expect(r.merged).toBe(1);
+    expect(node(plain)).toBeUndefined();
+  });
+
+  it("merge: more than 5 absorbs is invalid; each absorbed node counts toward the op cap", () => {
+    const { doc, rootId, add, node } = setup();
+    const six = Array.from({ length: 6 }, (_, i) => add(rootId, `여섯 ${i}`));
+    const keepA = add(rootId, "큰 갈래");
+    const keepB = add(rootId, "작은 갈래");
+    const five = Array.from({ length: 5 }, (_, i) => add(rootId, `다섯 ${i}`));
+    const four = Array.from({ length: 4 }, (_, i) => add(rootId, `넷 ${i}`));
+    const movers = Array.from({ length: 75 }, (_, i) => add(rootId, `옮길 ${i}`));
+    const r = applyMapCompletion(
+      doc,
+      ops({
+        addCategory: [{ ref: "c", parent: rootId, text: "분류" }],
+        move: movers.map((id) => ({ id, parent: "c" })),
+        merge: [
+          { keep: keepA, absorb: six },
+          { keep: keepA, absorb: five }, // 76 applied + 5 > 80
+          { keep: keepB, absorb: four }, // 76 + 4 = 80
+        ],
+        rename: [{ id: keepB, seen: "작은 갈래", text: "작은 갈래 정리" }],
+      }),
+      { commented: new Set() },
+    );
+    expect(r).toMatchObject({ categories: 1, moved: 75, merged: 1 });
+    expect(r.dropped).toEqual([
+      { op: "merge", id: keepA, reason: "invalid" },
+      { op: "merge", id: keepA, reason: "cap" },
+      { op: "rename", id: keepB, reason: "cap" },
+    ]);
+    for (const id of [...six, ...five]) expect(node(id)).toBeDefined();
+    for (const id of four) expect(node(id)).toBeUndefined();
+  });
+
+  it("an absorb node or rename target edited after the outline was read is stale", () => {
+    const { doc, rootId, add, node } = setup();
+    const keep = add(rootId, "예산", { editedAt: 50 });
+    const late = add(rootId, "비용", { editedAt: 200 });
+    const early = add(rootId, "경비", { editedAt: 90 });
+    const keep2 = add(rootId, "일정", { editedAt: 200 });
+    const old = add(rootId, "날짜", { editedAt: 10 });
+    const r = applyMapCompletion(
+      doc,
+      ops({
+        merge: [
+          { keep, absorb: [late] },
+          { keep, absorb: [early] },
+          { keep: keep2, absorb: [old] },
+        ],
+        rename: [
+          { id: keep, seen: "예산", text: "예산 정리" },
+          { id: keep2, seen: "일정", text: "일정 정리" },
+        ],
+      }),
+      { commented: new Set(), readAt: 100 },
+    );
+    expect(r).toMatchObject({ merged: 2, renamed: 1 });
+    expect(r.dropped).toEqual([
+      { op: "merge", id: late, reason: "stale" },
+      { op: "rename", id: keep2, reason: "stale" },
+    ]);
+    expect(node(late)).toBeDefined();
+    expect(node(keep)!.get("text")).toBe("예산 정리");
+    expect(node(keep2)!.get("text")).toBe("일정");
+  });
+
+  it("rename: only a category added or a merge keep applied in this run (a ref names a new category)", () => {
+    const { doc, rootId, add, node, childrenOf } = setup();
+    const human = add(rootId, "사람 가지", { editedKind: "human" });
+    const r = applyMapCompletion(
+      doc,
+      ops({
+        addCategory: [{ ref: "c1", parent: rootId, text: "분류" }],
+        rename: [
+          { id: human, seen: "사람 가지", text: "바꾼 글" },
+          { id: "c1", seen: "분류", text: "분류 (정리)" },
+        ],
+      }),
+      { commented: new Set() },
+    );
+    expect(r).toMatchObject({ categories: 1, renamed: 1 });
+    expect(r.dropped).toEqual([{ op: "rename", id: human, reason: "invalid" }]);
+    expect(node(human)!.get("text")).toBe("사람 가지");
+    expect(childrenOf(rootId).map((id) => node(id)!.get("text"))).toContain("분류 (정리)");
   });
 
   it("caps", () => {

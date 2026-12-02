@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { meeting, meetingAttendee, meetingSegment } from "@/server/db/schema";
+import { meeting, meetingAttendee, meetingReport, meetingSegment } from "@/server/db/schema";
 import { publish, type MeetingEvent, type SegmentDto } from "./events";
 import { copyForJob, removeJobCopy, sweepUploadLeftovers } from "./files";
 import {
@@ -131,6 +131,33 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
   }
 
   async function resetStuck() {
+    // Fable S2: a 「자료로 다시 정리」 / 다시 시도 cut off by the restart (its completion marked `running`) is not a
+    // re-STT: it ends `done`, its completion the outcome it saved, else `failed` (다시 시도 offered)
+    const cut = await db
+      .select({ id: meeting.id })
+      .from(meeting)
+      .innerJoin(meetingReport, eq(meetingReport.meetingId, meeting.id))
+      .where(and(eq(meeting.status, "reporting"), isNull(meeting.deletedAt), sql`${meetingReport.completion}->>'state' = 'running'`));
+    for (const { id } of cut) {
+      const failed = JSON.stringify({ state: "failed", at: new Date().toISOString() });
+      const ended = await db.transaction(async (tx) => {
+        const [c] = await tx
+          .update(meetingReport)
+          .set({ completion: sql`coalesce(${meetingReport.completion}->'result', ${failed}::jsonb)` })
+          .where(and(eq(meetingReport.meetingId, id), sql`${meetingReport.completion}->>'state' = 'running'`))
+          .returning({ completion: meetingReport.completion });
+        const [m] = await tx
+          .update(meeting)
+          .set({ status: "done", progress: 100, error: null })
+          .where(and(eq(meeting.id, id), eq(meeting.status, "reporting")))
+          .returning();
+        return m ? { m, completion: c?.completion ?? null } : null;
+      });
+      if (!ended) continue;
+      console.log(`[meeting-queue] ${id} was being reorganized when the server stopped: done`);
+      pub(ended.m, "done", 100);
+      if (ended.completion) publish(id, { type: "completion", completion: ended.completion });
+    }
     const rows = await db
       .update(meeting)
       .set({ status: "queued", progress: 0 })

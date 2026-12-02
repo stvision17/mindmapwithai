@@ -5,7 +5,7 @@ import path from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meeting, meetingSegment, projectMember } from "@/server/db/schema";
+import { meeting, meetingReport, meetingSegment, projectMember } from "@/server/db/schema";
 import {
   carrySpeakerNames, createMeeting, deleteMeeting, JOB_FAILED_MESSAGE, REPORT_FAILED_MESSAGE, REPORT_LIMIT_MESSAGE, replaceFinalSegments,
   requestTranscription, STT_DOWN_MESSAGE,
@@ -259,6 +259,25 @@ describe("meeting final-pass queue", () => {
     await statusOf(id, "done");
     await statusOf(r, "done");
     expect(ctl.starts).toHaveLength(2);
+  });
+
+  it("a reorganize cut off by a restart ends done (no re-STT): its saved outcome, else completion failed (Fable S2)", async () => {
+    const { stt, ctl } = ctlStt();
+    const at = new Date().toISOString();
+    const cut = await queuedMeeting({ status: "reporting" });
+    await db.insert(meetingReport).values({ meetingId: cut, completion: { state: "running", prev: null, at } });
+    const saved = await queuedMeeting({ status: "reporting" });
+    const result = { state: "done", versionId: "v1", categories: 1, moved: 0, merged: 0, renamed: 0, at } as const;
+    await db.insert(meetingReport).values({ meetingId: saved, completion: { state: "running", prev: null, result, at } });
+    start(stt);
+    await statusOf(cut, "done");
+    await statusOf(saved, "done");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(ctl.starts).toHaveLength(0);
+    const rep = async (id: string) => (await db.select().from(meetingReport).where(eq(meetingReport.meetingId, id)))[0];
+    expect((await rep(cut)).completion).toMatchObject({ state: "failed" });
+    expect((await rep(saved)).completion).toEqual(result);
+    expect((await row(cut)).error).toBeNull();
   });
 
   it("job failure marks meeting failed with message", async () => {

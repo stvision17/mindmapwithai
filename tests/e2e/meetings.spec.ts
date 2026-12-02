@@ -386,12 +386,19 @@ test.describe("meeting pages", () => {
     await expect(banner).toContainText("맵 완성 전으로 되돌렸어요");
     expect(dialogs).toEqual(["맵 완성 뒤에 고친 내용도 함께 사라져요. 맵 완성 전으로 되돌릴까요?"]);
 
-    // R-g: the version is gone (deleted behind the page's back): 되돌리기 shows the route's message, nothing breaks
+    // S7: the undo is recorded: after a reload the banner says so and offers no 되돌리기
+    await openMeeting(page, id);
+    await expect(banner).toContainText("맵 완성 전으로 되돌렸어요");
+    await expect(banner.getByRole("button", { name: "되돌리기" })).toHaveCount(0);
+
+    // R-g: the version is gone (deleted behind the page's back) while 되돌리기 is still offered (the undone mark taken
+    // away here): 되돌리기 shows the route's message, nothing breaks
     const versionId = (await page.request.get(`/api/meetings/${id}`).then((r) => r.json())).report.completion.versionId as string;
     const client = new pg.Client({ connectionString: `postgres://postgres:postgres@localhost:${E2E_PG_PORT}/${E2E_DB_NAME}` });
     await client.connect();
     try {
       await client.query("DELETE FROM map_version WHERE id = $1", [versionId]);
+      await client.query("UPDATE meeting_report SET completion = completion - 'undone' WHERE meeting_id = $1", [id]);
     } finally {
       await client.end();
     }

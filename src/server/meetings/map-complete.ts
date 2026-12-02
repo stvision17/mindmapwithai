@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import { z } from "zod";
 import type { DB } from "@/server/db/client";
@@ -13,6 +13,7 @@ import { meetingMapRow } from "./map";
 import { materialsForPrompt } from "./materials";
 import { attendeeNames, mmss, speakerLabel } from "./speakers";
 import { MEETING_AI_USER_ID } from "./system-user";
+import { AppError } from "@/server/errors";
 import type { CompletionDropReason, CompletionResult, CompletionState } from "./types";
 // a cycle with ai.ts (it calls runMapCompletion): these are only read inside functions, never at module load
 import { FINAL_MAX_RETRIES, FINAL_TIMEOUT_MS, meetingOutline, type MeetingAiDeps } from "./ai";
@@ -26,6 +27,8 @@ import { FINAL_MAX_RETRIES, FINAL_TIMEOUT_MS, meetingOutline, type MeetingAiDeps
 
 export const COMPLETE_MAX_OPS = 80;
 export const COMPLETE_MAX_CATEGORIES = 15;
+/** Absorbed nodes per merge; each one counts toward COMPLETE_MAX_OPS (Fable M1). */
+export const COMPLETE_MAX_ABSORB = 5;
 /** The final transcript goes into the prompt while its lines stay under this; longer, the report stands in for it. */
 export const COMPLETE_TRANSCRIPT_CHARS = 30_000;
 export const COMPLETE_MATERIAL_CHARS = 20_000;
@@ -55,11 +58,16 @@ const spanOf = (v: unknown): Span | null => {
  * transaction; each op is checked against the doc as it is at that moment and dropped alone when it fails:
  * - the root is never moved, absorbed, renamed or a merge's keep (`root`); a move into its own subtree is `cycle`;
  * - unknown ids (and parents that are neither an id nor an accepted addCategory ref) are `unknown-id`;
- * - a rename whose `seen` (whitespace-normalized) is not the current text is `stale`;
- * - a merge whose keep is in absorb, an absorb that is an ancestor of keep, an id absorbed earlier, or a repeated
- *   absorb is `invalid`; one whose absorb subtrees hold a commented node (`o.commented`) is `has-comments` (R3: comments
- *   never move, so a version restore undoes everything);
- * - past COMPLETE_MAX_OPS applied ops, or COMPLETE_MAX_CATEGORIES categories, `cap`; a full map, `map-full`.
+ * - a rename whose `seen` (whitespace-normalized) is not the current text is `stale`; a rename of anything but a
+ *   category added or a merge keep applied in this run is `invalid` (spec 5.3);
+ * - a merge whose keep is in absorb, an absorb that is an ancestor of keep, an id absorbed earlier, a repeated absorb
+ *   or more than COMPLETE_MAX_ABSORB absorbs is `invalid`; one whose absorb subtrees hold a commented node
+ *   (`o.commented`) is `has-comments` (R3: comments never move, so a version restore undoes everything); one whose
+ *   absorb node carries content the outline never showed (a note, a link, an image, a check state) is `has-content`
+ *   (nothing is carried over, so nothing hidden is deleted);
+ * - a merge absorb or rename target edited after `o.readAt` (the outline the model saw was read then) is `stale`;
+ * - past COMPLETE_MAX_OPS applied ops (each absorbed node counts as one), or COMPLETE_MAX_CATEGORIES categories,
+ *   `cap`; a full map, `map-full`.
  * A merge moves the absorb nodes' children under keep (their order, after keep's children), deletes the absorb nodes,
  * sets keep's text when given and keep's meetingSpan to the union of keep's and the absorbed spans (R8). Moves, reorders
  * and child moves write only `parentId` and `order` (R7: never color, flag or stamp keys). Rename and merge text write
@@ -67,7 +75,7 @@ const spanOf = (v: unknown): Span | null => {
  * where the node already is, a rename to the same text, a reorder to the current order) write nothing and are not
  * counted. Never throws after its first write.
  */
-export function applyMapCompletion(doc: Y.Doc, ops: CompleteOps, o: { commented: Set<string> }): CompletionResult {
+export function applyMapCompletion(doc: Y.Doc, ops: CompleteOps, o: { commented: Set<string>; readAt?: number }): CompletionResult {
   const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
   const rootId = (doc.getMap("meta").get("rootId") as string | undefined) ?? null;
   const result: CompletionResult = { categories: 0, moved: 0, merged: 0, renamed: 0, reordered: 0, dropped: [] };
@@ -144,6 +152,17 @@ export function applyMapCompletion(doc: Y.Doc, ops: CompleteOps, o: { commented:
       return false;
     }
   };
+  /** Edited after the outline was read (no `readAt`: never). */
+  const editedSinceRead = (m: Y.Map<unknown>) => {
+    const at = m.get("editedAt");
+    return o.readAt !== undefined && typeof at === "number" && at > o.readAt;
+  };
+  const hasContent = (m: Y.Map<unknown>) => {
+    const filled = (k: string) => typeof m.get(k) === "string" && (m.get(k) as string).trim() !== "";
+    const checked = m.get("checked");
+    return filled("note") || filled("link") || filled("imageUrl") || (checked !== null && checked !== undefined);
+  };
+  const renamable = new Set<string>(); // categories added and merge keeps applied in this run (spec 5.3)
   const refs = new Map<string, string>(); // accepted addCategory ref -> new node id
   const seenRefs = new Set<string>();
   const resolve = (p: unknown): string | null => {
@@ -178,7 +197,9 @@ export function applyMapCompletion(doc: Y.Doc, ops: CompleteOps, o: { commented:
       }
       if (
         safely("addCategory", () => {
-          refs.set(ref, addChild(doc, parent, text));
+          const id = addChild(doc, parent, text);
+          refs.set(ref, id);
+          renamable.add(id);
         })
       ) {
         result.categories++;
@@ -241,16 +262,18 @@ export function applyMapCompletion(doc: Y.Doc, ops: CompleteOps, o: { commented:
         continue;
       }
       const list = Array.isArray(mg.absorb) ? mg.absorb : [];
-      let reason: CompletionDropReason | null = list.length ? null : "invalid";
+      let reason: CompletionDropReason | null = list.length && list.length <= COMPLETE_MAX_ABSORB ? null : "invalid";
       let badId: unknown = keep;
       const taken = new Set<string>();
-      for (const ab of list) {
+      for (const ab of reason ? [] : list) {
         if (typeof ab === "string" && (absorbed.has(ab) || taken.has(ab) || ab === keep)) reason = "invalid";
         else if (!node(ab)) reason = "unknown-id";
         else if (isRoot(ab)) reason = "root";
         else if (isAncestorOrSelf(ab, keep)) reason = "invalid";
+        else if (hasContent(nodes.get(ab)!)) reason = "has-content";
+        else if (editedSinceRead(nodes.get(ab)!)) reason = "stale";
         if (reason) {
-          if (reason === "unknown-id") badId = ab;
+          if (reason !== "invalid" && reason !== "root") badId = ab;
           break;
         }
         taken.add(ab);
@@ -258,7 +281,7 @@ export function applyMapCompletion(doc: Y.Doc, ops: CompleteOps, o: { commented:
       const text = mg.text === undefined ? undefined : cleanText(mg.text);
       if (!reason && text === null) reason = "invalid";
       if (!reason && o.commented.size && subtrees(list).some((id) => o.commented.has(id))) reason = "has-comments";
-      if (!reason && full()) reason = "cap";
+      if (!reason && applied + list.length > COMPLETE_MAX_OPS) reason = "cap";
       if (reason) {
         drop("merge", badId, reason);
         continue;
@@ -279,13 +302,15 @@ export function applyMapCompletion(doc: Y.Doc, ops: CompleteOps, o: { commented:
       });
       if (ok) {
         result.merged++;
-        applied++;
+        applied += list.length;
+        renamable.add(keep);
       }
     }
 
     // ---- rename -----------------------------------------------------------------------
     for (const rn of ops.rename ?? []) {
-      const id = rn?.id;
+      // a category added in this run may be named by its ref
+      const id = typeof rn?.id === "string" ? (refs.get(rn.id) ?? rn.id) : rn?.id;
       const m = node(id);
       if (!m) {
         drop("rename", id, "unknown-id");
@@ -295,8 +320,12 @@ export function applyMapCompletion(doc: Y.Doc, ops: CompleteOps, o: { commented:
         drop("rename", id, "root");
         continue;
       }
+      if (!renamable.has(id)) {
+        drop("rename", id, "invalid");
+        continue;
+      }
       const cur = typeof m.get("text") === "string" ? (m.get("text") as string) : "";
-      if (typeof rn.seen !== "string" || norm(rn.seen) !== norm(cur)) {
+      if (typeof rn.seen !== "string" || norm(rn.seen) !== norm(cur) || editedSinceRead(m)) {
         drop("rename", id, "stale");
         continue;
       }
@@ -379,8 +408,19 @@ export async function markCompletionRan(db: DB, meetingId: string): Promise<void
   await db.insert(meetingReport).values({ meetingId, completionRanAt: at }).onConflictDoUpdate({ target: meetingReport.meetingId, set: { completionRanAt: at } });
 }
 
+/**
+ * Stores the outcome and publishes it. While a reorganize runs (`running`), it goes into the marker's `result`, which
+ * the run's end (or a restart) makes the stored state.
+ */
 async function saveCompletion(db: DB, meetingId: string, completion: CompletionState): Promise<CompletionState> {
-  await db.update(meetingReport).set({ completion }).where(eq(meetingReport.meetingId, meetingId));
+  const v = JSON.stringify(completion);
+  await db
+    .update(meetingReport)
+    .set({
+      completion: sql`CASE WHEN ${meetingReport.completion}->>'state' = 'running'
+        THEN ${meetingReport.completion} || jsonb_build_object('result', ${v}::jsonb) ELSE ${v}::jsonb END`,
+    })
+    .where(eq(meetingReport.meetingId, meetingId));
   publish(meetingId, { type: "completion", completion });
   return completion;
 }
@@ -433,12 +473,30 @@ export function completionPrompt(p: { outline: string; report: unknown; lines: s
  * TRANSCRIPT_OMITTED) and `<materials>`; then, in the map's write-queue slot: the map row is checked again, the commented
  * node ids are read, the live state is saved as the COMPLETION_VERSION_LABEL version (R9; when that fails nothing is
  * applied), the ops are applied as meeting-ai, and the version is deleted again when nothing changed. The outcome is
- * saved to `meeting_report.completion` and published. A model or other error gives `{ state: "failed" }`. Never throws.
+ * saved to `meeting_report.completion` and published: nothing to do is `skipped` (no banner; a claimed completion
+ * with no state at all reads as cut off by a restart), a model or other error before the apply `failed`. Once the
+ * apply ran, an error in the store or the state save still gives `done` with the version (Fable S5); an editMap error
+ * before any change deletes the version just made. `o.reached.model` is set when a model may have been reached (the
+ * call answered, or failed with anything but an unbilled error): the caller gives its attempt back otherwise.
+ * Never throws.
  */
-export async function runMapCompletion(deps: MeetingAiDeps, meetingId: string): Promise<CompletionState | null> {
+export async function runMapCompletion(
+  deps: MeetingAiDeps,
+  meetingId: string,
+  o: { reached?: { model: boolean } } = {},
+): Promise<CompletionState | null> {
   const now = () => (deps.now ?? (() => new Date()))().toISOString();
+  const reached = o.reached ?? { model: false };
   try {
-    return await complete(deps, meetingId, now);
+    const out = await complete(deps, meetingId, now, reached);
+    if (out) return out;
+    return await saveCompletion(deps.db, meetingId, { state: "skipped", at: now() }).then(
+      () => null,
+      (e) => {
+        console.error(`[meetings] ${meetingId} map completion state not saved`, e);
+        return null;
+      },
+    );
   } catch (e) {
     console.error(`[meetings] ${meetingId} map completion failed`, e);
     return saveCompletion(deps.db, meetingId, { state: "failed", at: now() }).catch((e2) => {
@@ -448,7 +506,15 @@ export async function runMapCompletion(deps: MeetingAiDeps, meetingId: string): 
   }
 }
 
-async function complete(deps: MeetingAiDeps, meetingId: string, now: () => string): Promise<CompletionState | null> {
+/** Errors runAiCall throws before any model is reached (as ai.ts isUnbilled). */
+const unbilled = (e: unknown) => e instanceof AppError && (e.code === "AI_LIMIT" || e.code === "AI_EXHAUSTED" || e.code === "AI_UNAVAILABLE");
+
+async function complete(
+  deps: MeetingAiDeps,
+  meetingId: string,
+  now: () => string,
+  reached: { model: boolean },
+): Promise<CompletionState | null> {
   const { db, collab } = deps;
   if (!collab) return null;
   const [m] = await db.select().from(meeting).where(eq(meeting.id, meetingId)).limit(1);
@@ -457,6 +523,8 @@ async function complete(deps: MeetingAiDeps, meetingId: string, now: () => strin
   if (!rep?.final) return null;
   const row = await meetingMapRow(db, meetingId);
   if (!row || row.deletedAt || row.otherProject) return null;
+  // the outline the model sees is read now: a node edited after this is not merged or renamed (Fable M1)
+  const readAt = Date.now();
   const state = await currentState(db, collab, row.id);
   const outline = state ? outlineOf(state, meetingId) : null;
   if (!outline) return null;
@@ -490,7 +558,9 @@ async function complete(deps: MeetingAiDeps, meetingId: string, now: () => strin
         maxRetries: FINAL_MAX_RETRIES,
       }),
     );
+    reached.model = true;
   } catch (e) {
+    if (!unbilled(e)) reached.model = true;
     console.error(`[meetings] ${meetingId} map completion call failed`, e);
     return saveCompletion(db, meetingId, { state: "failed", at: now() });
   }
@@ -505,23 +575,45 @@ async function complete(deps: MeetingAiDeps, meetingId: string, now: () => strin
     if (!snapshot) return null;
     const version = await insertVersion(db, { mapId: row.id, createdBy: MEETING_AI_USER_ID, label: COMPLETION_VERSION_LABEL, snapshot });
     let result: CompletionResult = { categories: 0, moved: 0, merged: 0, renamed: 0, reordered: 0, dropped: [] };
-    await collab.editMap(row.id, { userId: MEETING_AI_USER_ID, kind: "ai" }, (doc) => {
-      result = applyMapCompletion(doc, ops, { commented });
-    });
+    let applied = false;
+    try {
+      await collab.editMap(row.id, { userId: MEETING_AI_USER_ID, kind: "ai" }, (doc) => {
+        applied = true;
+        result = applyMapCompletion(doc, ops, { commented, readAt });
+      });
+    } catch (e) {
+      // before the apply: nothing changed, so the version just made goes again; after it (the store): the live map
+      // is changed, so the outcome is `done` with the version (Fable S5)
+      if (!applied) {
+        await db.delete(mapVersion).where(eq(mapVersion.id, version.id)).catch((e2) => console.error(`[meetings] ${meetingId} version not removed`, e2));
+        throw e;
+      }
+      console.error(`[meetings] ${meetingId} map completion store failed after the apply`, e);
+    }
     const changed = completionChanged(result);
-    if (!changed) await db.delete(mapVersion).where(eq(mapVersion.id, version.id));
+    if (!changed) await db.delete(mapVersion).where(eq(mapVersion.id, version.id)).catch((e) => console.error(`[meetings] ${meetingId} unused version not removed`, e));
     return { result, versionId: changed ? version.id : null };
   });
   if (!out) return null;
   const { result, versionId } = out;
   if (result.dropped.length) console.info(`[meetings] ${meetingId} map completion dropped ${result.dropped.length} op(s)`, JSON.stringify(result.dropped.slice(0, 20)));
-  return saveCompletion(db, meetingId, {
+  const done: CompletionState = {
     state: "done",
     versionId,
     categories: result.categories,
     moved: result.moved,
     merged: result.merged,
     renamed: result.renamed,
+    reordered: result.reordered,
     at: now(),
-  });
+  };
+  // the map is changed now: a failed save is tried once more, and never turns into `failed` (Fable S5)
+  for (let i = 0; ; i++) {
+    try {
+      return await saveCompletion(db, meetingId, done);
+    } catch (e) {
+      console.error(`[meetings] ${meetingId} map completion state not saved${i ? "" : ": retrying"}`, e);
+      if (i) return done;
+    }
+  }
 }

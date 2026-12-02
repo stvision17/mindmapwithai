@@ -17,7 +17,7 @@ import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import { applyReview } from "@/server/meetings/review";
 import { approveSchedule } from "@/server/meetings/schedule-review";
 import { addMaterial } from "@/server/meetings/materials";
-import { getMeetingDetail, requestReorganize } from "@/server/meetings/service";
+import { getMeetingDetail, markCompletionUndone, requestReorganize } from "@/server/meetings/service";
 import { restoreVersion } from "@/server/services/versions";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { createTestDb } from "../helpers/testDb";
@@ -273,12 +273,13 @@ describe("map completion (2단계)", () => {
     expect((await reportOf(db, id)).completion).toMatchObject({ state: "done", categories: 1, moved: 0 });
   });
 
-  it("empty or deleted map: no completion call, completion stays null", async () => {
+  it("empty or deleted map: no completion call, completion skipped (no banner, no 다시 시도)", async () => {
     // root only (no speaker: the fake final adds nothing)
     const a = await doneMeeting({ speaker: null });
     await generateFinalReport(deps(), a);
     expect(completeCalls()).toHaveLength(0);
-    expect((await reportOf(db, a)).completion).toBeNull();
+    expect((await reportOf(db, a)).completion).toMatchObject({ state: "skipped" });
+    expect((await getMeetingDetail(db, owner, a)).report?.completion).toMatchObject({ state: "skipped" });
     // a deleted map
     const b = await doneMeeting();
     const mapId = (await ensureMeetingMap(db, b))!;
@@ -286,7 +287,7 @@ describe("map completion (2단계)", () => {
     await db.update(map).set({ deletedAt: new Date() }).where(eq(map.id, mapId));
     await generateFinalReport(deps(), b);
     expect(completeCalls()).toHaveLength(0);
-    expect((await reportOf(db, b)).completion).toBeNull();
+    expect((await reportOf(db, b)).completion).toMatchObject({ state: "skipped" });
   });
 
   it("a map moved to another project is not touched", async () => {
@@ -356,7 +357,7 @@ describe("map completion (2단계)", () => {
     });
     await generateFinalReport(deps(), id);
     const rep = await reportOf(db, id);
-    expect(rep.completion).toMatchObject({ state: "done", categories: 0, moved: 0, merged: 0, renamed: 0 });
+    expect(rep.completion).toMatchObject({ state: "done", categories: 0, moved: 0, merged: 0, renamed: 0, reordered: 1 });
     expect((rep.completion as { versionId: string | null }).versionId).not.toBeNull();
   });
 
@@ -364,8 +365,11 @@ describe("map completion (2단계)", () => {
     const id = await doneMeeting();
     const mapId = (await ensureMeetingMap(db, id))!;
     const flagged = await addAs(mapId, MEETING_AI_USER_ID, "오토 다섯 번", { [FLAG_KEY]: { reason: "숫자 확인" } });
+    const same = await addAs(mapId, MEETING_AI_USER_ID, "오토 5번 이야기");
     ai = recording((req) =>
-      req.feature === "meeting_complete" ? { ...NO_OPS, rename: [{ id: flagged, seen: "오토 다섯 번", text: "오토 5번" }] } : undefined,
+      req.feature === "meeting_complete"
+        ? { ...NO_OPS, merge: [{ keep: flagged, absorb: [same] }], rename: [{ id: flagged, seen: "오토 다섯 번", text: "오토 5번" }] }
+        : undefined,
     );
     await generateFinalReport(deps(), id);
     const m = (await liveDoc(mapId)).getMap("nodes").get(flagged) as Y.Map<unknown>;
@@ -474,6 +478,7 @@ describe("자료로 다시 정리 (reorganize)", () => {
     const id = await doneMeeting();
     await generateFinalReport(deps(), id);
     await db.update(meetingReport).set({ finalRuns: 5 }).where(eq(meetingReport.meetingId, id));
+    await addMaterial(db, { api: null, cli: null }, owner, id, { name: "자료.md", bytes: new TextEncoder().encode("# 대시보드 기획\n") });
     ai = recording();
     await requestReorganize(db, owner, id, "all");
     await waitFor(async () => (await statusOf(id)).status === "done", 8000, "done");
@@ -484,6 +489,7 @@ describe("자료로 다시 정리 (reorganize)", () => {
   it("a model error in 1단계 ends done with the failure message; the stored report stays", async () => {
     const id = await doneMeeting();
     await generateFinalReport(deps(), id);
+    await addMaterial(db, { api: null, cli: null }, owner, id, { name: "자료.md", bytes: new TextEncoder().encode("# 대시보드 기획\n") });
     ai = recording(() => {
       throw new Error("model down");
     });
@@ -503,6 +509,178 @@ describe("자료로 다시 정리 (reorganize)", () => {
     await db.update(meeting).set({ status: "reporting" }).where(eq(meeting.id, id));
     await expect(requestReorganize(db, owner, id, "all")).rejects.toMatchObject({ code: "CONFLICT", message: "지금은 다시 정리할 수 없어요" });
     expect(ai.calls.filter((c) => c.feature === "meeting_final")).toHaveLength(1);
+  });
+
+  it("scope all is refused unless the materials changed (S3)", async () => {
+    const id = await doneMeeting();
+    await generateFinalReport(deps(), id);
+    await expect(requestReorganize(db, owner, id, "all")).rejects.toMatchObject({ code: "CONFLICT", message: "자료가 바뀌지 않아 다시 정리할 게 없어요" });
+    expect((await statusOf(id)).status).toBe("done");
+  });
+
+  it("다시 시도 that reaches no model gives its attempt back: unbilled error, deleted map (review I-1, S8)", async () => {
+    const id = await doneMeeting();
+    ai = recording((req) => {
+      if (req.feature === "meeting_complete") throw new Error("model down");
+      return undefined;
+    });
+    await generateFinalReport(deps(), id);
+    const runs = (await reportOf(db, id)).finalRuns;
+    // no AI configured: AI_UNAVAILABLE before any model
+    await reorganizeMeeting(deps(null), id, "map");
+    let rep = await reportOf(db, id);
+    expect(rep.finalRuns).toBe(runs);
+    expect(rep.completion).toMatchObject({ state: "failed" });
+    // the map is gone: nothing to do, no call; skipped, so 다시 시도 is not offered any more
+    await db.update(map).set({ deletedAt: new Date() }).where(eq(map.id, await mapIdOf(id)));
+    ai = recording();
+    await reorganizeMeeting(deps(), id, "map");
+    rep = await reportOf(db, id);
+    expect(ai.calls).toHaveLength(0);
+    expect(rep.finalRuns).toBe(runs);
+    expect(rep.completion).toMatchObject({ state: "skipped" });
+    await expect(requestReorganize(db, owner, id, "map")).rejects.toMatchObject({ code: "CONFLICT" });
+    // a billed model failure keeps the attempt
+    await db.update(map).set({ deletedAt: null }).where(eq(map.id, await mapIdOf(id)));
+    ai = recording((req) => {
+      if (req.feature === "meeting_complete") throw new Error("model down");
+      return undefined;
+    });
+    await reorganizeMeeting(deps(), id, "map");
+    expect((await reportOf(db, id)).finalRuns).toBe(runs + 1);
+  });
+
+  it("claimed but never saved (restart between claim and save): shown failed, 다시 시도 runs it (S1)", async () => {
+    const id = await doneMeeting();
+    await generateFinalReport(deps(), id);
+    await db.update(meetingReport).set({ completion: null }).where(eq(meetingReport.meetingId, id));
+    expect((await getMeetingDetail(db, owner, id)).report?.completion).toMatchObject({ state: "failed" });
+    ai = recording((req) => (req.feature === "meeting_complete" ? NO_OPS : undefined));
+    await requestReorganize(db, owner, id, "map");
+    await waitFor(async () => (await statusOf(id)).status === "done", 8000, "done");
+    expect(features()).toEqual(["meeting_complete"]);
+    expect((await reportOf(db, id)).completion).toMatchObject({ state: "done" });
+  });
+
+  it("requestReorganize marks the completion running (the page sees the state before it); the end restores it when nothing ran (S2)", async () => {
+    const id = await doneMeeting();
+    ai = recording((req) => {
+      if (req.feature === "meeting_complete") throw new Error("model down");
+      return undefined;
+    });
+    await generateFinalReport(deps(), id);
+    const failed = (await reportOf(db, id)).completion;
+    // the hook does not run yet: what a restart would find
+    const run = hoisted.rt.onReorganize;
+    let started: (() => void) | null = null;
+    hoisted.rt.onReorganize = (mid: string, scope: "all" | "map") => {
+      started = () => void reorganizeMeeting(deps(), mid, scope);
+    };
+    await requestReorganize(db, owner, id, "map");
+    expect((await reportOf(db, id)).completion).toMatchObject({ state: "running", prev: failed });
+    expect((await getMeetingDetail(db, owner, id)).report?.completion).toEqual(failed);
+    // past the attempt bound: no call, the stored state goes back to what it was
+    await db.update(meetingReport).set({ finalRuns: 5 }).where(eq(meetingReport.meetingId, id));
+    started!();
+    await waitFor(async () => (await statusOf(id)).status === "done", 8000, "done");
+    expect((await reportOf(db, id)).completion).toEqual(failed);
+    hoisted.rt.onReorganize = run;
+  });
+
+  it("an error after the apply (the store) saves done with the version; one before it removes the version (S5)", async () => {
+    const id = await doneMeeting();
+    const real = env.handle;
+    // armed by the completion call: the 1단계 delta's write before it goes through
+    let armed = false;
+    ai = recording((req) => {
+      if (req.feature === "meeting_complete") armed = true;
+      return undefined;
+    });
+    const after = Object.assign(Object.create(real), {
+      editMap: async (...a: Parameters<typeof real.editMap>) => {
+        await real.editMap(...a);
+        if (armed) throw new Error("store down");
+      },
+    }) as typeof real;
+    await generateFinalReport({ ...deps(), collab: after }, id);
+    const mapId = await mapIdOf(id);
+    const [v] = await versions(mapId);
+    expect(v).toBeDefined();
+    expect((await reportOf(db, id)).completion).toMatchObject({ state: "done", versionId: v.id, categories: 1 });
+
+    const id2 = await doneMeeting();
+    armed = false;
+    const before = Object.assign(Object.create(real), {
+      editMap: async (...a: Parameters<typeof real.editMap>) => {
+        if (armed) throw new Error("doc not loaded");
+        await real.editMap(...a);
+      },
+    }) as typeof real;
+    await generateFinalReport({ ...deps(), collab: before }, id2);
+    expect(await versions(await mapIdOf(id2))).toHaveLength(0);
+    expect((await reportOf(db, id2)).completion).toMatchObject({ state: "failed" });
+  });
+
+  it("a failed save of the outcome is tried again, never turned into failed (S5)", async () => {
+    const id = await doneMeeting();
+    let failures = 1;
+    const flaky = new Proxy(db, {
+      get(target, key, recv) {
+        if (key === "update") {
+          return (table: unknown) => {
+            const b = target.update(table as typeof meetingReport);
+            if (table !== meetingReport) return b;
+            return new Proxy(b, {
+              get(bt, bk) {
+                if (bk === "set") {
+                  return (v: Record<string, unknown>) => {
+                    // only the outcome save writes `completion` as SQL
+                    if ("completion" in v && v.completion && typeof v.completion === "object" && !("state" in v.completion) && failures > 0) {
+                      failures--;
+                      throw new Error("db down");
+                    }
+                    return bt.set(v as never);
+                  };
+                }
+                const val = Reflect.get(bt, bk);
+                return typeof val === "function" ? val.bind(bt) : val;
+              },
+            });
+          };
+        }
+        const val = Reflect.get(target, key, recv);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    }) as DB;
+    await generateFinalReport({ ...deps(), db: flaky }, id);
+    expect(failures).toBe(0);
+    expect((await reportOf(db, id)).completion).toMatchObject({ state: "done", categories: 1 });
+  });
+
+  it("되돌리기 is recorded: undone stays after a reload; another version or a viewer is refused (S7)", async () => {
+    const id = await doneMeeting();
+    const events: MeetingEvent[] = [];
+    unsubs.push(subscribe(id, (e) => events.push(e)));
+    await generateFinalReport(deps(), id);
+    const [v] = await versions(await mapIdOf(id));
+    await restoreVersion(db, env.handle, owner.id, v.id);
+    await expect(markCompletionUndone(db, viewer, id, v.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await expect(markCompletionUndone(db, owner, id, "other")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await markCompletionUndone(db, owner, id, v.id);
+    expect((await getMeetingDetail(db, owner, id)).report?.completion).toMatchObject({ state: "done", versionId: v.id, undone: true });
+    expect(events.some((e) => e.type === "completion" && e.completion.state === "done" && e.completion.undone)).toBe(true);
+  });
+
+  it("an empty first final (no segments) is not the first final: a later real transcript gets the delta and the completion (S6)", async () => {
+    const id = await newMeeting(db, owner, projectId, { status: "done" });
+    await generateFinalReport(deps(), id);
+    expect(ai.calls).toHaveLength(0);
+    await setFinals(db, id, [[0, 5_000, "테스트 문장 하나", 0]]);
+    await generateFinalReport(deps(), id);
+    expect(features()).toEqual(["meeting_final", "meeting_complete"]);
+    const t = texts(await liveDoc(await mapIdOf(id)));
+    expect(t).toContain("화자1 발언");
+    expect(t).toContain("테스트 분류");
   });
 
   it("undo when the version or map is gone", async () => {

@@ -13,7 +13,7 @@ import { hasAssembledAudio, removeMeetingFiles } from "./files";
 import { canAddSchedule } from "./schedule-review";
 import { listMaterials, materialsHash, NO_MATERIALS_HASH } from "./materials";
 import { countTerm } from "./review-merge";
-import type { TermReviewDto } from "./types";
+import type { CompletionState, TermReviewDto } from "./types";
 import { renameSpeakersInReport } from "./speakers";
 
 export type MeetingStatus =
@@ -276,10 +276,9 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
   });
   // the meeting map is `meeting.mapId`; the report is null until the first interim or final report
   const report = r
-    ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review, schedules: r.schedules, termReview, completion: r.completion ?? null }
+    ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review, schedules: r.schedules, termReview, completion: shownCompletion(r, m.status) }
     : null;
-  // materials added or removed since the last final report (none stored on older meetings = no materials, R-d)
-  const materialsChanged = r?.final != null && (r.materialsHash ?? NO_MATERIALS_HASH) !== (await materialsHash(db, meetingId));
+  const materialsChanged = await materialsChangedSince(db, r, meetingId);
   // a map once linked but now deleted or purged: the manual switch is not offered (R4)
   const mapRow = m.mapLinkedAt ? await meetingMapRow(db, meetingId) : null;
   const mapGone = !!m.mapLinkedAt && (!mapRow || !!mapRow.deletedAt);
@@ -405,30 +404,86 @@ export async function requestTranscription(db: DB, u: SessionUser, meetingId: st
 }
 
 const REORGANIZE_CONFLICT = "지금은 다시 정리할 수 없어요";
+const REORGANIZE_UNCHANGED = "자료가 바뀌지 않아 다시 정리할 게 없어요";
+
+/** Materials added or removed since the last final report (none stored on older meetings = no materials, R-d). */
+async function materialsChangedSince(
+  db: DB,
+  r: { final: unknown; materialsHash: string | null } | undefined,
+  meetingId: string,
+): Promise<boolean> {
+  return r?.final != null && (r.materialsHash ?? NO_MATERIALS_HASH) !== (await materialsHash(db, meetingId));
+}
+
+/**
+ * The map completion as the page sees it. `running` (a reorganize in flight) shows its new outcome, else the state
+ * before it, or `failed` once the meeting is `done` again without it ending. A claimed completion (`completion_ran_at`) with no state on a
+ * `done` meeting was cut off by a restart between the claim and its save (Fable S1): `failed`, so 다시 시도 is offered.
+ */
+function shownCompletion(
+  r: { completion: CompletionState | null; completionRanAt: Date | null },
+  status: string,
+): CompletionState | null {
+  let c = r.completion ?? null;
+  if (c?.state === "running") c = c.result ?? (status === "done" ? { state: "failed", at: c.at } : c.prev);
+  if (!c && r.completionRanAt && status === "done") c = { state: "failed", at: r.completionRanAt.toISOString() };
+  return c;
+}
 
 /**
  * 「자료로 다시 정리」 (scope `all`: the report and review again from the stored transcript, then the map completion) and
  * 「맵 정리 실패 · 다시 시도」 (scope `map`: the map completion only, offered while the last one failed). Manage access, a
- * `done` meeting, else CONFLICT. The meeting goes `done → reporting` (conditional, progress 100, published), then
- * runtime.onReorganize runs it (server.ts graph: reorganizeMeeting), which always ends `done`.
+ * `done` meeting, else CONFLICT; scope `all` only when the materials changed since the last final report (the rule the
+ * page uses: Fable S3), scope `map` only while the shown completion is `failed`. In one transaction the meeting goes
+ * `done → reporting` (conditional, progress 100) and the completion is marked `running` (with the state before it), so a
+ * restart meanwhile ends `done` with the completion `failed` instead of a re-STT (queue resetStuck: Fable S2). Then it
+ * is published and runtime.onReorganize runs it (server.ts graph: reorganizeMeeting), which always ends `done`.
  */
 export async function requestReorganize(db: DB, u: SessionUser, meetingId: string, scope: "all" | "map"): Promise<void> {
   if (scope !== "all" && scope !== "map") throw new AppError("VALIDATION", "잘못된 요청입니다");
   const m = await requireManage(db, u, meetingId);
   const run = getRuntime().onReorganize;
   if (m.status !== "done" || !run) throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
-  if (scope === "map") {
-    const [r] = await db.select({ completion: meetingReport.completion }).from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
-    if (r?.completion?.state !== "failed") throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
-  }
-  const won = await db
-    .update(meeting)
-    .set({ status: "reporting", progress: 100, error: null })
-    .where(and(eq(meeting.id, meetingId), eq(meeting.status, "done"), isNull(meeting.deletedAt)))
-    .returning({ mapId: meeting.mapId, sttLive: meeting.sttLiveAvailable });
+  const [r] = await db.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
+  if (!r) throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
+  const shown = shownCompletion(r, m.status);
+  if (scope === "map" && shown?.state !== "failed") throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
+  if (scope === "all" && !(await materialsChangedSince(db, r, meetingId))) throw new AppError("CONFLICT", REORGANIZE_UNCHANGED);
+  const running: CompletionState = { state: "running", prev: shown, at: new Date().toISOString() };
+  const won = await db.transaction(async (tx) => {
+    const w = await tx
+      .update(meeting)
+      .set({ status: "reporting", progress: 100, error: null })
+      .where(and(eq(meeting.id, meetingId), eq(meeting.status, "done"), isNull(meeting.deletedAt)))
+      .returning({ mapId: meeting.mapId, sttLive: meeting.sttLiveAvailable });
+    if (w.length) await tx.update(meetingReport).set({ completion: running }).where(eq(meetingReport.meetingId, meetingId));
+    return w;
+  });
   if (!won.length) throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
   publish(meetingId, { type: "status", status: "reporting", progress: 100, sttLive: won[0].sttLive, mapId: won[0].mapId });
   run(meetingId, scope);
+}
+
+/**
+ * 되돌리기 of the map completion restored `versionId` (the restore is the version route's): the stored `done` state of
+ * that version is marked `undone` (conditional on the version id, so an older banner cannot mark a newer completion)
+ * and published, so a reload no longer offers 되돌리기 (Fable S7). Manage access; NOT_FOUND when nothing matches.
+ */
+export async function markCompletionUndone(db: DB, u: SessionUser, meetingId: string, versionId: string): Promise<void> {
+  await requireManage(db, u, meetingId);
+  const r = await db
+    .update(meetingReport)
+    .set({ completion: sql`${meetingReport.completion} || '{"undone":true}'::jsonb` })
+    .where(
+      and(
+        eq(meetingReport.meetingId, meetingId),
+        sql`${meetingReport.completion}->>'state' = 'done'`,
+        sql`${meetingReport.completion}->>'versionId' = ${versionId}`,
+      ),
+    )
+    .returning({ completion: meetingReport.completion });
+  if (!r.length || !r[0].completion) throw new AppError("NOT_FOUND", "되돌린 맵 완성을 찾을 수 없어요");
+  publish(meetingId, { type: "completion", completion: r[0].completion });
 }
 
 /** System-side status update (workers/queue); no user check. */

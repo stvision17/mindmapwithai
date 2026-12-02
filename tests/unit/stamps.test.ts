@@ -130,4 +130,27 @@ describe("stamper: ai moves (R7)", () => {
     expect(m.get("editedKind")).toBe("ai");
     expect(m.get("editedAt")).toBe(at);
   });
+
+  it("another ai actor (MCP move_branch) still restamps an ai node it moves; a human node keeps its stamp (S9, R2)", () => {
+    const { doc, rootId, id, m, nodes } = setup();
+    const MCP = { who: "mcp" };
+    const HUMAN = { who: "human" };
+    ACTORS.set(MCP, { userId: "mcp-user", kind: "ai" });
+    ACTORS.set(HUMAN, { userId: "person", kind: "human" });
+    let target = "";
+    let human = "";
+    doc.transact(() => {
+      target = addChild(doc, rootId, "분류");
+      human = addChild(doc, rootId, "사람 가지");
+    }, HUMAN);
+    const at = m.get("editedAt") as number;
+    doc.transact(() => moveNode(doc, id, target, 0), MCP);
+    expect(m.get("editedBy")).toBe("mcp-user");
+    expect(m.get("editedAt") as number).toBeGreaterThan(at);
+    const h = nodes.get(human)!;
+    const hAt = h.get("editedAt");
+    doc.transact(() => moveNode(doc, human, target, 0), MCP);
+    expect(h.get("editedBy")).toBe("person");
+    expect(h.get("editedAt")).toBe(hAt);
+  });
 });
