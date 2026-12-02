@@ -65,7 +65,11 @@ export type MeetingDetailDto = {
   materials: MaterialDto[];
   /** Materials were added or removed since the last final report. */
   materialsChanged: boolean;
+  /** Final report attempts left (0: 「자료로 다시 정리」 and 다시 시도 are not offered). */
+  attemptsLeft: number;
 };
+
+const ATTEMPTS_USED = "보고서를 다시 만들 수 있는 횟수를 모두 썼어요";
 
 function useWide(query = "(min-width: 1024px)"): boolean {
   const [wide, setWide] = useState(true);
@@ -320,11 +324,16 @@ export function MeetingView({
               받아쓰기 요청
             </Button>
           )}
-          {manage && live.status === "done" && detail.materialsChanged && (
+          {manage && live.status === "done" && detail.materialsChanged && detail.attemptsLeft > 0 && (
             <Button variant="outline" onClick={() => void reorganizeAll()}>
               <FileText aria-hidden />
               자료로 다시 정리
             </Button>
+          )}
+          {manage && live.status === "done" && detail.materialsChanged && detail.attemptsLeft <= 0 && (
+            <span data-testid="reorganize-limit" className="text-xs text-muted-foreground">
+              {ATTEMPTS_USED}
+            </span>
           )}
         </div>
       </header>
@@ -357,6 +366,7 @@ export function MeetingView({
           // 되돌리기 and 다시 시도 only while nothing else runs on the meeting
           canEdit={manage && live.status === "done"}
           onRetry={() => reorganize("map")}
+          retryLimitText={detail.attemptsLeft > 0 ? null : ATTEMPTS_USED}
           onUndone={async (versionId) => {
             await fetch(`/api/meetings/${encodeURIComponent(id)}/completion`, {
               method: "POST",

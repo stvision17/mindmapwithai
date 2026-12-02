@@ -8,7 +8,7 @@ import { map, meetingMaterial, meetingReport } from "@/server/db/schema";
 import { createAuth } from "@/server/auth/auth";
 import type { AiRequest } from "@/server/ai/client";
 import { createKeyedQueue } from "@/server/mcp/handler";
-import { generateFinalReport, type MeetingAiDeps } from "@/server/meetings/ai";
+import { generateFinalReport, reorganizeMeeting, type MeetingAiDeps } from "@/server/meetings/ai";
 import { applyTermInMap, revertTermInMap } from "@/server/meetings/map-writer";
 import { isAiOwned } from "@/server/meetings/map-delta";
 import { ensureMeetingMap } from "@/server/meetings/map";
@@ -511,5 +511,40 @@ describe("🟣 term review: fix round 1", () => {
     expect(await texts(id)).toEqual(["대시보드 확인 대시보드"]);
     const review = (await reportOf(db, id)).review;
     expect(review.find((r) => r.id === fix.id)).toMatchObject({ state: "accepted", suggestion: "대쉬보드" });
+  });
+  it("seam: an accepted term through 「자료로 다시 정리」: the segment texts stay as edited, the term stays accepted", async () => {
+    const { id, item } = await seeded(["대쉬보드를 봅시다", "대쉬보드 끝"]);
+    await applyTerm(db, owner, id, item.id, "accept");
+    const edited = await texts(id);
+    expect(edited).toEqual(["대시보드를 봅시다", "대시보드 끝"]);
+    await db.insert(meetingMaterial).values({ meetingId: id, name: "새 자료.md", format: "md", markdown: "# 새 자료", terms: [], uploadedBy: owner.id });
+    const ai = scripted((req) => (req.feature === "meeting_complete" ? { addCategory: [], move: [], merge: [], rename: [], reorder: [] } : answer({ summary: ["다시 정리한 요약"] })));
+    await reorganizeMeeting(deps(ai.client), id, "all");
+    // (the map holds only its root here, so the completion is skipped without a call)
+    expect(ai.calls.map((c) => c.feature)).toEqual(["meeting_final"]);
+    // R-a: the stored, edited segments are the input; nothing re-STTs or re-carries them
+    expect(ai.calls[0].prompt).toContain("대시보드를 봅시다");
+    expect(await texts(id)).toEqual(edited);
+    expect((await terms(id)).find((t) => t.id === item.id)).toMatchObject({ state: "accepted" });
+    expect((await reportOf(db, id)).final?.summary).toEqual(["다시 정리한 요약"]);
+  });
+
+  it("seam (final review Minor 1, parked): term accept, second run, fix accept, re-STT: the fix made over the corrected spelling is lost", async () => {
+    const { id, item } = await seeded(["대쉬보드 새 보드 확인"]);
+    await applyTerm(db, owner, id, item.id, "accept");
+    expect(await texts(id)).toEqual(["대시보드 새 보드 확인"]);
+    // a second run (the edited text differs from the stored hash) proposes a fix in the corrected spelling
+    await generateFinalReport(
+      deps(scripted(() => answer({ review: [{ kind: "fix", line: 1, original: "대시보드 새 보드", suggestion: "대시보드 새 화면", reason: "r" }] })).client),
+      id,
+    );
+    const fix = (await reportOf(db, id)).review.find((r) => r.kind === "fix")!;
+    await applyReview(db, owner, id, fix.id, "accept");
+    expect(await texts(id)).toEqual(["대시보드 새 화면 확인"]);
+    // a re-STT brings the raw text back: the term is carried again, the fix is not (parked: carryItems runs on raw text)
+    await setFinals(db, id, [[0, 4_000, "대쉬보드 새 보드 확인", 0]]);
+    await generateFinalReport(deps(scripted(() => answer()).client), id);
+    expect(await texts(id)).toEqual(["대시보드 새 보드 확인"]);
+    expect((await reportOf(db, id)).review.find((r) => r.id === fix.id)?.state).not.toBe("accepted");
   });
 });

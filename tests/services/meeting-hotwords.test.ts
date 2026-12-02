@@ -16,7 +16,10 @@ import { createFakeSttClient, type LiveStt, type SttClient, type SttJobRequest }
 import { startMeetingQueue } from "@/server/meetings/queue";
 import { assembleWav, storeChunk } from "@/server/meetings/files";
 import { generateInterimReport } from "@/server/meetings/ai";
-import { HOTWORDS_MAX_CHARS, INTERIM_MATERIAL_CHARS, meetingHotwords, materialsForPrompt } from "@/server/meetings/materials";
+import {
+  HOTWORDS_MAX_CHARS, INTERIM_MATERIAL_CHARS, MATERIAL_CUT_MARK, materialsForPrompt, materialsHash, materialsMatch, meetingHotwords, shareMaterials,
+} from "@/server/meetings/materials";
+import { createHash } from "node:crypto";
 import { createTestDb } from "../helpers/testDb";
 import { meetingFixture, scripted } from "../helpers/meetings";
 import { waitFor } from "../helpers/collab";
@@ -57,8 +60,12 @@ const meetingWith = async (attendees: string[], over: { source?: "live" | "uploa
     projectId, title: "회의", source: over.source ?? "live", attendees: attendees.map((name) => ({ name })), mapMode: over.mapMode,
   })).id;
 
-const material = async (meetingId: string, terms: string[], name = "자료.md", markdown = "본문") => {
-  await db.insert(meetingMaterial).values({ meetingId, name, format: "md", markdown, terms, uploadedBy: owner.id });
+const material = async (meetingId: string, terms: string[], name = "자료.md", markdown = "본문", createdAt?: Date) => {
+  const [r] = await db
+    .insert(meetingMaterial)
+    .values({ meetingId, name, format: "md", markdown, terms, uploadedBy: owner.id, ...(createdAt ? { createdAt } : {}) })
+    .returning({ id: meetingMaterial.id });
+  return r.id;
 };
 
 describe("meeting hotwords", () => {
@@ -78,6 +85,16 @@ describe("meeting hotwords", () => {
     await material(id, ["가".repeat(395), "나나", "다다다"]);
     // 김철수 (3) + comma + 395 = 399 fits; 나나 would make 402, 다다다 403
     expect(await meetingHotwords(db, id)).toEqual(["김철수", "가".repeat(395)]);
+  });
+
+  it("terms are taken in turns across files, newest file first (a later upload is not crowded out)", async () => {
+    const id = await meetingWith(["김철수"]);
+    const many = Array.from({ length: 80 }, (_, i) => `덱용어${String(i).padStart(3, "0")}`);
+    await material(id, many, "덱.md", "본문", new Date(Date.now() - 60_000));
+    await material(id, ["안건하나", "안건둘"], "안건.md", "본문", new Date());
+    const words = await meetingHotwords(db, id);
+    expect(words.slice(0, 6)).toEqual(["김철수", "안건하나", "덱용어000", "안건둘", "덱용어001", "덱용어002"]);
+    expect(words.join(",").length).toBeLessThanOrEqual(HOTWORDS_MAX_CHARS);
   });
 
   it("terms with Whisper special tokens are dropped", async () => {
@@ -301,12 +318,13 @@ describe("live hotwords refresh", () => {
     const id = await meetingWith(["김철수"]);
     const c = await connect(id);
     await c.chunk(0);
-    await material(id, ["첫째"]);
+    await material(id, ["첫째"], "자료.md", "본문", new Date(Date.now() - 60_000));
     const a = handle!.refreshHotwords(id);
-    await material(id, ["둘째"]);
+    await material(id, ["둘째"], "자료2.md", "본문", new Date());
     const d = handle!.refreshHotwords(id);
     await Promise.all([a, d]);
-    expect(rec.opens[rec.opens.length - 1]).toEqual(["김철수", "첫째", "둘째"]);
+    // terms of the newest file first
+    expect(rec.opens[rec.opens.length - 1]).toEqual(["김철수", "둘째", "첫째"]);
   });
 });
 
@@ -326,6 +344,47 @@ describe("interim prompt materials", () => {
     expect(block.startsWith("### 안건.md\n")).toBe(true);
     expect([...block].length).toBe(INTERIM_MATERIAL_CHARS);
     expect(await materialsForPrompt(db, id, 10)).toBe("### 안건.md\n");
+  });
+
+  it("over the budget every file gets a fair share (water-filling), each cut at its end and marked", async () => {
+    const id = await meetingWith(["김철수"]);
+    await material(id, [], "덱.md", "덱".repeat(25_000), new Date(Date.now() - 60_000));
+    await material(id, [], "짧은.md", "짧".repeat(100), new Date(Date.now() - 30_000));
+    await material(id, [], "안건.md", "안".repeat(9_000), new Date());
+    const text = (await materialsForPrompt(db, id, 20_000))!;
+    expect([...text].length).toBeLessThanOrEqual(20_000);
+    const blocks = text.split("\n\n### ");
+    expect(blocks).toHaveLength(3);
+    expect(text).toContain(`### 짧은.md\n${"짧".repeat(100)}\n\n`);
+    // the newest file fits its share and is whole; the big deck takes what is left (not everything, as a front cut would)
+    const count = (ch: string) => [...text].filter((c) => c === ch).length;
+    expect(count("안")).toBe(9_001); // + the 안 of its heading
+    expect(count("덱")).toBeGreaterThan(10_000);
+    expect(count("덱")).toBeLessThan(11_000);
+    expect(text.endsWith(MATERIAL_CUT_MARK) || text.includes(`${MATERIAL_CUT_MARK}\n\n`)).toBe(true);
+    expect(blocks[0]).toContain(MATERIAL_CUT_MARK);
+    // everything fits: no cut, no marker
+    expect(shareMaterials([{ name: "a", markdown: "가나" }], 100)).toBe("### a\n가나");
+    const even = shareMaterials([{ name: "a", markdown: "가".repeat(500) }, { name: "b", markdown: "나".repeat(500) }], 300);
+    expect([...even].length).toBeLessThanOrEqual(300);
+    expect(even.split(MATERIAL_CUT_MARK)).toHaveLength(3);
+  });
+
+  it("the materials hash keys on content: deleting a file and uploading it again is no change; an older id-keyed hash still matches", async () => {
+    const id = await meetingWith(["김철수"]);
+    const a = await material(id, [], "a.md", "가나다", new Date(Date.now() - 60_000));
+    await material(id, [], "b.md", "라마", new Date(Date.now() - 30_000));
+    const before = await materialsHash(db, id);
+    const legacy = createHash("sha256")
+      .update(JSON.stringify((await db.select().from(meetingMaterial).where(eq(meetingMaterial.meetingId, id)).orderBy(asc(meetingMaterial.createdAt))).map((r) => [r.id, r.markdown])))
+      .digest("hex");
+    expect((await materialsMatch(db, id, legacy)).same).toBe(true);
+    await db.delete(meetingMaterial).where(eq(meetingMaterial.id, a));
+    await material(id, [], "a.md", "가나다");
+    expect(await materialsHash(db, id)).toBe(before);
+    expect((await materialsMatch(db, id, before)).same).toBe(true);
+    await material(id, [], "c.md", "새 자료");
+    expect((await materialsMatch(db, id, before)).same).toBe(false);
   });
 
   it("materials text cannot close the fence; no materials gives null", async () => {

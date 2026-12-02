@@ -11,7 +11,7 @@ import { publish, type SegmentDto } from "./events";
 import { meetingMapRow } from "./map";
 import { hasAssembledAudio, removeMeetingFiles } from "./files";
 import { canAddSchedule } from "./schedule-review";
-import { listMaterials, materialsHash, NO_MATERIALS_HASH } from "./materials";
+import { listMaterials, materialsMatch } from "./materials";
 import { countTerm } from "./review-merge";
 import type { CompletionState, TermReviewDto } from "./types";
 import { renameSpeakersInReport } from "./speakers";
@@ -28,6 +28,11 @@ export const STT_DOWN_MESSAGE = "음성 인식 PC가 꺼져 있어요";
 export const JOB_FAILED_MESSAGE = "받아쓰기에 실패했어요";
 export const REPORT_FAILED_MESSAGE = "보고서를 만들지 못했어요";
 export const AUDIO_MISSING_MESSAGE = "녹음 파일을 찾을 수 없어요";
+/**
+ * Final report attempts per meeting (AI cost bound; `meeting_report.final_runs`): see ai.ts for what counts. Here, not
+ * in ai.ts, so the page's detail can read it without pulling the server.ts graph in.
+ */
+export const MAX_FINAL_REPORTS = 5;
 /** The final report was not regenerated: MAX_FINAL_REPORTS attempts were already made for this meeting (done + note). */
 export const REPORT_LIMIT_MESSAGE = "보고서를 다시 만들 수 있는 횟수를 모두 썼어요";
 export type Meeting = typeof meeting.$inferSelect;
@@ -279,11 +284,13 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
     ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review, schedules: r.schedules, termReview, completion: shownCompletion(r, m.status) }
     : null;
   const materialsChanged = await materialsChangedSince(db, r, meetingId);
+  // the attempt bound is reached: 「자료로 다시 정리」 and 다시 시도 are not offered (final review Minor 10)
+  const attemptsLeft = Math.max(0, MAX_FINAL_REPORTS - (r?.finalRuns ?? 0));
   // a map once linked but now deleted or purged: the manual switch is not offered (R4)
   const mapRow = m.mapLinkedAt ? await meetingMapRow(db, meetingId) : null;
   const mapGone = !!m.mapLinkedAt && (!mapRow || !!mapRow.deletedAt);
   return {
-    meeting: m, attendees, access, report, mapGone, segments, materialsChanged,
+    meeting: m, attendees, access, report, mapGone, segments, materialsChanged, attemptsLeft,
     canAddSchedule: await canAddSchedule(db, u.id, m.projectId),
     materials: await listMaterials(db, meetingId),
   };
@@ -412,7 +419,7 @@ async function materialsChangedSince(
   r: { final: unknown; materialsHash: string | null } | undefined,
   meetingId: string,
 ): Promise<boolean> {
-  return r?.final != null && (r.materialsHash ?? NO_MATERIALS_HASH) !== (await materialsHash(db, meetingId));
+  return r?.final != null && !(await materialsMatch(db, meetingId, r.materialsHash)).same;
 }
 
 /**
@@ -446,6 +453,7 @@ export async function requestReorganize(db: DB, u: SessionUser, meetingId: strin
   if (m.status !== "done" || !run) throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
   const [r] = await db.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
   if (!r) throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
+  if (r.finalRuns >= MAX_FINAL_REPORTS) throw new AppError("CONFLICT", REPORT_LIMIT_MESSAGE);
   const shown = shownCompletion(r, m.status);
   if (scope === "map" && shown?.state !== "failed") throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
   if (scope === "all" && !(await materialsChangedSince(db, r, meetingId))) throw new AppError("CONFLICT", REORGANIZE_UNCHANGED);

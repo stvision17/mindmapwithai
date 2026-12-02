@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, count, eq, lt, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
@@ -135,7 +135,9 @@ export async function extractMaterialTerms(deps: AiDeps, billTo: string | null, 
 export const materialForPrompt = (text: string) => text.replace(/<(\s*\/?\s*material)/gi, "＜$1");
 
 /**
- * STT hotwords of a meeting: attendee names first (by name), then each material's terms in upload order. Trimmed,
+ * STT hotwords of a meeting: attendee names first (by name), then the materials' terms taken in turns across the
+ * files, newest file first (its 1st term, the next file's 1st term, ..., then every file's 2nd term), so a later
+ * upload's terms are not crowded out by an earlier one's (final review Important 1). Trimmed,
  * commas removed, empty values dropped, distinct; cut so that the comma-joined string is at most HOTWORDS_MAX_CHARS
  * (a word that does not fit is skipped, never split).
  */
@@ -149,11 +151,21 @@ export async function meetingHotwords(db: DB, meetingId: string): Promise<string
     .select({ terms: meetingMaterial.terms })
     .from(meetingMaterial)
     .where(eq(meetingMaterial.meetingId, meetingId))
-    .orderBy(asc(meetingMaterial.createdAt), asc(meetingMaterial.id));
+    .orderBy(desc(meetingMaterial.createdAt), desc(meetingMaterial.id));
+  const turns: string[] = [];
+  for (let i = 0, more = true; more; i++) {
+    more = false;
+    for (const t of terms) {
+      if (i < t.terms.length) {
+        turns.push(t.terms[i]);
+        more = true;
+      }
+    }
+  }
   const seen = new Set<string>();
   const words: string[] = [];
   let len = 0;
-  for (const raw of [...names.map((n) => n.name), ...terms.flatMap((t) => t.terms)]) {
+  for (const raw of [...names.map((n) => n.name), ...turns]) {
     const w = raw.replace(/,/g, "").replace(/\s+/g, " ").trim();
     // Whisper special tokens (<|endoftext|> ...) are not words
     if (!w || w.includes("<|") || w.includes("|>") || seen.has(w)) continue;
@@ -166,10 +178,47 @@ export async function meetingHotwords(db: DB, meetingId: string): Promise<string
   return words;
 }
 
+/** The end of a material cut to its share of the prompt budget. */
+export const MATERIAL_CUT_MARK = "\n…(이하 생략)";
+
 /**
- * The meeting's materials as prompt text: each `### <name>`, a newline, then the markdown, in upload order, cut to `maxChars` from the
- * front (characters, not UTF-16 units). Fence-safe (materialForPrompt). null when there are none.
+ * Materials as prompt text within `maxChars` characters (not UTF-16 units): each `### <name>`, a newline, then the
+ * markdown, in upload order, joined by a blank line. When they do not all fit, every file gets a fair share (final
+ * review Important 1): the budget left after the headings and separators is split evenly; a file shorter than its
+ * share keeps all of it and gives the rest to the others (water-filling); a longer one is cut at its end and marked
+ * MATERIAL_CUT_MARK. Never longer than `maxChars`. Not fenced (see materialForPrompt).
  */
+export function shareMaterials(rows: { name: string; markdown: string }[], maxChars: number): string {
+  const chars = (t: string) => [...t];
+  const heads = rows.map((r) => `### ${r.name}\n`);
+  const bodies = rows.map((r) => chars(r.markdown));
+  const fixed = heads.reduce((n, h) => n + chars(h).length, 0) + Math.max(0, rows.length - 1) * 2;
+  const total = fixed + bodies.reduce((n, b) => n + b.length, 0);
+  let out: string;
+  if (total <= maxChars) {
+    out = rows.map((r, i) => heads[i] + r.markdown).join("\n\n");
+  } else {
+    const mark = chars(MATERIAL_CUT_MARK).length;
+    let left = Math.max(0, maxChars - fixed);
+    const take = new Array<number>(rows.length).fill(0);
+    const order = bodies.map((_, i) => i).sort((a, b) => bodies[a].length - bodies[b].length);
+    for (const [k, i] of order.entries()) {
+      const share = Math.floor(left / (order.length - k));
+      take[i] = Math.min(bodies[i].length, share);
+      left -= take[i];
+    }
+    out = rows
+      .map((r, i) => {
+        if (take[i] >= bodies[i].length) return heads[i] + r.markdown;
+        if (take[i] < mark) return heads[i] + bodies[i].slice(0, take[i]).join("");
+        return heads[i] + bodies[i].slice(0, take[i] - mark).join("") + MATERIAL_CUT_MARK;
+      })
+      .join("\n\n");
+  }
+  return chars(out).slice(0, maxChars).join("");
+}
+
+/** The meeting's materials for a prompt (shareMaterials within `maxChars`), fence-safe (materialForPrompt); null when none. */
 export async function materialsForPrompt(db: DB, meetingId: string, maxChars: number): Promise<string | null> {
   const rows = await db
     .select({ name: meetingMaterial.name, markdown: meetingMaterial.markdown })
@@ -177,24 +226,47 @@ export async function materialsForPrompt(db: DB, meetingId: string, maxChars: nu
     .where(eq(meetingMaterial.meetingId, meetingId))
     .orderBy(asc(meetingMaterial.createdAt), asc(meetingMaterial.id));
   if (!rows.length) return null;
-  const text = rows.map((r) => `### ${r.name}\n${r.markdown}`).join("\n\n");
-  return materialForPrompt([...text].slice(0, maxChars).join(""));
+  return materialForPrompt(shareMaterials(rows, maxChars));
 }
 
 /** The materials hash of a meeting without materials (also what a missing `materials_hash` stands for: R-d). */
 export const NO_MATERIALS_HASH = createHash("sha256").update(JSON.stringify([])).digest("hex");
 
-/**
- * Identity of the meeting's materials as the final pass reads them: sha-256 of the `[id, markdown]` pairs in upload
- * order (NO_MATERIALS_HASH when there are none). A changed set means the final report is made again.
- */
-export async function materialsHash(db: DB, meetingId: string): Promise<string> {
-  const rows = await db
-    .select({ id: meetingMaterial.id, markdown: meetingMaterial.markdown })
+const sha = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
+type HashRow = { id: string; name: string; markdown: string };
+async function hashRows(db: DB, meetingId: string): Promise<HashRow[]> {
+  return db
+    .select({ id: meetingMaterial.id, name: meetingMaterial.name, markdown: meetingMaterial.markdown })
     .from(meetingMaterial)
     .where(eq(meetingMaterial.meetingId, meetingId))
     .orderBy(asc(meetingMaterial.createdAt), asc(meetingMaterial.id));
-  return createHash("sha256").update(JSON.stringify(rows.map((r) => [r.id, r.markdown]))).digest("hex");
+}
+/** Content identity: the sorted `[name, sha-256(markdown)]` pairs, so deleting a file and uploading it again is no change. */
+function contentHash(rows: HashRow[]): string {
+  if (!rows.length) return NO_MATERIALS_HASH;
+  const pairs = rows.map((r) => `${r.name}\u0000${sha(r.markdown)}`).sort();
+  return sha(["content", pairs]);
+}
+/** The hash stored before the final review (row ids): a meeting saved then still counts as unchanged. */
+const legacyHash = (rows: HashRow[]) => sha(rows.map((r) => [r.id, r.markdown]));
+
+/**
+ * Identity of the meeting's materials as the final pass reads them: their content (names and markdown, not row ids:
+ * final review Minor 9), NO_MATERIALS_HASH when there are none. A changed set means the final report is made again.
+ */
+export async function materialsHash(db: DB, meetingId: string): Promise<string> {
+  return contentHash(await hashRows(db, meetingId));
+}
+
+/**
+ * Whether the stored materials hash (null on older meetings = no materials, R-d) still matches the meeting's
+ * materials, also when it was stored in the older id-keyed form; `hash` is the current one, to store.
+ */
+export async function materialsMatch(db: DB, meetingId: string, stored: string | null): Promise<{ same: boolean; hash: string }> {
+  const rows = await hashRows(db, meetingId);
+  const hash = contentHash(rows);
+  const s = stored ?? NO_MATERIALS_HASH;
+  return { same: s === hash || (rows.length > 0 && s === legacyHash(rows)), hash };
 }
 
 /** extractMaterialTerms, plus whether a model was asked (false: nobody to bill, or AI off / out of credit / over quota). */

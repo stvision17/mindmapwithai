@@ -28,6 +28,7 @@ export function CompletionBanner({
   canEdit,
   onRetry,
   onUndone,
+  retryLimitText = null,
 }: {
   completion: CompletionState | null;
   canEdit: boolean;
@@ -35,6 +36,8 @@ export function CompletionBanner({
   onRetry: () => Promise<string | null>;
   /** After a successful restore: records 되돌리기 on the server (its failure only leaves 되돌리기 offered after a reload). */
   onUndone: (versionId: string) => Promise<void>;
+  /** Set when the attempt bound is reached: shown instead of 다시 시도. */
+  retryLimitText?: string | null;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -92,7 +95,13 @@ export function CompletionBanner({
       ) : (
         <p role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-control bg-muted px-3 py-2 text-sm">
           <span data-testid="completion-text">맵 정리 실패</span>
-          {canEdit && (
+          {canEdit && retryLimitText && (
+            <>
+              <span aria-hidden>·</span>
+              <span className="text-muted-foreground">{retryLimitText}</span>
+            </>
+          )}
+          {canEdit && !retryLimitText && (
             <>
               <span aria-hidden>·</span>
               <button type="button" disabled={busy} onClick={() => void retry()} className={SECONDARY}>
