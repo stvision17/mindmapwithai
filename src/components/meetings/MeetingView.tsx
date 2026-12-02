@@ -357,6 +357,13 @@ export function MeetingView({
           // 되돌리기 and 다시 시도 only while nothing else runs on the meeting
           canEdit={manage && live.status === "done"}
           onRetry={() => reorganize("map")}
+          onUndone={async (versionId) => {
+            await fetch(`/api/meetings/${encodeURIComponent(id)}/completion`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ undone: versionId }),
+            });
+          }}
         />
       )}
 

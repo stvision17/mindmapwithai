@@ -3,7 +3,8 @@
  *
  *   npx tsx scripts/meeting-real-check.ts
  *
- * Reads ANTHROPIC_API_KEY from the environment (or ENV_FILE / .env); the key is never printed. Uses only made-up data:
+ * Reads ANTHROPIC_API_KEY from the process environment, after loading a dotenv file (ENV_FILE, default .env) into it as
+ * server.ts does; the key is never printed. Uses only made-up data:
  * tests/fixtures/meeting-synthetic.txt (15 lines: a misheard term 대쉬보드 for the material's 대시보드, a relative date
  * 「다음 주 화요일」 and a todo due 12월 5일), a made-up material and a 12-node made-up meeting map. Never real meetings.
  *

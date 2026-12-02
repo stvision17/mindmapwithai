@@ -399,6 +399,8 @@ function transcriptHash(segs: Seg[]): string {
     .update(JSON.stringify(segs.map((g) => [g.seq, g.startMs, g.endMs, g.speaker, g.text])))
     .digest("hex");
 }
+/** The stored hash of a final pass over no segments (an empty report). */
+const EMPTY_TRANSCRIPT_HASH = transcriptHash([]);
 
 /** Final transcript parts: one, or 20-minute windows when the prompt lines would pass FINAL_PART_CHARS. */
 function splitParts(segs: Seg[], lineOf: (g: Seg, i: number) => string): Seg[][] {
@@ -592,16 +594,20 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
     console.warn(`[meetings] ${meetingId} final report not regenerated: ${MAX_FINAL_REPORTS} attempts already made`);
     return { note: REPORT_LIMIT_MESSAGE };
   }
+  // Fable S6: a final over no segments stored an empty report; it was not the first final pass (R2), so the first one
+  // over a real transcript still gets the 1단계 delta and claims the completion
+  const first = !rep?.final || (rep.finalHash === EMPTY_TRANSCRIPT_HASH && !rep.completionRanAt);
   const progress = { answered: 0 };
   try {
-    await runFinal(deps, m, rep, segs, { hash, materials: mHash }, progress);
+    await runFinal(deps, m, first && rep ? { ...rep, final: null } : rep, segs, { hash, materials: mHash }, progress);
   } catch (e) {
     // Carry item (Task 10): an attempt that never reached a model costs nothing, so it does not use up the bound
     if (!progress.answered && isUnbilled(e)) await giveBackAttempt(db, meetingId).catch((e2) => console.error(`[meetings] ${meetingId} give back`, e2));
     throw e;
   }
-  // R2: the map completion runs once, after the first final pass (its 1단계 delta is already applied)
-  if (!rep?.final && (await claimCompletion(db, meetingId))) await runMapCompletion(deps, meetingId);
+  // R2: the map completion runs once, after the first final pass (its 1단계 delta is already applied); the pass above
+  // was billed, so the attempt stands whatever the completion does
+  if (first && (await claimCompletion(db, meetingId))) await runMapCompletion(deps, meetingId);
 }
 
 /**
@@ -610,8 +616,10 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
  * `all`: 1단계 again on the stored final segments, human edits included (no STT, no carryReview: R-a), never with a map
  * delta (R-f), the stored transcript hash kept and the current materials hash saved; then the map completion. `map`: the
  * map completion only. Both mark `completion_ran_at` now; billing goes to the creator. Always ends with the conditional
- * `reporting → done` (published); a 1단계 failure ends `done` with REPORT_FAILED_MESSAGE and the stored report stays.
- * A server restart meanwhile requeues the meeting (`reporting → queued`, a re-STT that never runs the completion: R2).
+ * `reporting → done` (published) that also ends the `running` marker requestReorganize set (the new outcome, else the
+ * state before it); a 1단계 failure ends `done` with REPORT_FAILED_MESSAGE and the stored report stays. A run that
+ * reached no model at all (the completion skipped or unbilled, and no billed 1단계 call) gives its attempt back
+ * (review I-1, Fable S8). A server restart meanwhile ends `done` with the completion `failed` (queue resetStuck, S2).
  */
 export async function reorganizeMeeting(deps: MeetingAiDeps, meetingId: string, scope: "all" | "map"): Promise<void> {
   const { db } = deps;
@@ -626,6 +634,7 @@ export async function reorganizeMeeting(deps: MeetingAiDeps, meetingId: string, 
       return;
     }
     await markCompletionRan(db, meetingId);
+    let billed = false;
     if (scope === "all") {
       const rep = await reportRow(db, meetingId);
       const segs = await finalSegments(db, meetingId);
@@ -634,6 +643,7 @@ export async function reorganizeMeeting(deps: MeetingAiDeps, meetingId: string, 
         const progress = { answered: 0 };
         try {
           await runFinal(deps, m, rep, segs, { hash: null, materials: mHash }, progress, { noMap: true });
+          billed = true;
         } catch (e) {
           if (!progress.answered && isUnbilled(e)) await giveBackAttempt(db, meetingId).catch((e2) => console.error(`[meetings] ${meetingId} give back`, e2));
           throw e;
@@ -642,7 +652,9 @@ export async function reorganizeMeeting(deps: MeetingAiDeps, meetingId: string, 
         await db.update(meetingReport).set({ materialsHash: mHash }).where(eq(meetingReport.meetingId, meetingId));
       }
     }
-    await runMapCompletion(deps, meetingId);
+    const reached = { model: false };
+    await runMapCompletion(deps, meetingId, { reached });
+    if (!billed && !reached.model) await giveBackAttempt(db, meetingId).catch((e2) => console.error(`[meetings] ${meetingId} give back`, e2));
   } catch (e) {
     console.error(`[meetings] ${meetingId} reorganize (${scope}) failed`, e);
     error = REPORT_FAILED_MESSAGE;
@@ -651,13 +663,22 @@ export async function reorganizeMeeting(deps: MeetingAiDeps, meetingId: string, 
   }
 }
 
-/** `reporting → done` (conditional: only while still reporting and not deleted), published like the queue's. */
+/**
+ * In one transaction: the `running` completion marker becomes its `result`, else the state before it (`prev`), and
+ * `reporting → done` (conditional: only while still reporting and not deleted), published like the queue's.
+ */
 async function endReorganize(db: DB, meetingId: string, error: string | null): Promise<void> {
-  const r = await db
-    .update(meeting)
-    .set({ status: "done", progress: 100, error })
-    .where(and(eq(meeting.id, meetingId), eq(meeting.status, "reporting"), isNull(meeting.deletedAt)))
-    .returning({ mapId: meeting.mapId, sttLive: meeting.sttLiveAvailable });
+  const r = await db.transaction(async (tx) => {
+    await tx
+      .update(meetingReport)
+      .set({ completion: sql`coalesce(${meetingReport.completion}->'result', nullif(${meetingReport.completion}->'prev', 'null'::jsonb))` })
+      .where(and(eq(meetingReport.meetingId, meetingId), sql`${meetingReport.completion}->>'state' = 'running'`));
+    return tx
+      .update(meeting)
+      .set({ status: "done", progress: 100, error })
+      .where(and(eq(meeting.id, meetingId), eq(meeting.status, "reporting"), isNull(meeting.deletedAt)))
+      .returning({ mapId: meeting.mapId, sttLive: meeting.sttLiveAvailable });
+  });
   if (!r.length) return;
   publish(meetingId, { type: "status", status: "done", progress: 100, sttLive: r[0].sttLive, mapId: r[0].mapId, ...(error ? { error } : {}) });
 }

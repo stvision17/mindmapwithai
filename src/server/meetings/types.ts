@@ -99,7 +99,7 @@ export type TermAction = "accept" | "edit" | "skip" | "revert";
 export type TermReviewDto = Omit<TermReviewItem, "applied"> & { occurrences: number };
 
 /** Why one map completion op was not applied (dropped individually; the others still apply). */
-export type CompletionDropReason = "unknown-id" | "root" | "cycle" | "stale" | "invalid" | "has-comments" | "cap" | "map-full";
+export type CompletionDropReason = "unknown-id" | "root" | "cycle" | "stale" | "invalid" | "has-comments" | "has-content" | "cap" | "map-full";
 
 /** What one map completion (맵 완성, 2단계) changed. */
 export type CompletionResult = {
@@ -113,8 +113,24 @@ export type CompletionResult = {
 
 /**
  * The last map completion of a meeting (`meeting_report.completion`), shown as the banner: `done` with the counts and
- * the 「맵 완성 전 (자동 저장)」 version to undo to (null when nothing changed), or `failed` (「맵 정리 실패 · 다시 시도」).
+ * the 「맵 완성 전 (자동 저장)」 version to undo to (null when nothing changed; `undone` once 되돌리기 restored it), or
+ * `failed` (「맵 정리 실패 · 다시 시도」). `skipped`: it ran with nothing to tidy (no banner). `running`: stored only on
+ * the server while 「자료로 다시 정리」 / 다시 시도 runs, with the state before it (`prev`) and the new outcome once
+ * saved (`result`); the run's end stores `result ?? prev`, a restart meanwhile `result ?? failed` (queue resetStuck).
+ * The page never sees it (getMeetingDetail shows `result ?? prev`).
  */
 export type CompletionState =
-  | { state: "done"; versionId: string | null; categories: number; moved: number; merged: number; renamed: number; at: string }
-  | { state: "failed"; at: string };
+  | {
+      state: "done";
+      versionId: string | null;
+      categories: number;
+      moved: number;
+      merged: number;
+      renamed: number;
+      reordered?: number;
+      undone?: boolean;
+      at: string;
+    }
+  | { state: "failed"; at: string }
+  | { state: "skipped"; at: string }
+  | { state: "running"; prev: CompletionState | null; result?: CompletionState; at: string };
