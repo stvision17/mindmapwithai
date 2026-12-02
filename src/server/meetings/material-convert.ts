@@ -264,6 +264,26 @@ async function checkDocxParts(zip: JSZip): Promise<void> {
   }
 }
 
+// Only body text is kept. mammoth repeats a footnote/endnote under every reference to it, so a short file can make it
+// emit gigabytes: the note parts (and their rels) are left out of what mammoth reads, and every reference element is
+// removed from what it does read, so a rels Target pointing a note relationship at some other part cannot bring it
+// back. Anything still looking like a reference after that is refused rather than trusted.
+const NOTE_PARTS = /(^|\/)(_rels\/)?(footnotes|endnotes|comments)[^/]*\.xml(\.rels)?$/i;
+const NOTE_REF_NAME = String.raw`(?:[A-Za-z_][\w.-]*:)?(?:footnote|endnote|comment)Reference`;
+const NOTE_REF_TAG = new RegExp(
+  String.raw`<${NOTE_REF_NAME}(?:\s+[^\s=<>/]+\s*=\s*(?:"[^"]*"|'[^']*'))*\s*/?>|</${NOTE_REF_NAME}\s*>`,
+  "g",
+);
+const NOTE_REF_LEFT = new RegExp(String.raw`<\s*/?\s*${NOTE_REF_NAME}(?![\w.-])`);
+/** mammoth's html is refused above this (a full 100k-char material with dense tables stays well under it) */
+export const HTML_MAX_CHARS = 10 * MATERIAL_MAX_TOTAL_CHARS;
+
+function withoutNoteReferences(xml: string): string {
+  const out = xml.replace(NOTE_REF_TAG, "");
+  if (NOTE_REF_LEFT.test(out)) throw unreadable();
+  return out;
+}
+
 async function docxToMarkdown(bytes: Uint8Array, maxChars: number): Promise<string> {
   const zip = await loadZip(bytes);
   // mammoth builds a DOM of what it parses (gigabytes for tens of MB of XML). The safety boundary: mammoth only ever
@@ -275,10 +295,11 @@ async function docxToMarkdown(bytes: Uint8Array, maxChars: number): Promise<stri
   const textOnly = new JSZip();
   let chars = 0;
   for (const f of textParts(zip)) {
-    const data = await f.async("uint8array");
-    textOnly.file(f.name, data, { createFolders: false });
-    chars += wordTextLength(new TextDecoder().decode(data));
+    const xml = new TextDecoder().decode(await f.async("uint8array"));
+    chars += wordTextLength(xml);
     if (chars > maxChars) throw tooLong();
+    if (NOTE_PARTS.test(f.name)) continue;
+    textOnly.file(f.name, withoutNoteReferences(xml), { createFolders: false });
   }
   const buffer = await textOnly.generateAsync({ type: "nodebuffer", compression: "STORE" });
   const { default: mammoth } = await import("mammoth");
@@ -296,6 +317,7 @@ async function docxToMarkdown(bytes: Uint8Array, maxChars: number): Promise<stri
   } catch {
     throw unreadable();
   }
+  if (html.length > HTML_MAX_CHARS) throw tooLong();
   return htmlToMarkdown(html);
 }
 
