@@ -1,10 +1,12 @@
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { meetingReport, meetingSegment } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
+import { getRuntime } from "@/server/runtime";
 import { getMeetingAccess } from "./service";
-import type { ReviewAction, ReviewItem } from "./types";
+import { countTerm, replaceTerm } from "./review-merge";
+import type { ReviewAction, ReviewItem, TermAction, TermChange, TermReviewItem } from "./types";
 
 /**
  * Accepts, reverts or edits one item of the final report's transcript review (manage access). Next routes import this
@@ -65,3 +67,169 @@ export async function applyReview(
 
 const MAX_EDIT_CHARS = 2000;
 const EDIT_MESSAGE = "고칠 말을 입력해 주세요";
+
+const TERM_DONE_MESSAGE = "이미 처리한 용어예요";
+const TERM_NOWHERE_MESSAGE = "바꿀 곳이 없어요";
+const TERM_EDIT_MESSAGE = "바꿀 말을 입력해 주세요";
+const MAX_TERM_CHARS = 100;
+
+type Report = NonNullable<typeof meetingReport.$inferSelect.final>;
+
+/** Every string of the final report with its path ("summary.0", "todos.2.task"). */
+function reportStrings(r: Report): [string, string][] {
+  const out: [string, string][] = [];
+  r.summary.forEach((s, i) => out.push([`summary.${i}`, s]));
+  r.decisions.forEach((s, i) => out.push([`decisions.${i}`, s]));
+  r.todos.forEach((t, i) => {
+    for (const k of ["task", "owner", "due"] as const) {
+      const v = t[k];
+      if (typeof v === "string") out.push([`todos.${i}.${k}`, v]);
+    }
+  });
+  return out;
+}
+
+/** A copy of the report with the string at `path` set to `value` (a path that no longer exists is skipped). */
+function setReportString(r: Report, path: string, value: string): Report {
+  const [list, i, k] = path.split(".");
+  const n = Number(i);
+  if (list === "summary" || list === "decisions") {
+    if (!(n < r[list].length)) return r;
+    return { ...r, [list]: r[list].map((s, j) => (j === n ? value : s)) };
+  }
+  if (list === "todos" && (k === "task" || k === "owner" || k === "due") && n < r.todos.length) {
+    return { ...r, todos: r.todos.map((t, j) => (j === n ? { ...t, [k]: value } : t)) };
+  }
+  return r;
+}
+
+const reportString = (r: Report, path: string) => reportStrings(r).find(([p]) => p === path)?.[1];
+
+/**
+ * 🟣 용어 검토 (manage access): accept / edit (직접 수정: the typed words become `to`) / skip / revert one term item.
+ * - accept and edit (from open, skipped or reverted; accepted is a CONFLICT): every `from` in all final segments and
+ *   the final report becomes `to` (replaceTerm: plain text, applied once), each change recorded on the item; CONFLICT
+ *   when neither holds `from` (the map is not looked at: it is written after commit). After commit, the meeting
+ *   map's node texts and notes go through runtime.meetingMapTerms (server.ts), never awaited under the row lock, and
+ *   the node changes are stored in a second small update.
+ * - revert (accepted only; otherwise nothing happens): each recorded change whose place still holds its `after` gets
+ *   its `before` back; places changed since keep their text. The map's nodes likewise, after commit.
+ * - skip (open or reverted; accepted is a CONFLICT): the state only.
+ * A failing map write is logged: the transcript and report change stands.
+ */
+export async function applyTerm(
+  db: DB,
+  user: SessionUser,
+  meetingId: string,
+  itemId: string,
+  action: TermAction,
+  text?: string,
+): Promise<void> {
+  if (action !== "accept" && action !== "edit" && action !== "skip" && action !== "revert") throw new AppError("VALIDATION", "잘못된 요청입니다");
+  const { access } = await getMeetingAccess(db, user, meetingId);
+  if (access !== "manage") throw new AppError("FORBIDDEN", "회의를 수정할 권한이 없습니다");
+  const typed = action === "edit" ? (typeof text === "string" ? text.trim() : "") : "";
+  if (action === "edit" && (!typed || typed.length > MAX_TERM_CHARS)) throw new AppError("VALIDATION", TERM_EDIT_MESSAGE);
+
+  type MapWork = { apply: [string, string] } | { revert: TermChange[] };
+  const work: { map: MapWork | null } = { map: null };
+  await db.transaction(async (tx) => {
+    const [rep] = await tx.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1).for("update");
+    const terms: TermReviewItem[] = rep?.termReview ?? [];
+    const k = terms.findIndex((t) => t.id === itemId);
+    if (!rep || k < 0) throw new AppError("NOT_FOUND", "용어 항목을 찾을 수 없습니다");
+    const item = terms[k];
+    const save = (changed: TermReviewItem, final: Report | null) =>
+      tx
+        .update(meetingReport)
+        .set({ termReview: terms.map((t, i) => (i === k ? changed : t)), ...(final ? { final } : {}) })
+        .where(eq(meetingReport.meetingId, meetingId));
+
+    if (action === "skip") {
+      if (item.state === "skipped") return;
+      if (item.state === "accepted") throw new AppError("CONFLICT", TERM_DONE_MESSAGE);
+      await save({ ...item, state: "skipped" }, null);
+      return;
+    }
+    const segs = await tx
+      .select({ id: meetingSegment.id, seq: meetingSegment.seq, text: meetingSegment.text })
+      .from(meetingSegment)
+      .where(and(eq(meetingSegment.meetingId, meetingId), eq(meetingSegment.kind, "final")))
+      .orderBy(asc(meetingSegment.seq));
+
+    if (action === "revert") {
+      if (item.state !== "accepted") return;
+      const applied = item.applied ?? { segments: [], report: [], nodes: [] };
+      const bySeq = new Map(segs.map((g) => [String(g.seq), g]));
+      for (const c of applied.segments) {
+        const g = bySeq.get(c.key);
+        if (g && g.text === c.after) await tx.update(meetingSegment).set({ text: c.before }).where(eq(meetingSegment.id, g.id));
+      }
+      let final = rep.final ?? null;
+      for (const c of applied.report) if (final && reportString(final, c.key) === c.after) final = setReportString(final, c.key, c.before);
+      const rest: TermReviewItem = { ...item, state: "reverted" };
+      delete rest.applied;
+      await save(rest, final !== rep.final ? final : null);
+      work.map = { revert: applied.nodes };
+      return;
+    }
+
+    if (item.state === "accepted") throw new AppError("CONFLICT", TERM_DONE_MESSAGE);
+    const from = item.from;
+    const to = action === "edit" ? typed : item.to;
+    if (to === from) throw new AppError("VALIDATION", TERM_EDIT_MESSAGE);
+    const segments: TermChange[] = [];
+    for (const g of segs) {
+      if (!countTerm(g.text, from, to)) continue;
+      const next = replaceTerm(g.text, from, to);
+      await tx.update(meetingSegment).set({ text: next }).where(eq(meetingSegment.id, g.id));
+      segments.push({ key: String(g.seq), before: g.text, after: next });
+    }
+    let final = rep.final ?? null;
+    const report: TermChange[] = [];
+    if (final) {
+      for (const [path, s] of reportStrings(final)) {
+        if (!countTerm(s, from, to)) continue;
+        const next = replaceTerm(s, from, to);
+        final = setReportString(final, path, next);
+        report.push({ key: path, before: s, after: next });
+      }
+    }
+    if (!segments.length && !report.length) throw new AppError("CONFLICT", TERM_NOWHERE_MESSAGE);
+    await save(
+      { ...item, to, ...(action === "edit" ? { edited: true } : {}), state: "accepted", applied: { segments, report, nodes: [] } },
+      report.length ? final : null,
+    );
+    work.map = { apply: [from, to] };
+  });
+
+  const hook = getRuntime().meetingMapTerms;
+  const done = work.map;
+  if (!done || !hook) return;
+  const undo = (nodes: TermChange[]) =>
+    hook.revert(meetingId, user.id, nodes).catch((e) => console.error(`[meetings] ${meetingId} term not reverted in the map`, e));
+  if ("revert" in done) {
+    if (done.revert.length) await undo(done.revert);
+    return;
+  }
+  const [from, to] = done.apply;
+  let nodes: TermChange[] = [];
+  try {
+    nodes = await hook.apply(meetingId, user.id, from, to);
+  } catch (e) {
+    console.error(`[meetings] ${meetingId} term not applied to the map`, e);
+  }
+  if (!nodes.length) return;
+  // the node changes join the item while it is still this accept; a revert or another accept meanwhile: undo them
+  const kept = await db.transaction(async (tx) => {
+    const [rep] = await tx.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1).for("update");
+    const terms: TermReviewItem[] = rep?.termReview ?? [];
+    const k = terms.findIndex((t) => t.id === itemId);
+    const item = terms[k];
+    if (!item || item.state !== "accepted" || item.to !== to || !item.applied || item.applied.nodes.length) return false;
+    const changed: TermReviewItem = { ...item, applied: { ...item.applied, nodes } };
+    await tx.update(meetingReport).set({ termReview: terms.map((t, i) => (i === k ? changed : t)) }).where(eq(meetingReport.meetingId, meetingId));
+    return true;
+  });
+  if (!kept) await undo(nodes);
+}

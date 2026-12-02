@@ -136,6 +136,7 @@ const MEETING_RULES_NO_MAP = [
 ];
 const MEETING_REVIEW_RULES = [
   "Review the transcript lines: `fix` for a sentence that was clearly misheard (suggestion = the corrected words), `flag` for something to check (a word that looks misheard, a contradiction, a number to confirm). Each item names its line number; its original must quote words of that line exactly. Give a short reason.",
+  "List misheard or miswritten terms across the whole transcript as terms {from, to, reason}; prefer the spelling used in <materials>; at most 30.",
 ];
 const MEETING_SCHEDULE_RULES = [
   "List schedules: promises, deadlines and next meetings with a definite date, and todos with a definite due date, as one list. Resolve relative dates against the meeting date; skip vague ones (곧, 다음에). assignee only when it is one of the attendees. line = the transcript line.",

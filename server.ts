@@ -17,7 +17,7 @@ import { applyClientIp, describeTrustedProxies } from "./src/server/clientIp";
 import { createGracefulShutdown, shutdownOnStdinEnd } from "./src/server/shutdown";
 import { createKeyedQueue, createMcpHandler, isMcpRequest } from "./src/server/mcp/handler";
 import { generateFinalReport } from "./src/server/meetings/ai";
-import { renameSpeakersInMap } from "./src/server/meetings/map-writer";
+import { applyTermInMap, renameSpeakersInMap, revertTermInMap } from "./src/server/meetings/map-writer";
 import { pathOf } from "./src/server/requestPath";
 import { startMailWorker } from "./src/server/mail/worker";
 
@@ -83,6 +83,12 @@ app.prepare().then(() => {
       renameSpeakersInMap({ db: runtime.db, collab: getRuntime().collab, mapWrites }, id).catch((e) =>
         console.error(`[meetings] ${id} speaker names not applied to the map`, e),
       );
+    };
+    // 🟣 term review → node texts and notes of the meeting map (applyTerm calls it after its transaction)
+    const mapDeps = () => ({ db: runtime.db, collab: getRuntime().collab, mapWrites });
+    runtime.meetingMapTerms = {
+      apply: (id, userId, from, to) => applyTermInMap(mapDeps(), id, userId, from, to),
+      revert: (id, userId, changes) => revertTermInMap(mapDeps(), id, userId, changes),
     };
   }
   getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)

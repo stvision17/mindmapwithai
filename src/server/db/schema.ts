@@ -3,7 +3,7 @@ import {
   primaryKey, unique, index, uniqueIndex,
 } from "drizzle-orm/pg-core";
 
-import type { MeetingReport, ReviewItem, ScheduleCandidate } from "@/server/meetings/types";
+import type { MeetingReport, ReviewItem, ScheduleCandidate, TermReviewItem } from "@/server/meetings/types";
 
 const bytea = customType<{ data: Buffer; driverData: Buffer | Uint8Array }>({
   dataType: () => "bytea",
@@ -259,10 +259,14 @@ export const meetingReport = pgTable("meeting_report", {
   review: jsonb("review").$type<ReviewItem[]>().default([]).notNull(),
   /** Schedule candidates of the final pass (일정 검토); an approved one became a schedule_item. */
   schedules: jsonb("schedules").$type<ScheduleCandidate[]>().default([]).notNull(),
+  /** 🟣 term review of the final pass (용어 검토); an accepted item records the exact changes it made. */
+  termReview: jsonb("term_review").$type<TermReviewItem[]>().default([]).notNull(),
   /** Transcript time (ms from meeting start) the last interim report and map refresh covered. */
   interimThroughMs: integer("interim_through_ms").default(0).notNull(),
   /** Hash of the final transcript the final report was made from (a re-run with the same text is skipped). */
   finalHash: text("final_hash"),
+  /** Hash of the meeting's materials the last final report was made with (null on older meetings = no materials). */
+  materialsHash: text("materials_hash"),
   /** Final reports made for this meeting (AI cost bound, MAX_FINAL_REPORTS). */
   finalRuns: integer("final_runs").default(0).notNull(),
   updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),

@@ -372,6 +372,8 @@ describe("meeting AI: reports", () => {
       expect(json).not.toMatch(/prefixItems|maxLength|minLength|"minimum"|"maximum"|maxItems|"minItems":[2-9]|oneOf/);
     }
     expect(seen).toHaveLength(6);
+    // the final pass's 🟣 terms are part of both final schemas
+    for (const k of [1, 4]) expect(JSON.stringify((seen[k].output_config as { format: unknown }).format)).toContain('"terms"');
   });
 
   it("a final that fails every time stops after MAX attempts (fix I-1)", async () => {
@@ -595,7 +597,11 @@ describe("meeting AI: reports", () => {
       const args = buildCliArgs({ feature: "meeting_final", model: "claude-sonnet-5-5", system: "s", prompt: "p", schema, effort: "low" } as AiRequest<unknown>);
       const json = args[args.indexOf("--json-schema") + 1];
       expect(json).not.toMatch(/prefixItems|maxLength|minLength|minimum|maximum|maxItems|"minItems":[2-9]|oneOf/);
+      if (schema === FinalSchema || schema === FinalNoMapSchema) expect(json).toContain('"terms"');
     }
+    // R-b: an answer without terms (older fakes, a model omitting them) still parses, as no terms
+    expect(FinalSchema.parse({ report: REPORT, review: [], delta: EMPTY_DELTA }).terms).toEqual([]);
+    expect(FinalNoMapSchema.parse({ report: REPORT, review: [] }).terms).toEqual([]);
   });
 });
 

@@ -10,6 +10,7 @@ import type { MeetingAudioHandle } from "@/server/meetings/audio-socket";
 import type { SttClient } from "@/server/meetings/stt-client";
 import type { KeyedQueue } from "@/server/mcp/tools";
 import { meetingEvents, type MeetingEvents } from "@/server/meetings/events";
+import type { TermChange } from "@/server/meetings/types";
 
 /** The running realtime server (src/server/collab/server.ts), set by server.ts. */
 export interface CollabHandle {
@@ -58,6 +59,15 @@ export interface Runtime {
    * `meetingAudio.refreshHotwords`: a recording's live STT session is swapped for the new hotwords.
    */
   onMaterialsChanged?: (meetingId: string) => void;
+  /**
+   * 🟣 term review in the meeting map (node text and note), called by applyTerm after its transaction. server.ts sets
+   * it (meetings on only) to applyTermInMap / revertTermInMap (map-writer.ts, server.ts graph only: carry-in d); unset =
+   * the map is left as it is. `apply` answers the exact changes it made, `revert` undoes those still as written.
+   */
+  meetingMapTerms?: {
+    apply(meetingId: string, userId: string, from: string, to: string): Promise<TermChange[]>;
+    revert(meetingId: string, userId: string, changes: TermChange[]): Promise<void>;
+  };
   /** The final-pass queue, set by server.ts when meetings are on (shutdown stops it). */
   meetingQueue?: { kick(meetingId?: string): void; stop(): Promise<void> } | null;
   /** The mail worker (src/server/mail/worker.ts), set by server.ts when mail is configured (shutdown stops it). */

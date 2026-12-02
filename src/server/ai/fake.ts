@@ -11,6 +11,7 @@ const EMPTY_DELTA = { add: [], rewrite: [], remove: [], flags: [] };
  *   rewrites `테스트 주제 1` to `테스트 주제 1 (정리)` (ids and `seen` from the outline in the prompt). When line 1
  *   has a speaker label (`[mm:ss 화자1]`), it also adds `<label> 발언` under the root (naming speakers renames it).
  * - final also lists one schedule `테스트 일정` on the meeting date (the `Meeting date:` line of the prompt), line 1.
+ * - final also lists one term `테스트` → `테스트(용어)` (🟣 용어 검토) when the transcript contains 테스트.
  * - the merge of a long meeting's parts: the fixed final report.
  */
 function fakeMeeting(feature: "meeting_interim" | "meeting_final", prompt: string): unknown {
@@ -36,9 +37,12 @@ function fakeMeeting(feature: "meeting_interim" | "meeting_final", prompt: strin
   const speaker = /^1\. \[\d+:\d+ (화자\d+)\]/m.exec(prompt)?.[1];
   const root = lines[0]?.[1];
   const meetingDay = /Meeting date: (\d{4}-\d{2}-\d{2})/.exec(prompt)?.[1];
+  // the transcript block only: the report and map blocks hold 테스트 too
+  const transcript = /<transcript>\n([\s\S]*?)\n<\/transcript>/.exec(prompt)?.[1] ?? "";
   return {
     report,
     schedules: first && meetingDay ? [{ title: "테스트 일정", startDate: meetingDay, line: 1 }] : [],
+    terms: transcript.includes("테스트") ? [{ from: "테스트", to: "테스트(용어)", reason: "테스트 용어" }] : [],
     review: first ? [{ kind: "fix", line: 1, original: first, suggestion: `${first}(수정)`, reason: "테스트 수정" }] : [],
     delta: {
       ...EMPTY_DELTA,

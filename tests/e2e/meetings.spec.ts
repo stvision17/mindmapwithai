@@ -184,6 +184,33 @@ test.describe("meeting pages", () => {
     await expect(item).toContainText("직접 고침");
   });
 
+  test("term review: 수락 replaces 테스트 in the transcript", async ({ page }) => {
+    test.skip(test.info().project.name !== "desktop", "one project is enough");
+    const ffmpeg = ffmpegRuns();
+    if (!ffmpeg) console.warn("[meetings.e2e] no runnable ffmpeg (FFMPEG_PATH or PATH): upload SKIPPED");
+    test.skip(!ffmpeg, "ffmpeg not available");
+    await login(page, E2E_USERS.alice);
+    const projectId = await newProject(page, "용어검토");
+    const id = await newMeeting(page, projectId, "용어 검토 회의", "upload");
+    await openMeeting(page, id);
+    await page.getByLabel("녹음 파일", { exact: true }).setInputFiles({ name: "회의.wav", mimeType: "audio/wav", buffer: wav(70) });
+    await expect(status(page)).toHaveText("완료", { timeout: 70_000 });
+    // the fake final pass lists one term: 테스트 → 테스트(용어), in both lines of the fake transcript
+    const term = page.getByTestId("term-item");
+    await expect(term).toHaveCount(1);
+    await expect(term).toContainText("테스트(용어)");
+    await expect(term).toContainText("(2곳)");
+    await expect(page.getByTestId("review-list")).toContainText("받아쓰기 검토 2개");
+    await term.getByRole("button", { name: "수락" }).click();
+    await expect(term).toHaveAttribute("data-state", "accepted");
+    await expect(term).toContainText("(0곳)");
+    await expect(page.getByTestId("transcript-line").filter({ hasText: "테스트(용어) 문장" })).toHaveCount(2);
+    await expect(page.getByTestId("report-panel")).toContainText("테스트(용어) 최종 요약");
+    await term.getByRole("button", { name: "되돌리기" }).click();
+    await expect(term).toHaveAttribute("data-state", "reverted");
+    await expect(page.getByTestId("transcript-line").filter({ hasText: "테스트(용어)" })).toHaveCount(0);
+  });
+
   test("schedule review: 승인 adds the item to the schedule page", async ({ page }) => {
     test.skip(test.info().project.name !== "desktop", "one project is enough");
     const ffmpeg = ffmpegRuns();

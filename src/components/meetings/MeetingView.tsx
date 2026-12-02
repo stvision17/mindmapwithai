@@ -6,7 +6,7 @@ import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { MeetingEvent } from "@/server/meetings/events";
-import type { MaterialDto, MeetingReport, ReviewItem, ScheduleCandidate } from "@/server/meetings/types";
+import type { MaterialDto, MeetingReport, ReviewItem, ScheduleCandidate, TermReviewDto } from "@/server/meetings/types";
 import {
   applyTranscriptEvent,
   canRequestTranscription,
@@ -47,13 +47,21 @@ export type MeetingDetailDto = {
   };
   attendees: { id: string; name: string; userId: string | null }[];
   access: "manage" | "view";
-  report: { interim: MeetingReport | null; final: MeetingReport | null; review: ReviewItem[]; schedules: ScheduleCandidate[] } | null;
+  report: {
+    interim: MeetingReport | null;
+    final: MeetingReport | null;
+    review: ReviewItem[];
+    schedules: ScheduleCandidate[];
+    termReview: TermReviewDto[];
+  } | null;
   segments: SegmentDto[];
   canAddSchedule: boolean;
   /** The meeting map was linked once and is now deleted or purged: 직접 정리로 바꾸기 is not offered. */
   mapGone: boolean;
   /** Uploaded materials (자료), without their text. */
   materials: MaterialDto[];
+  /** Materials were added or removed since the last final report. */
+  materialsChanged: boolean;
 };
 
 function useWide(query = "(min-width: 1024px)"): boolean {
@@ -172,7 +180,8 @@ export function MeetingView({
 
   async function requestTranscription() {
     // R1: a re-STT replaces the text, so what was accepted or typed by hand may be lost
-    if (detail.report?.review.some((r) => r.state === "accepted" && r.suggestion) && !window.confirm("다시 받아쓰면 고친 내용 일부가 사라질 수 있어요. 계속할까요?")) return;
+    const edited = detail.report?.review.some((r) => r.state === "accepted" && r.suggestion) || detail.report?.termReview.some((t) => t.state === "accepted");
+    if (edited && !window.confirm("다시 받아쓰면 고친 내용 일부가 사라질 수 있어요. 계속할까요?")) return;
     setRequestError(null);
     const res = await fetch(`/api/meetings/${encodeURIComponent(id)}/transcribe`, { method: "POST" }).catch(() => null);
     if (!res?.ok) {
@@ -221,8 +230,14 @@ export function MeetingView({
           onEdit={() => setNamesSaved(false)}
         />
       )}
-      {detail.report?.review && detail.report.review.length > 0 && (
-        <ReviewList<MeetingDetailDto> meetingId={id} items={detail.report.review} canEdit={manage} onDetail={applyDetail} />
+      {detail.report && (detail.report.review.length > 0 || detail.report.termReview.length > 0) && (
+        <ReviewList<MeetingDetailDto>
+          meetingId={id}
+          items={detail.report.review}
+          terms={detail.report.termReview}
+          canEdit={manage}
+          onDetail={applyDetail}
+        />
       )}
       {detail.report?.schedules && detail.report.schedules.length > 0 && (
         <ScheduleReview<MeetingDetailDto>
