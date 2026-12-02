@@ -160,6 +160,30 @@ describe("review: 직접 수정", () => {
     expect(await texts(id)).toEqual(["대시보드 화면을 봅니다!"]);
   });
 
+  it("carry does not apply a suggestion again when the new text already holds it", async () => {
+    const id = await newMeeting(db, owner, projectId, { status: "done" });
+    await setFinals(db, id, [[0, 5_000, "대시 화면을 봅니다", 0]]);
+    const ai = scripted(() => ({
+      report: REPORT,
+      review: [{ kind: "fix", line: 1, original: "대시", suggestion: "대시보드", reason: "용어" }],
+      delta: EMPTY_DELTA,
+    }));
+    await generateFinalReport(deps(ai.client), id);
+    const [item] = await review(id);
+    await applyReview(db, owner, id, item.id, "accept");
+    // the re-STT already wrote the suggestion
+    await setFinals(db, id, [[0, 5_000, "대시보드 화면을 봅니다!", 0]]);
+    await expect(generateFinalReport(deps(scripted(() => { throw new Error("boom"); }).client), id)).rejects.toThrow();
+    expect(await texts(id)).toEqual(["대시보드 화면을 봅니다!"]);
+    expect((await review(id))[0].state).toBe("accepted");
+  });
+
+  it("overlapping review actions on different items both land", async () => {
+    const { id, fix, flag } = await seeded();
+    await Promise.all([applyReview(db, owner, id, fix.id, "accept"), applyReview(db, owner, id, flag.id, "accept")]);
+    expect((await review(id)).map((r) => r.state)).toEqual(["accepted", "accepted"]);
+  });
+
   it("route accepts {action:'edit', text}", async () => {
     const { id, fix } = await seeded();
     const post = (body: unknown) =>
