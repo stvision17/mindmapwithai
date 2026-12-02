@@ -181,6 +181,22 @@ export async function materialsForPrompt(db: DB, meetingId: string, maxChars: nu
   return materialForPrompt([...text].slice(0, maxChars).join(""));
 }
 
+/** The materials hash of a meeting without materials (also what a missing `materials_hash` stands for: R-d). */
+export const NO_MATERIALS_HASH = createHash("sha256").update(JSON.stringify([])).digest("hex");
+
+/**
+ * Identity of the meeting's materials as the final pass reads them: sha-256 of the `[id, markdown]` pairs in upload
+ * order (NO_MATERIALS_HASH when there are none). A changed set means the final report is made again.
+ */
+export async function materialsHash(db: DB, meetingId: string): Promise<string> {
+  const rows = await db
+    .select({ id: meetingMaterial.id, markdown: meetingMaterial.markdown })
+    .from(meetingMaterial)
+    .where(eq(meetingMaterial.meetingId, meetingId))
+    .orderBy(asc(meetingMaterial.createdAt), asc(meetingMaterial.id));
+  return createHash("sha256").update(JSON.stringify(rows.map((r) => [r.id, r.markdown]))).digest("hex");
+}
+
 /** extractMaterialTerms, plus whether a model was asked (false: nobody to bill, or AI off / out of credit / over quota). */
 async function requestTerms(deps: AiDeps, billTo: string | null, markdown: string): Promise<{ terms: string[]; called: boolean }> {
   if (!billTo) return { terms: [], called: false };

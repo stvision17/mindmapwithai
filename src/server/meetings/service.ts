@@ -11,7 +11,9 @@ import { publish, type SegmentDto } from "./events";
 import { meetingMapRow } from "./map";
 import { hasAssembledAudio, removeMeetingFiles } from "./files";
 import { canAddSchedule } from "./schedule-review";
-import { listMaterials } from "./materials";
+import { listMaterials, materialsHash, NO_MATERIALS_HASH } from "./materials";
+import { countTerm } from "./review-merge";
+import type { TermReviewDto } from "./types";
 import { renameSpeakersInReport } from "./speakers";
 
 export type MeetingStatus =
@@ -264,13 +266,23 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
     .where(eq(meetingAttendee.meetingId, meetingId))
     .orderBy(asc(meetingAttendee.name));
   const [r] = await db.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
+  const segments = await transcriptOf(db, meetingId);
+  // 🟣 occurrences: how often each `from` is in the final transcript now (never the recorded changes themselves)
+  const finalTexts = segments.filter((g) => g.kind === "final").map((g) => g.text);
+  const termReview: TermReviewDto[] = (r?.termReview ?? []).map((t) => {
+    const dto: TermReviewDto & { applied?: unknown } = { ...t, occurrences: finalTexts.reduce((n, text) => n + countTerm(text, t.from, t.to), 0) };
+    delete dto.applied; // whole segment texts: not for the page
+    return dto;
+  });
   // the meeting map is `meeting.mapId`; the report is null until the first interim or final report
-  const report = r ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review, schedules: r.schedules } : null;
+  const report = r ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review, schedules: r.schedules, termReview } : null;
+  // materials added or removed since the last final report (none stored on older meetings = no materials, R-d)
+  const materialsChanged = r?.final != null && (r.materialsHash ?? NO_MATERIALS_HASH) !== (await materialsHash(db, meetingId));
   // a map once linked but now deleted or purged: the manual switch is not offered (R4)
   const mapRow = m.mapLinkedAt ? await meetingMapRow(db, meetingId) : null;
   const mapGone = !!m.mapLinkedAt && (!mapRow || !!mapRow.deletedAt);
   return {
-    meeting: m, attendees, access, report, mapGone, segments: await transcriptOf(db, meetingId),
+    meeting: m, attendees, access, report, mapGone, segments, materialsChanged,
     canAddSchedule: await canAddSchedule(db, u.id, m.projectId),
     materials: await listMaterials(db, meetingId),
   };

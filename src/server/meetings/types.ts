@@ -77,3 +77,23 @@ export type MaterialDto = {
   terms: string[];
   createdAt: string;
 };
+
+/** One exact text change, recorded so 되돌리기 restores only what is still as written. key: segment seq | report path ("summary.0", "todos.2.task") | `${nodeId}:text|note`. */
+export type TermChange = { key: string; before: string; after: string };
+
+/** 🟣 용어 검토: a term the final pass found misheard or miswritten across the whole transcript. */
+export type TermReviewItem = {
+  id: string;
+  from: string;
+  to: string;
+  reason: string;
+  state: "open" | "accepted" | "skipped" | "reverted";
+  /** `to` was typed by the person (직접 수정). */
+  edited?: boolean;
+  applied?: { segments: TermChange[]; report: TermChange[]; nodes: TermChange[] };
+};
+
+export type TermAction = "accept" | "edit" | "skip" | "revert";
+
+/** A term item on the meeting page: without the recorded changes, with how often `from` is in the final transcript now. */
+export type TermReviewDto = Omit<TermReviewItem, "applied"> & { occurrences: number };

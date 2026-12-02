@@ -17,11 +17,11 @@ import { publish } from "./events";
 import { ensureMeetingMap, meetingMapRow } from "./map";
 import { isAiOwned, MapDeltaSchema, type MapDelta } from "./map-delta";
 import { renameSpeakersInMap, writeMeetingMap } from "./map-writer";
-import { INTERIM_MATERIAL_CHARS, materialsForPrompt } from "./materials";
+import { INTERIM_MATERIAL_CHARS, materialsForPrompt, materialsHash, NO_MATERIALS_HASH } from "./materials";
 import { meetingSettings, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
 import { attendeeNames, mmss, renameSpeakersInReport, speakerLabel } from "./speakers";
-import type { DeltaResult, MeetingReport, ReviewItem, ScheduleCandidate } from "./types";
-import { mergeReviewItems } from "./review-merge";
+import type { DeltaResult, MeetingReport, ReviewItem, ScheduleCandidate, TermChange, TermReviewItem } from "./types";
+import { countTerm, mergeReviewItems, mergeTermItems, replaceTerm } from "./review-merge";
 import { cleanScheduleCandidates, mergeScheduleCandidates, meetingDayOf } from "./schedule-review";
 
 /**
@@ -71,6 +71,10 @@ const MAX_INTERIM_LINES = 300;
 const MAX_INTERIM_CHARS = 20_000;
 const MAX_REVIEW_ITEMS = 100;
 const MAX_SCHEDULES = 30;
+const MAX_TERMS = 30;
+const MAX_TERM_CHARS = 100;
+/** Materials in the final (1단계) prompt: at most this many characters. */
+export const FINAL_MATERIAL_CHARS = 20_000;
 const MAX_REASON = 200;
 const EMPTY_REPORT: MeetingReport = { summary: [], decisions: [], todos: [] };
 
@@ -124,7 +128,9 @@ const WireSchedules = z
     }),
   )
   .default([]);
-export const FinalSchema = z.object({ report: WireReport, review: WireReview, delta: WireDelta, schedules: WireSchedules });
+/** Optional with a default (R-b): the 🟣 term review, misheard or miswritten terms across the whole transcript. */
+const WireTerms = z.array(z.object({ from: z.string(), to: z.string(), reason: z.string() })).default([]);
+export const FinalSchema = z.object({ report: WireReport, review: WireReview, delta: WireDelta, schedules: WireSchedules, terms: WireTerms });
 /** Manual map mode: the final answers report, review and schedules, no map delta. */
 export const FinalNoMapSchema = FinalSchema.omit({ delta: true });
 export const MergeSchema = z.object({ report: WireReport });
@@ -392,6 +398,50 @@ function reviewItems(w: z.infer<typeof WireReview>, part: Seg[]): ReviewItem[] {
 }
 
 /**
+ * Term items of one part: `from` must be in some segment of the part, differ from `to`, and both are at most
+ * MAX_TERM_CHARS. `seen` (the `from`s already taken, across parts) drops duplicates.
+ */
+function termItems(w: z.infer<typeof WireTerms>, part: Seg[], seen: Set<string>): TermReviewItem[] {
+  const out: TermReviewItem[] = [];
+  for (const t of w) {
+    const from = t.from.trim();
+    const to = t.to.trim();
+    if (!from || !to || from === to || from.length > MAX_TERM_CHARS || to.length > MAX_TERM_CHARS || seen.has(from)) continue;
+    if (!part.some((g) => g.text.includes(from))) continue;
+    seen.add(from);
+    out.push({ id: crypto.randomUUID(), from, to, reason: cut(t.reason, MAX_REASON), state: "open" });
+  }
+  return out;
+}
+
+/**
+ * Accepted terms again over new segment texts (R1): every segment where `from` is still found gets the term, and
+ * `applied.segments` is rebuilt from those texts. A segment where nothing was replaced keeps its old record while that
+ * record's `after` is still the segment's text (a run over text the term was already applied to keeps its revert data).
+ * Report and node changes are untouched. `texts` (segment id → text) is updated in place.
+ */
+function carryTerms(terms: TermReviewItem[], segs: Seg[], texts: Map<string, string>): TermReviewItem[] {
+  return terms.map((t) => {
+    if (t.state !== "accepted") return t;
+    const old = new Map((t.applied?.segments ?? []).map((c) => [c.key, c]));
+    const segments: TermChange[] = [];
+    for (const g of segs) {
+      const key = String(g.seq);
+      const text = texts.get(g.id) ?? g.text;
+      if (countTerm(text, t.from, t.to) > 0) {
+        const after = replaceTerm(text, t.from, t.to);
+        texts.set(g.id, after);
+        segments.push({ key, before: text, after });
+      } else {
+        const prev = old.get(key);
+        if (prev && prev.after === text) segments.push(prev);
+      }
+    }
+    return { ...t, applied: { segments, report: t.applied?.report ?? [], nodes: t.applied?.nodes ?? [] } };
+  });
+}
+
+/**
  * Keeps the review of a report that is not regenerated (same transcript, or the cost bound) valid after the final
  * segments were replaced: each item follows its seq to the new segment id; an accepted fix is applied again to the
  * new (raw) text (any kind: a fix, or a 🔴 or 🔵 the user edited by hand); an item whose words are no longer in its
@@ -399,11 +449,25 @@ function reviewItems(w: z.infer<typeof WireReview>, part: Seg[]): ReviewItem[] {
  * Call it only when the segments were replaced by raw STT text (a real re-STT), at most once per replacement: applying
  * a suggestion that contains its original (대시 → 대시보드) to text that already holds it would apply it twice. A run that
  * keeps the stored segments (a materials-only re-run) must not call it.
+ * Then each accepted 🟣 term is applied again (carryTerms), after the review items (R1). The review, the terms and the
+ * segments are read and written under the report row lock, so an accept landing meanwhile is neither lost nor doubled.
  */
-export async function carryReview(db: DB, meetingId: string, review: ReviewItem[], segs: Seg[]): Promise<void> {
-  if (!review.length) return;
+export async function carryReview(db: DB, meetingId: string): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [rep] = await tx.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1).for("update");
+    if (!rep || (!rep.review.length && !rep.termReview.some((t) => t.state === "accepted"))) return;
+    const segs = await finalSegments(tx as unknown as DB, meetingId);
+    const texts = new Map<string, string>();
+    const kept = carryItems(rep.review, segs, texts);
+    const terms = carryTerms(rep.termReview, segs, texts);
+    for (const [id, text] of texts) await tx.update(meetingSegment).set({ text }).where(eq(meetingSegment.id, id));
+    await tx.update(meetingReport).set({ review: kept, termReview: terms }).where(eq(meetingReport.meetingId, meetingId));
+  });
+}
+
+/** The review items over new segments (see carryReview); `texts` (segment id → text) receives the re-applied fixes. */
+function carryItems(review: ReviewItem[], segs: Seg[], texts: Map<string, string>): ReviewItem[] {
   const bySeq = new Map(segs.map((g) => [g.seq, g]));
-  const texts = new Map<string, string>();
   const kept: ReviewItem[] = [];
   for (const item of review) {
     const seg = typeof item.seq === "number" ? bySeq.get(item.seq) : undefined;
@@ -419,10 +483,7 @@ export async function carryReview(db: DB, meetingId: string, review: ReviewItem[
     } else if (!text.includes(item.original)) continue;
     kept.push({ ...item, segmentId: seg.id });
   }
-  await db.transaction(async (tx) => {
-    for (const [id, text] of texts) await tx.update(meetingSegment).set({ text }).where(eq(meetingSegment.id, id));
-    await tx.update(meetingReport).set({ review: kept }).where(eq(meetingReport.meetingId, meetingId));
-  });
+  return kept;
 }
 
 const finalSegments = (db: DB, meetingId: string) =>
@@ -436,13 +497,16 @@ const finalSegments = (db: DB, meetingId: string) =>
  * The final report (queue onTranscribed; also every 「받아쓰기 요청」 re-run). Order:
  * 1. The first final pass (no final report yet) creates the meeting map when it has none: an upload meeting gets
  *    its map here. A re-run never recreates a map the user deleted.
- * 2. Same transcript as the last report (hash) → no AI call. The attempt is counted before the first model call;
+ * 2. Same transcript as the last report (hash) and the same materials (materialsHash; none stored = no materials, R-d)
+ *    → no AI call. The attempt is counted before the first model call;
  *    past MAX_FINAL_REPORTS → no AI call, `{ note: REPORT_LIMIT_MESSAGE }`. The review follows the new segment ids
  *    (carryReview) exactly once per call: in the hash-equal path, or early on a re-run, so a skipped or failed run
  *    has moved it too. The stored hash stays the raw transcript's, computed before the carry.
- * 3. One `meeting_final` call ({report, review, delta}) per part; each part's delta is applied (mode final, same
- *    protection rule) before the next part, which re-reads the outline. Several parts end with a merge call.
- * 4. The report is replaced; the review keeps the decided items and takes the fresh ones (mergeReviewItems).
+ * 3. One `meeting_final` call ({report, review, terms, schedules, delta}; materials in the prompt) per part; each
+ *    part's delta is applied (mode final, same protection rule) before the next part, which re-reads the outline.
+ *    Several parts end with a merge call.
+ * 4. The report is replaced; the review and the terms keep the decided items and take the fresh ones
+ *    (mergeReviewItems, mergeTermItems). The materials hash read at the start is saved with it.
  * An AI failure throws (the queue sets `done` + REPORT_FAILED_MESSAGE): with one part the map is untouched; with
  * several, the deltas of the parts already done stay (each was a complete, validated write).
  */
@@ -454,14 +518,17 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
   if (!rep?.final) await ensureMeetingMap(db, meetingId);
   let segs = await finalSegments(db, meetingId);
   const hash = transcriptHash(segs);
-  if (rep?.final && rep.finalHash === hash) return void (await carryReview(db, meetingId, rep.review, segs));
+  // read before the prompt's materials: a material added meanwhile leaves the report marked as made without it
+  const mHash = await materialsHash(db, meetingId);
+  const sameMaterials = (rep?.materialsHash ?? NO_MATERIALS_HASH) === mHash;
+  if (rep?.final && rep.finalHash === hash && sameMaterials) return void (await carryReview(db, meetingId));
   if (!segs.length) {
-    await saveFinal(db, meetingId, EMPTY_REPORT, [], hash);
+    await saveFinal(db, meetingId, EMPTY_REPORT, [], hash, undefined, { materialsHash: mHash });
     return;
   }
   // a re-STT replaced the segments (raw text): the review follows them now, once, before any bound or failure path
   if (rep) {
-    await carryReview(db, meetingId, rep.review, segs);
+    await carryReview(db, meetingId);
     segs = await finalSegments(db, meetingId);
   }
   if (!m.createdBy) throw new AppError("AI_UNAVAILABLE", "회의를 만든 사람이 없어 보고서를 만들 수 없어요");
@@ -473,7 +540,7 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
   }
   const progress = { answered: 0 };
   try {
-    await runFinal(deps, m, rep, segs, hash, progress);
+    await runFinal(deps, m, rep, segs, { hash, materials: mHash }, progress);
   } catch (e) {
     // Carry item (Task 10): an attempt that never reached a model costs nothing, so it does not use up the bound
     if (!progress.answered && isUnbilled(e)) await giveBackAttempt(db, meetingId).catch((e2) => console.error(`[meetings] ${meetingId} give back`, e2));
@@ -513,7 +580,7 @@ async function runFinal(
   m: Meeting,
   rep: Awaited<ReturnType<typeof reportRow>>,
   segs: Seg[],
-  hash: string,
+  hashes: { hash: string; materials: string },
   progress: { answered: number },
 ) {
   const { db } = deps;
@@ -552,6 +619,9 @@ async function runFinal(
 
   const review: ReviewItem[] = [];
   const schedules: ScheduleCandidate[] = [];
+  const terms: TermReviewItem[] = [];
+  const termsSeen = new Set<string>();
+  const materials = await materialsForPrompt(db, meetingId, FINAL_MATERIAL_CHARS);
   const meetingDay = meetingDayOf(m);
   const weekday = "일월화수목금토"[new Date(`${meetingDay}T00:00:00Z`).getUTCDay()];
   const attendees = [...nameOf.values()];
@@ -567,7 +637,8 @@ async function runFinal(
             lines: part.map(lineOf),
             report: current,
             outline,
-            extra: [...rerunHint(outline), ...where, dated, "The meeting is over: return the final report, the transcript review, the schedules and the map delta."],
+            materials,
+            extra: [...rerunHint(outline), ...where, dated, "The meeting is over: return the final report, the transcript review, the terms, the schedules and the map delta."],
           }),
           FinalSchema,
         )
@@ -576,7 +647,8 @@ async function runFinal(
             lines: part.map(lineOf),
             report: current,
             outline: undefined,
-            extra: [...where, dated, "The meeting is over: return the final report, the transcript review and the schedules."],
+            materials,
+            extra: [...where, dated, "The meeting is over: return the final report, the transcript review, the terms and the schedules."],
           }),
           FinalNoMapSchema,
           MEETING_FINAL_NO_MAP_SYSTEM,
@@ -585,6 +657,7 @@ async function runFinal(
     partials.push(partial);
     current = partial;
     review.push(...reviewItems(out.review, part));
+    terms.push(...termItems(out.terms ?? [], part, termsSeen));
     schedules.push(...cleanScheduleCandidates(out.schedules ?? [], part, { meetingDay, attendees }));
     const delta = withMap && out.delta ? toDelta(out.delta) : null;
     if (delta && outline && !deltaEmpty(delta)) {
@@ -610,8 +683,9 @@ async function runFinal(
   await db.transaction(async (tx) => {
     const [cur] = await tx.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1).for("update");
     await saveFinal(
-      tx as unknown as DB, meetingId, report, mergeReviewItems(cur?.review ?? [], review, MAX_REVIEW_ITEMS), hash,
+      tx as unknown as DB, meetingId, report, mergeReviewItems(cur?.review ?? [], review, MAX_REVIEW_ITEMS), hashes.hash,
       mergeScheduleCandidates(cur?.schedules ?? [], schedules, MAX_SCHEDULES),
+      { terms: mergeTermItems(cur?.termReview ?? [], terms, MAX_TERMS), materialsHash: hashes.materials },
     );
   });
   // the model-made report is saved: mail the creator (best-effort, never throws; keyed by the run count)
@@ -629,7 +703,8 @@ async function runFinal(
 /**
  * Replaces the final report and review (the attempt was counted already). The upsert's ON CONFLICT DO UPDATE takes
  * the row lock, so it waits for a running renameSpeakersInReport (select … for update) instead of racing it.
- * `hash` null keeps the stored finalHash; `schedules` undefined keeps the stored schedule candidates.
+ * `hash` null keeps the stored finalHash; `schedules` undefined keeps the stored schedule candidates; `more.terms` and
+ * `more.materialsHash` undefined keep the stored term review and materials hash.
  */
 export async function saveFinal(
   db: DB,
@@ -638,8 +713,16 @@ export async function saveFinal(
   review: ReviewItem[],
   hash: string | null,
   schedules?: ScheduleCandidate[],
+  more: { terms?: TermReviewItem[]; materialsHash?: string } = {},
 ) {
-  const set = { final: report, review, ...(hash === null ? {} : { finalHash: hash }), ...(schedules ? { schedules } : {}) };
+  const set = {
+    final: report,
+    review,
+    ...(hash === null ? {} : { finalHash: hash }),
+    ...(schedules ? { schedules } : {}),
+    ...(more.terms ? { termReview: more.terms } : {}),
+    ...(more.materialsHash !== undefined ? { materialsHash: more.materialsHash } : {}),
+  };
   await db.insert(meetingReport).values({ meetingId, ...set }).onConflictDoUpdate({ target: meetingReport.meetingId, set });
 }
 

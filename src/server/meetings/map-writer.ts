@@ -6,9 +6,10 @@ import { FLAG_KEY } from "@/lib/mindmap/doc";
 import { MAX_NOTE, MAX_TEXT } from "@/server/mcp/mapOps";
 import { applyMeetingDelta, isAiOwned, type MapDelta } from "./map-delta";
 import { meetingMapRow } from "./map";
+import { countTerm, replaceTerm } from "./review-merge";
 import { renameSpeakerTokens, speakerNames } from "./speakers";
 import { MEETING_AI_USER_ID } from "./system-user";
-import type { DeltaResult } from "./types";
+import type { DeltaResult, TermChange } from "./types";
 
 /**
  * The only caller of editMap for meeting map refreshes. server.ts module graph only (carry-in d): Next routes
@@ -105,5 +106,78 @@ export async function renameSpeakersInMap(deps: MapWriterDeps, meetingId: string
         }
       });
     });
+  });
+}
+
+/**
+ * Rewrites node texts and notes of the meeting map for the 🟣 term review: `next(nodeId, field, value)` gives the new
+ * value or null. Same path as writeMeetingMap (map row checked before queueing and again inside the shared per-map
+ * queue). Two editMaps: AI-owned nodes (isAiOwned) as `meeting-ai`, so they stay AI-owned; every other node as the
+ * person (`{ userId, kind: "ai" }`: stamped with their id, so a human node never becomes AI-owned and keeps its
+ * protection). Each plans against the doc it gets, then writes in one transaction that never throws; an existing
+ * `flag` is written again with a text change (the stamper would clear it). A value past MAX_TEXT/MAX_NOTE is skipped.
+ * Answers the changes written (key `${nodeId}:text|note`); [] with no collab server or no live map.
+ */
+async function rewriteNodeFields(
+  deps: MapWriterDeps,
+  meetingId: string,
+  userId: string,
+  next: (nodeId: string, field: "text" | "note", value: string) => string | null,
+): Promise<TermChange[]> {
+  const collab = deps.collab;
+  if (!collab) return [];
+  const row = await meetingMapRow(deps.db, meetingId);
+  if (!row || row.deletedAt) return [];
+  return deps.mapWrites.run(row.id, async () => {
+    const now = await meetingMapRow(deps.db, meetingId);
+    if (!now || now.deletedAt || now.id !== row.id) return [];
+    const changes: TermChange[] = [];
+    for (const [actor, aiOwned] of [[MEETING_AI_USER_ID, true], [userId, false]] as const) {
+      await collab.editMap(row.id, { userId: actor, kind: "ai" }, (doc) => {
+        const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
+        const plan: { m: Y.Map<unknown>; key: string; field: "text" | "note"; before: string; after: string }[] = [];
+        for (const [id, m] of nodes.entries()) {
+          if (isAiOwned(m) !== aiOwned) continue;
+          for (const field of ["text", "note"] as const) {
+            const value = m.get(field);
+            if (typeof value !== "string") continue;
+            const after = next(id, field, value);
+            if (after === null || after === value || after.length > (field === "text" ? MAX_TEXT : MAX_NOTE)) continue;
+            plan.push({ m, key: `${id}:${field}`, field, before: value, after });
+          }
+        }
+        if (!plan.length) return;
+        doc.transact(() => {
+          for (const p of plan) {
+            try {
+              p.m.set(p.field, p.after);
+              if (p.field === "text") {
+                const flag = p.m.get(FLAG_KEY) as { reason: string } | null | undefined;
+                if (flag) p.m.set(FLAG_KEY, { ...flag });
+              }
+              changes.push({ key: p.key, before: p.before, after: p.after });
+            } catch (e) {
+              console.error(`[meetings] ${meetingId} term skipped a node`, e);
+            }
+          }
+        });
+      });
+    }
+    return changes;
+  });
+}
+
+/** 🟣 term accepted: `from` → `to` in every node text and note of the meeting map (exact substring, replaceTerm). */
+export function applyTermInMap(deps: MapWriterDeps, meetingId: string, userId: string, from: string, to: string): Promise<TermChange[]> {
+  return rewriteNodeFields(deps, meetingId, userId, (_id, _field, value) => (countTerm(value, from, to) ? replaceTerm(value, from, to) : null));
+}
+
+/** 🟣 term reverted: each recorded node change whose field still holds its `after` gets its `before` back. */
+export async function revertTermInMap(deps: MapWriterDeps, meetingId: string, userId: string, changes: TermChange[]): Promise<void> {
+  if (!changes.length) return;
+  const byKey = new Map(changes.map((c) => [c.key, c]));
+  await rewriteNodeFields(deps, meetingId, userId, (id, field, value) => {
+    const c = byKey.get(`${id}:${field}`);
+    return c && value === c.after ? c.before : null;
   });
 }
