@@ -3,7 +3,8 @@ import JSZip from "jszip";
 import { Document, HeadingLevel, Packer, Paragraph } from "docx";
 import PptxGenJS from "pptxgenjs";
 import {
-  checkInflatedSizes, checkZipLimits, convertMaterial, htmlToMarkdown, MATERIAL_TOO_LONG_MESSAGE as TOO_LONG, TEXT_XML_MAX_BYTES, ZIP_MAX_ENTRIES,
+  checkInflatedSizes, checkZipLimits, convertMaterial, CONVERT_MAX_WAITING, htmlToMarkdown, MATERIAL_BUSY_MESSAGE, materialConversionBusy,
+  MATERIAL_TOO_LONG_MESSAGE as TOO_LONG, TEXT_PARTS_MAX_BYTES, ZIP_MAX_ENTRIES,
 } from "@/server/meetings/material-convert";
 
 const UNSUPPORTED = "마크다운·txt·docx·pptx만 올릴 수 있어요";
@@ -58,6 +59,11 @@ describe("convertMaterial", () => {
     expect(await convertMaterial("메모.TXT", utf8("회의 메모"))).toEqual({ format: "txt", markdown: "회의 메모" });
     const euckr = Buffer.from([0xc8, 0xb8, 0xc0, 0xc7, 0x20, 0xbe, 0xc8, 0xb0, 0xc7]);
     expect(await convertMaterial("old.txt", new Uint8Array(euckr))).toEqual({ format: "txt", markdown: "회의 안건" });
+    // UTF-16 with a BOM (Windows Notepad "Unicode"), little and big endian
+    const le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("회의 안건\r\n", "utf16le")]);
+    expect(await convertMaterial("u.txt", new Uint8Array(le))).toEqual({ format: "txt", markdown: "회의 안건" });
+    const be = Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from("# 안건", "utf16le").swap16()]);
+    expect(await convertMaterial("u.md", new Uint8Array(be))).toEqual({ format: "md", markdown: "# 안건" });
   });
 
   it("strips NUL characters and a UTF-8 BOM", async () => {
@@ -179,15 +185,75 @@ describe("convertMaterial", () => {
     expect((await convertMaterial("agenda.docx", await agendaDocx(), 6)).markdown).toContain("# 안건");
   });
 
-  it("text XML over 20 MB is refused (docx word/*.xml, pptx slides and notes)", async () => {
-    const docx = new JSZip();
-    docx.file("word/document.xml", `<w:document>${"<w:p/>".repeat(Math.ceil(TEXT_XML_MAX_BYTES / 6) + 1)}</w:document>`);
-    await expect(convertMaterial("big.docx", await docx.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: TOO_LONG });
-    const pptx = new JSZip();
-    const half = `<p:sld>${"<a:p/>".repeat(Math.ceil(TEXT_XML_MAX_BYTES / 12))}</p:sld>`;
-    pptx.file("ppt/slides/slide1.xml", half);
-    pptx.file("ppt/notesSlides/notesSlide1.xml", `${half}<a:p/>`);
-    await expect(convertMaterial("big.pptx", await pptx.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: TOO_LONG });
+  it("non-media parts over 10 MB are refused, wherever they sit ([Content_Types].xml and .rels included)", async () => {
+    const big = "<x/>".repeat(Math.ceil(TEXT_PARTS_MAX_BYTES / 4) + 1);
+    for (const [name, at] of [
+      ["a.docx", "word/document.xml"],
+      ["b.docx", "x/hidden.bin"],
+      ["c.docx", "[Content_Types].xml"],
+      ["d.docx", "word/_rels/document.xml.rels"],
+      ["e.pptx", "ppt/notesSlides/notesSlide1.xml"],
+      ["f.pptx", "docProps/custom.xml"],
+    ]) {
+      const zip = await JSZip.loadAsync(name.endsWith(".docx") ? await agendaDocx() : await twoSlides());
+      zip.file(at, big);
+      await expect(convertMaterial(name, await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: TOO_LONG });
+    }
+    // media do not count
+    const withMedia = await JSZip.loadAsync(await agendaDocx());
+    withMedia.file("word/media/image1.png", new Uint8Array(TEXT_PARTS_MAX_BYTES + 1));
+    withMedia.file("other/clip.MP4", new Uint8Array(1_000));
+    expect((await convertMaterial("m.docx", await withMedia.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).markdown).toContain("# 안건");
+  });
+
+  it("docx: a main document moved by _rels/.rels is still counted, and may not hide in media", async () => {
+    const rels = (target: string) =>
+      `<?xml version="1.0"?><r:Relationships xmlns:r="http://schemas.openxmlformats.org/package/2006/relationships"><r:Relationship Id='rId1' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument' Target='${target}'/></r:Relationships>`;
+    const doc = (n: number) => `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>${"가".repeat(n)}</w:t></w:r></w:p></w:body></w:document>`;
+    // relocated, not .xml, not under word/: its text still counts
+    const moved = await JSZip.loadAsync(await agendaDocx());
+    moved.file("_rels/.rels", rels("/x/doc&#46;bin"));
+    moved.file("x/doc.bin", doc(150_000));
+    await expect(convertMaterial("moved.docx", await moved.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: TOO_LONG });
+    // a main document named as a picture (outside the 10 MB budget) is refused before mammoth
+    const media = await JSZip.loadAsync(await agendaDocx());
+    media.file("_rels/.rels", rels("word/media/image9.png"));
+    media.file("word/media/image9.png", doc(10));
+    await expect(convertMaterial("media.docx", await media.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: UNREADABLE });
+    // a part of the main document (styles) named as a picture too
+    const styles = await JSZip.loadAsync(await agendaDocx());
+    styles.file(
+      "word/_rels/document.xml.rels",
+      `<Relationships><Relationship Id="s" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="media/s.jpg"/></Relationships>`,
+    );
+    styles.file("word/media/s.jpg", "<w:styles/>");
+    await expect(convertMaterial("styles.docx", await styles.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: UNREADABLE });
+  });
+
+  it("pptx: notes only from ppt/notesSlides, each notes file parsed once, within the time budget", async () => {
+    const slide = (t: string) => `<p:sld><a:p><a:r><a:t>${t}</a:t></a:r></a:p></p:sld>`;
+    const relTo = (target: string) =>
+      `<Relationships><Relationship Id="n" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="${target}"/></Relationships>`;
+    // a notes target outside ppt/notesSlides is ignored
+    const outside = new JSZip();
+    outside.file("ppt/slides/slide1.xml", slide("본문"));
+    outside.file("ppt/slides/_rels/slide1.xml.rels", relTo("../../x/notes.xml"));
+    outside.file("x/notes.xml", "<a:p><a:t>숨은 노트</a:t></a:p>");
+    expect((await convertMaterial("o.pptx", await outside.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).markdown).toBe("## 슬라이드 1\n본문");
+    // 400 slides naming one ~4 MB notes file: parsed once, so this is fast
+    const shared = new JSZip();
+    shared.file("ppt/notesSlides/notesSlide1.xml", `${"<a:p/>".repeat(700_000)}<a:p><a:t>공통 메모</a:t></a:p>`);
+    for (let i = 1; i <= 400; i++) {
+      shared.file(`ppt/slides/slide${i}.xml`, slide(`장${i}`));
+      shared.file(`ppt/slides/_rels/slide${i}.xml.rels`, relTo("../notesSlides/notesSlide1.xml"));
+    }
+    const bytes = await shared.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    const t0 = Date.now();
+    const r = await convertMaterial("s.pptx", bytes);
+    expect(Date.now() - t0).toBeLessThan(5_000);
+    expect(r.markdown.split("> 노트: 공통 메모")).toHaveLength(401);
+    // over the time budget: 파일을 읽을 수 없어요
+    await expect(convertMaterial("s.pptx", bytes, undefined, { pptxBudgetMs: -1 })).rejects.toMatchObject({ message: UNREADABLE });
   });
 
   it("pptx over the text limit is refused while reading", async () => {
@@ -205,10 +271,23 @@ describe("convertMaterial", () => {
       convertMaterial("a.pptx", slow).then(() => done.push("pptx")),
       convertMaterial("b.md", utf8("바로 끝나는 글")).then(() => done.push("md")),
       convertMaterial("c.pdf", utf8("x")).catch(() => done.push("rejected")),
-      convertMaterial("d.txt", utf8("뒤의 글")).then(() => done.push("txt")),
     ]);
     // without the queue the .md (no zip, no await) would finish before the .pptx; a rejection does not stop the queue
-    expect(done).toEqual(["pptx", "md", "rejected", "txt"]);
+    expect(done).toEqual(["pptx", "md", "rejected"]);
+  });
+
+  it(`at most ${CONVERT_MAX_WAITING} conversions wait; more are refused`, async () => {
+    const slow = await twoSlides();
+    const r = await Promise.allSettled([
+      convertMaterial("a.pptx", slow),
+      convertMaterial("b.md", utf8("둘")),
+      convertMaterial("c.md", utf8("셋")),
+      convertMaterial("d.md", utf8("넷")),
+    ]);
+    expect(r.map((x) => x.status)).toEqual(["fulfilled", "fulfilled", "fulfilled", "rejected"]);
+    expect((r[3] as PromiseRejectedResult).reason).toMatchObject({ code: "RATE_LIMITED", message: MATERIAL_BUSY_MESSAGE });
+    expect(materialConversionBusy()).toBe(false);
+    expect((await convertMaterial("e.md", utf8("다시"))).markdown).toBe("다시");
   });
 
   it("empty text is rejected", async () => {

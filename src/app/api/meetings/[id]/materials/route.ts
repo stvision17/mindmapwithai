@@ -5,6 +5,7 @@ import { AppError } from "@/server/errors";
 import { getRuntime } from "@/server/runtime";
 import { getAi } from "@/server/ai/runtime";
 import { addMaterial, checkMaterialUpload, listMaterials, MATERIAL_MAX_BYTES, readBodyLimited } from "@/server/meetings/materials";
+import { MATERIAL_BUSY_MESSAGE, materialConversionBusy } from "@/server/meetings/material-convert";
 
 export const dynamic = "force-dynamic";
 
@@ -27,6 +28,8 @@ export async function PUT(req: Request, { params }: Ctx) {
     const declared = len !== null && /^\d{1,16}$/.test(len) ? Number(len) : null;
     const db = getRuntime().db;
     await checkMaterialUpload(db, me, id);
+    // a full conversion queue is refused before the body (up to 9 MB) is read into memory
+    if (materialConversionBusy()) throw new AppError("RATE_LIMITED", MATERIAL_BUSY_MESSAGE);
     // a declared length over the limit is refused here, before any byte is read
     const bytes = await readBodyLimited(req.body, declared, MATERIAL_MAX_BYTES);
     const ai = getAi();
