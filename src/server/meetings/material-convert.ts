@@ -209,6 +209,24 @@ function wordTextLength(xml: string): number {
   return n;
 }
 
+/**
+ * A parser's DOM grows with the number of nodes, not bytes: 15 KB of deflated `<w:br/>` is 1.4 M elements and
+ * gigabytes in mammoth. Every part that is parsed is held to XML_MAX_ELEMENTS together, counted before parsing. The
+ * count is a superset of what any XML parser builds: every `<` that does not start a closing tag (elements under any
+ * name, comments, processing instructions, and stray `<`), in one linear pass.
+ */
+export const XML_MAX_ELEMENTS = 300_000;
+
+function elementBudget() {
+  let used = 0;
+  return (xml: string) => {
+    for (let i = xml.indexOf("<"); i >= 0; i = xml.indexOf("<", i + 1)) {
+      if (xml.charCodeAt(i + 1) !== 47 /* "/" */ && ++used > XML_MAX_ELEMENTS) throw tooLong();
+    }
+    return xml;
+  };
+}
+
 const localName = (tag: string) => tag.slice(tag.lastIndexOf(":") + 1);
 
 /** Every value of the attribute in one tag, either quote, entities decoded (a superset of what xmldom reads). */
@@ -293,13 +311,15 @@ async function docxToMarkdown(bytes: Uint8Array, maxChars: number): Promise<stri
   checkTextParts(zip);
   await checkDocxParts(zip);
   const textOnly = new JSZip();
+  const counted = elementBudget();
   let chars = 0;
   for (const f of textParts(zip)) {
     const xml = new TextDecoder().decode(await f.async("uint8array"));
     chars += wordTextLength(xml);
     if (chars > maxChars) throw tooLong();
     if (NOTE_PARTS.test(f.name)) continue;
-    textOnly.file(f.name, withoutNoteReferences(xml), { createFolders: false });
+    // every part mammoth may read is counted (it is handed the whole rebuilt zip)
+    textOnly.file(f.name, counted(withoutNoteReferences(xml)), { createFolders: false });
   }
   const buffer = await textOnly.generateAsync({ type: "nodebuffer", compression: "STORE" });
   const { default: mammoth } = await import("mammoth");
@@ -358,10 +378,10 @@ function paragraphs(xml: string): string[] {
 const NOTES_PATH = /^ppt\/notesSlides\/notesSlide\d+\.xml$/;
 
 /** The notes slide a slide links to (its .rels): only a `ppt/notesSlides/notesSlideN.xml` that exists. */
-async function notesPathOf(zip: JSZip, slideNo: number): Promise<string | null> {
+async function notesPathOf(zip: JSZip, slideNo: number, counted: (xml: string) => string): Promise<string | null> {
   const rels = await readEntry(zip, `ppt/slides/_rels/slide${slideNo}.xml.rels`);
   if (!rels) return null;
-  for (const target of relTargets(rels, "notesSlide")) {
+  for (const target of relTargets(counted(rels), "notesSlide")) {
     const parts = target.startsWith("/") ? [] : ["ppt", "slides"];
     for (const seg of target.split("/")) {
       if (seg === "..") parts.pop();
@@ -384,16 +404,17 @@ async function pptxToMarkdown(bytes: Uint8Array, maxChars: number, budgetMs: num
     .sort((a, b) => a.no - b.no);
   // each notes file is read and parsed once, however many slides name it
   const notesOf = new Map<string, string[]>();
+  const counted = elementBudget();
   const out: string[] = [];
   for (const [i, s] of slides.entries()) {
     if (Date.now() - started > budgetMs) throw unreadable();
-    const lines = paragraphs(await zip.file(s.n)!.async("string"));
-    const notesPath = await notesPathOf(zip, s.no);
+    const lines = paragraphs(counted(await zip.file(s.n)!.async("string")));
+    const notesPath = await notesPathOf(zip, s.no, counted);
     let notes: string[] = [];
     if (notesPath) {
       if (!notesOf.has(notesPath)) {
         // the slide-number placeholder of a notes page is digits only
-        notesOf.set(notesPath, paragraphs((await readEntry(zip, notesPath)) ?? "").filter((l) => !/^\d+$/.test(l)));
+        notesOf.set(notesPath, paragraphs(counted((await readEntry(zip, notesPath)) ?? "")).filter((l) => !/^\d+$/.test(l)));
       }
       notes = notesOf.get(notesPath)!;
     }

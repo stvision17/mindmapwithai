@@ -358,7 +358,7 @@ describe("meeting materials (routes)", () => {
 
   it("a full conversion queue answers 429 before the body is read", async () => {
     const zip = new JSZip();
-    zip.file("ppt/slides/slide1.xml", `<p:sld>${"<a:p/>".repeat(300_000)}<a:p><a:t>끝</a:t></a:p></p:sld>`);
+    zip.file("ppt/slides/slide1.xml", `<p:sld>${"<a:p/>".repeat(250_000)}<a:p><a:t>끝</a:t></a:p></p:sld>`);
     const slow = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
     const running = [1, 2, 3].map(() => convertMaterial("slow.pptx", slow));
     let pulls = 0;

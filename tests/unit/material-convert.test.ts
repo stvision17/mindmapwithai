@@ -4,7 +4,7 @@ import { Document, FootnoteReferenceRun, HeadingLevel, ImageRun, Packer, Paragra
 import PptxGenJS from "pptxgenjs";
 import {
   checkInflatedSizes, checkZipLimits, convertMaterial, CONVERT_MAX_WAITING, htmlToMarkdown, MATERIAL_BUSY_MESSAGE, materialConversionBusy,
-  MATERIAL_TOO_LONG_MESSAGE as TOO_LONG, TEXT_PARTS_MAX_BYTES, ZIP_MAX_ENTRIES,
+  MATERIAL_TOO_LONG_MESSAGE as TOO_LONG, TEXT_PARTS_MAX_BYTES, XML_MAX_ELEMENTS, ZIP_MAX_ENTRIES,
 } from "@/server/meetings/material-convert";
 
 const UNSUPPORTED = "마크다운·txt·docx·pptx만 올릴 수 있어요";
@@ -308,6 +308,34 @@ describe("convertMaterial", () => {
     expect(r.markdown).toContain("본문 문장");
   });
 
+  it("docx: 1.4M tiny elements (a 15 KB file) are refused before mammoth builds its DOM", async () => {
+    const zip = await JSZip.loadAsync(await agendaDocx());
+    zip.file("word/document.xml",
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>안건</w:t>${"<w:br/>".repeat(1_400_000)}</w:r></w:p></w:body></w:document>`);
+    const bytes = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE", compressionOptions: { level: 9 } });
+    expect(bytes.length).toBeLessThan(30_000);
+    const started = Date.now();
+    await expect(convertMaterial("brs.docx", bytes)).rejects.toMatchObject({ code: "VALIDATION", message: TOO_LONG });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  }, 20_000);
+
+  it("docx: elements under any name (and comments) count toward the element cap", async () => {
+    const zip = await JSZip.loadAsync(await agendaDocx());
+    const half = Math.ceil(XML_MAX_ELEMENTS / 2) + 1;
+    zip.file("word/document.xml",
+      `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${"<_x/>".repeat(half)}${"<!---->".repeat(half)}</w:body></w:document>`);
+    await expect(convertMaterial("odd.docx", await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: TOO_LONG });
+  });
+
+  it("pptx: the parsed slide and notes parts share the element cap", async () => {
+    const zip = await JSZip.loadAsync(await twoSlides());
+    const slide = await zip.file("ppt/slides/slide1.xml")!.async("string");
+    zip.file("ppt/slides/slide1.xml", slide.replace("</p:spTree>", `${"<a:br/>".repeat(XML_MAX_ELEMENTS)}</p:spTree>`));
+    const started = Date.now();
+    await expect(convertMaterial("brs.pptx", await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: TOO_LONG });
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   it("pptx: notes only from ppt/notesSlides, each notes file parsed once, within the time budget", async () => {
     const slide = (t: string) => `<p:sld><a:p><a:r><a:t>${t}</a:t></a:r></a:p></p:sld>`;
     const relTo = (target: string) =>
@@ -318,9 +346,9 @@ describe("convertMaterial", () => {
     outside.file("ppt/slides/_rels/slide1.xml.rels", relTo("../../x/notes.xml"));
     outside.file("x/notes.xml", "<a:p><a:t>숨은 노트</a:t></a:p>");
     expect((await convertMaterial("o.pptx", await outside.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).markdown).toBe("## 슬라이드 1\n본문");
-    // 400 slides naming one ~4 MB notes file: parsed once, so this is fast
+    // 400 slides naming one 250k-element notes file: parsed (and counted) once, so this is fast and within the cap
     const shared = new JSZip();
-    shared.file("ppt/notesSlides/notesSlide1.xml", `${"<a:p/>".repeat(700_000)}<a:p><a:t>공통 메모</a:t></a:p>`);
+    shared.file("ppt/notesSlides/notesSlide1.xml", `${"<a:p/>".repeat(250_000)}<a:p><a:t>공통 메모</a:t></a:p>`);
     for (let i = 1; i <= 400; i++) {
       shared.file(`ppt/slides/slide${i}.xml`, slide(`장${i}`));
       shared.file(`ppt/slides/_rels/slide${i}.xml.rels`, relTo("../notesSlides/notesSlide1.xml"));
