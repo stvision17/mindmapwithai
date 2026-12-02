@@ -97,3 +97,24 @@ export type TermAction = "accept" | "edit" | "skip" | "revert";
 
 /** A term item on the meeting page: without the recorded changes, with how often `from` is in the final transcript now. */
 export type TermReviewDto = Omit<TermReviewItem, "applied"> & { occurrences: number };
+
+/** Why one map completion op was not applied (dropped individually; the others still apply). */
+export type CompletionDropReason = "unknown-id" | "root" | "cycle" | "stale" | "invalid" | "has-comments" | "cap" | "map-full";
+
+/** What one map completion (맵 완성, 2단계) changed. */
+export type CompletionResult = {
+  categories: number;
+  moved: number;
+  merged: number;
+  renamed: number;
+  reordered: number;
+  dropped: { op: string; id?: string; reason: CompletionDropReason }[];
+};
+
+/**
+ * The last map completion of a meeting (`meeting_report.completion`), shown as the banner: `done` with the counts and
+ * the 「맵 완성 전 (자동 저장)」 version to undo to (null when nothing changed), or `failed` (「맵 정리 실패 · 다시 시도」).
+ */
+export type CompletionState =
+  | { state: "done"; versionId: string | null; categories: number; moved: number; merged: number; renamed: number; at: string }
+  | { state: "failed"; at: string };

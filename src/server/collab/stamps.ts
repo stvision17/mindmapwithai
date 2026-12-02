@@ -20,9 +20,10 @@ const MOVE_KEYS = new Set<string>(["parentId", "order"]);
  *
  * Kind: the actor's, or "ai" when `aiMark` was set to true in this same transaction (a mark
  * merely left on the node is stale and ignored). Any mark on a stamped node is removed.
- * An ai actor (editMap) that only moved a node (`parentId`/`order`, node not created) whose
- * stamp is not "ai" leaves the stamp alone, so a human or unstamped node stays protected
- * and keeps its author (ruling R2).
+ * An ai actor (editMap) that only moved a node (`parentId`/`order`, node not created) leaves
+ * the stamp alone, whatever it is: a human or unstamped node stays protected and keeps its
+ * author (ruling R2), and a node ai-stamped by someone else (MCP, a person's AI apply) never
+ * becomes the mover's (R7: the meeting map completion moves, reorders and merges).
  *
  * Meeting map red flag (`flag`, not a trigger key, so writing it alone never restamps):
  * - when a node is stamped for a `text` change and `flag` was not written in the same
@@ -85,8 +86,8 @@ export function installStamper(
           if (!(m instanceof Y.Map)) continue;
           const isNew = created.has(id);
           const keys = changed.get(id) ?? new Set<string>();
-          if (actor.kind === "ai" && !isNew && [...keys].every((k) => MOVE_KEYS.has(k)) && m.get("editedKind") !== "ai") {
-            continue; // R2: a server AI only moved a human/unstamped node
+          if (actor.kind === "ai" && !isNew && [...keys].every((k) => MOVE_KEYS.has(k))) {
+            continue; // R2/R7: a server AI only moved the node: its stamp stays as it is
           }
           // A created node's keys were all written in this transaction, so its mark is fresh.
           // Accepted (review M2): a client that went offline after an AI apply and reconnects

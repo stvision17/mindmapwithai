@@ -29,6 +29,7 @@ import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { ensureMeetingMap, meetingMapRow } from "@/server/meetings/map";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import { MaterialTermsSchema } from "@/server/meetings/materials";
+import { CompleteOpsSchema } from "@/server/meetings/map-complete";
 import {
   AI_SPENT_NOTE, FINAL_MAX_RETRIES, FINAL_TIMEOUT_MS, FinalNoMapSchema, FinalSchema, InterimReportSchema, InterimSchema, MAX_FINAL_REPORTS, MergeSchema, generateFinalReport, generateInterimReport,
   hasInterimTimer, saveFinal, type MeetingAiDeps,
@@ -126,6 +127,9 @@ function scripted(answer: (req: AiRequest<unknown>, n: number) => unknown) {
 const deps = (api: AiClient | null, collab: CollabHandle | null = env.handle): MeetingAiDeps => ({
   db, api, cli: null, collab, mapWrites,
 });
+
+/** The final-pass requests (a first final pass also makes one meeting_complete call: the map completion). */
+const finalCalls = (calls: AiRequest<unknown>[]) => calls.filter((c) => c.feature === "meeting_final");
 
 const EMPTY_DELTA = { add: [], rewrite: [], remove: [], flags: [] };
 const REPORT = { summary: ["요약"], decisions: [], todos: [] };
@@ -362,6 +366,7 @@ describe("meeting AI: reports", () => {
       ["claude-haiku-5-5", InterimReportSchema],
       ["claude-sonnet-5-5", FinalNoMapSchema],
       ["claude-haiku-5-5", MaterialTermsSchema],
+      ["claude-sonnet-5-5", CompleteOpsSchema],
     ] as const;
     for (const [model, schema] of cases) {
       await client.generate({ feature: "meeting_final", model, system: "s", prompt: "p", schema: schema as never, effort: "medium" });
@@ -371,7 +376,7 @@ describe("meeting AI: reports", () => {
       expect(json).toContain('"type":"json_schema"');
       expect(json).not.toMatch(/prefixItems|maxLength|minLength|"minimum"|"maximum"|maxItems|"minItems":[2-9]|oneOf/);
     }
-    expect(seen).toHaveLength(6);
+    expect(seen).toHaveLength(7);
     // the final pass's 🟣 terms are part of both final schemas
     for (const k of [1, 4]) expect(JSON.stringify((seen[k].output_config as { format: unknown }).format)).toContain('"terms"');
   });
@@ -413,7 +418,7 @@ describe("meeting AI: reports", () => {
     // once the quota / credit is back the report is made and counted
     await setSetting(db, AI_KEYS.exhausted, null);
     await generateFinalReport(deps(ai.client), id);
-    expect(ai.calls).toHaveLength(1);
+    expect(finalCalls(ai.calls)).toHaveLength(1);
     expect((await reportOf(id)).finalRuns).toBe(1);
     expect((await reportOf(id)).final).not.toBeNull();
   });
@@ -550,7 +555,7 @@ describe("meeting AI: reports", () => {
       };
     });
     await generateFinalReport(deps(ai.client), id);
-    expect(ai.calls).toHaveLength(4);
+    expect(finalCalls(ai.calls)).toHaveLength(4);
     // each part sees the map after the previous part's delta
     expect(ai.calls[1].prompt).toContain("(ai) 부분 1");
     expect(ai.calls[2].prompt).toContain("(ai) 부분 2");
@@ -572,7 +577,7 @@ describe("meeting AI: reports", () => {
     // a re-run re-transcribes: same raw text, new segment ids
     await setFinals(id, [[0, 5_000, "예산을 논의했다", 0]]);
     await generateFinalReport(deps(ai.client), id);
-    expect(ai.calls).toHaveLength(1);
+    expect(finalCalls(ai.calls)).toHaveLength(1);
     const segs = await finals(id);
     const rep = await reportOf(id);
     expect(rep.review[0].segmentId).toBe(segs[0].id);
@@ -588,12 +593,12 @@ describe("meeting AI: reports", () => {
       await setFinals(id, [[0, 5_000, `다른 내용 ${i}`, 0]]);
       await generateFinalReport(deps(ai.client), id);
     }
-    expect(ai.calls).toHaveLength(MAX_FINAL_REPORTS);
+    expect(finalCalls(ai.calls)).toHaveLength(MAX_FINAL_REPORTS);
     expect((await reportOf(id)).finalRuns).toBe(MAX_FINAL_REPORTS);
   });
 
   it("the meeting schemas stay structured-output and CLI compatible (no tuples or constraints)", () => {
-    for (const schema of [InterimSchema, InterimReportSchema, FinalSchema, FinalNoMapSchema, MergeSchema, MaterialTermsSchema]) {
+    for (const schema of [InterimSchema, InterimReportSchema, FinalSchema, FinalNoMapSchema, MergeSchema, MaterialTermsSchema, CompleteOpsSchema]) {
       const args = buildCliArgs({ feature: "meeting_final", model: "claude-sonnet-5-5", system: "s", prompt: "p", schema, effort: "low" } as AiRequest<unknown>);
       const json = args[args.indexOf("--json-schema") + 1];
       expect(json).not.toMatch(/prefixItems|maxLength|minLength|minimum|maximum|maxItems|"minItems":[2-9]|oneOf/);
@@ -690,7 +695,7 @@ describe("meeting AI: the meeting map", () => {
     expect(await nodeNamed(mapId, "테스트 주제 1 (정리)")).toBeTruthy();
   });
 
-  it("re-run applies a final delta under the same rule", async () => {
+  it("a re-run replaces the report but never applies a final delta (R2)", async () => {
     const id = await newMeeting({ status: "done" });
     const mapId = await withMap(id);
     await addLive(id, [[0, 40_000, "안건"]]);
@@ -701,19 +706,18 @@ describe("meeting AI: the meeting map", () => {
     await generateFinalReport(deps(createFakeAiClient()), id);
     expect(await nodeNamed(mapId, "테스트 주제 1 (정리)")).toBeTruthy();
     const firstReview = (await reportOf(id)).review;
-    // 「받아쓰기 요청」: a new transcript; the AI now rewrites its own (정리) node again
+    // 「받아쓰기 요청」: a new transcript; the re-run is report-only (no <map>, no delta: R2)
     await setFinals(id, [[0, 5_000, "다시 받아쓴 글", 0]]);
-    const ai = scripted((req) => {
-      const fake = /\[([^\]]+)\] \(ai\) 테스트 주제 1 \(정리\)/.exec(req.prompt)![1];
-      return {
-        report: { summary: ["다시 만든 요약"], decisions: [], todos: [] },
-        review: [{ kind: "flag", line: 1, original: "다시", reason: "확인" }],
-        delta: { ...EMPTY_DELTA, rewrite: [{ id: fake, seen: "테스트 주제 1 (정리)", text: "다시 정리" }] },
-      };
-    });
+    const ai = scripted(() => ({
+      report: { summary: ["다시 만든 요약"], decisions: [], todos: [] },
+      review: [{ kind: "flag", line: 1, original: "다시", reason: "확인" }],
+      delta: { ...EMPTY_DELTA, add: [{ ref: "n", parent: "x", text: "다시 정리", lines: { from: 1, to: 1 } }] },
+    }));
     await generateFinalReport(deps(ai.client), id);
-    expect(ai.calls[0].prompt).toContain("earlier final pass");
-    expect(await nodeNamed(mapId, "다시 정리")).toBeTruthy();
+    expect(ai.calls.map((c) => c.feature)).toEqual(["meeting_final"]);
+    expect(ai.calls[0].prompt).not.toContain("<map>");
+    expect(await nodeNamed(mapId, "테스트 주제 1 (정리)")).toBeTruthy();
+    expect(await nodeNamed(mapId, "다시 정리")).toBeFalsy();
     const rep = await reportOf(id);
     // replaced, never appended
     expect(rep.final).toEqual({ summary: ["다시 만든 요약"], decisions: [], todos: [] });

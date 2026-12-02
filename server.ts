@@ -16,7 +16,7 @@ import { getAi } from "./src/server/ai/runtime";
 import { applyClientIp, describeTrustedProxies } from "./src/server/clientIp";
 import { createGracefulShutdown, shutdownOnStdinEnd } from "./src/server/shutdown";
 import { createKeyedQueue, createMcpHandler, isMcpRequest } from "./src/server/mcp/handler";
-import { generateFinalReport } from "./src/server/meetings/ai";
+import { generateFinalReport, reorganizeMeeting } from "./src/server/meetings/ai";
 import { applyTermInMap, renameSpeakersInMap, revertTermInMap } from "./src/server/meetings/map-writer";
 import { pathOf } from "./src/server/requestPath";
 import { startMailWorker } from "./src/server/mail/worker";
@@ -74,6 +74,15 @@ app.prepare().then(() => {
     },
   });
   if (runtime.meetingQueue) runtime.onRecordingFinished = runtime.meetingQueue.kick;
+  // 「자료로 다시 정리」 / 맵 정리 다시 시도: no STT; the meeting is `reporting` until it ends (always back to `done`)
+  if (mapWrites) {
+    runtime.onReorganize = (id, scope) => {
+      const ai = getAi();
+      reorganizeMeeting({ db: runtime.db, api: ai.api, cli: ai.cli, collab: getRuntime().collab, mapWrites }, id, scope).catch((e) =>
+        console.error(`[meetings] ${id} reorganize failed`, e),
+      );
+    };
+  }
   // materials added / removed → a recording's live STT session is swapped for the new hotwords (no audio lost)
   runtime.onMaterialsChanged = (id) =>
     void runtime.meetingAudio?.refreshHotwords(id).catch((e) => console.error(`[meetings] ${id} hotwords not refreshed`, e));

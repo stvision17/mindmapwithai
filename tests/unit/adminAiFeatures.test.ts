@@ -8,6 +8,7 @@ describe("visibleModelFeatures (M-2)", () => {
     expect(f).not.toContain("meeting_interim");
     expect(f).not.toContain("meeting_final");
     expect(f).not.toContain("meeting_terms");
+    expect(f).not.toContain("meeting_complete");
     expect(f).toContain("expand");
     expect(f).toContain("search");
   });

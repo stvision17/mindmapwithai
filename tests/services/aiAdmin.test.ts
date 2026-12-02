@@ -71,7 +71,7 @@ describe("admin AI routes", () => {
     const b = await res.json();
     expect(b.budgetUsd).toBe(100);
     expect(b.exhausted).toBeNull();
-    expect(b.models).toEqual({ expand: "claude-haiku-5-5", search: "claude-sonnet-5-5", summarize: "claude-haiku-5-5", organize: "claude-sonnet-5-5", reduce: "claude-sonnet-5-5", document: "claude-sonnet-5-5", meeting_interim: "claude-haiku-5-5", meeting_final: "claude-sonnet-5-5", meeting_terms: "claude-haiku-5-5" });
+    expect(b.models).toEqual({ expand: "claude-haiku-5-5", search: "claude-sonnet-5-5", summarize: "claude-haiku-5-5", organize: "claude-sonnet-5-5", reduce: "claude-sonnet-5-5", document: "claude-sonnet-5-5", meeting_interim: "claude-haiku-5-5", meeting_final: "claude-sonnet-5-5", meeting_terms: "claude-haiku-5-5", meeting_complete: "claude-sonnet-5-5" });
     expect(b.report.totalCostUsd).toBe(0);
     expect(b.report.webSearches).toBe(0);
     expect(b.searchModels).toEqual(["claude-sonnet-5-5", "claude-opus-5-5"]);

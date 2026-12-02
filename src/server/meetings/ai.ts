@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, gt, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, isNull, lt, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import { z } from "zod";
 import type { DB } from "@/server/db/client";
@@ -18,11 +18,12 @@ import { ensureMeetingMap, meetingMapRow } from "./map";
 import { isAiOwned, MapDeltaSchema, type MapDelta } from "./map-delta";
 import { renameSpeakersInMap, writeMeetingMap } from "./map-writer";
 import { INTERIM_MATERIAL_CHARS, materialsForPrompt, materialsHash, NO_MATERIALS_HASH } from "./materials";
-import { meetingSettings, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
+import { meetingSettings, REPORT_FAILED_MESSAGE, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
 import { attendeeNames, mmss, renameSpeakersInReport, speakerLabel } from "./speakers";
 import type { DeltaResult, MeetingReport, ReviewItem, ScheduleCandidate, TermChange, TermReviewItem } from "./types";
 import { countTerm, mergeReviewItems, mergeTermItems, replaceTerm, termsInNewReport } from "./review-merge";
 import { cleanScheduleCandidates, mergeScheduleCandidates, meetingDayOf } from "./schedule-review";
+import { claimCompletion, markCompletionRan, runMapCompletion } from "./map-complete";
 
 /**
  * Meeting AI: the interim report + live meeting map refresh (one call), and the final report + transcript review +
@@ -225,6 +226,40 @@ function buildPrompt(p: { lines: string[]; report: MeetingReport | null; outline
   ].join("\n\n");
 }
 
+/** The meeting-date line of a final prompt: relative dates (다음 주 화요일) are resolved against it. */
+export function meetingDateLine(meetingDay: string): string {
+  const weekday = "일월화수목금토"[new Date(`${meetingDay}T00:00:00Z`).getUTCDay()];
+  return `Meeting date: ${meetingDay} (${weekday}, Asia/Seoul). Resolve relative dates against it.`;
+}
+
+/**
+ * One part's 1단계 (meeting_final) prompt. `outline` undefined = the report-only prompt (manual map mode, or any re-run:
+ * no `<map>`, no delta); a string or null = the map prompt. `hints` go before the meeting date. Also used by
+ * scripts/meeting-real-check.ts (R11), so the real-model check sends what the server sends.
+ */
+export function finalPartPrompt(p: {
+  lines: string[];
+  report: MeetingReport | null;
+  outline: string | null | undefined;
+  materials: string | null;
+  meetingDay: string;
+  hints?: string[];
+}): string {
+  return buildPrompt({
+    lines: p.lines,
+    report: p.report,
+    outline: p.outline,
+    materials: p.materials,
+    extra: [
+      ...(p.hints ?? []),
+      meetingDateLine(p.meetingDay),
+      p.outline === undefined
+        ? "The meeting is over: return the final report, the transcript review, the terms and the schedules."
+        : "The meeting is over: return the final report, the transcript review, the terms, the schedules and the map delta.",
+    ],
+  });
+}
+
 const isRecording = (m: Pick<Meeting, "status" | "endedAt" | "deletedAt"> | undefined) =>
   !!m && !m.deletedAt && m.status === "recording" && !m.endedAt;
 
@@ -234,11 +269,16 @@ async function reportRow(db: DB, meetingId: string) {
 }
 
 /**
- * Whether a final pass writes the meeting map (a delta). Auto mode only for now; the 다시 정리 rule (R2) joins here.
- * A manual meeting never has its map written by the AI: the final answers report, review and schedules only.
+ * Whether a final pass writes the meeting map (a 1단계 delta): only the first final pass of an auto meeting (R2). Once
+ * a final report exists or the map completion ran, a re-run (re-STT, boot requeue, late audio, 「자료로 다시 정리」)
+ * never applies one. A manual meeting never has its map written by a delta: the final answers report, review and
+ * schedules only.
  */
-export function finalAppliesMap(m: Pick<Meeting, "mapMode">, _rep: Awaited<ReturnType<typeof reportRow>>): boolean {
-  return m.mapMode === "auto";
+export function finalAppliesMap(
+  m: Pick<Meeting, "mapMode">,
+  rep: Pick<NonNullable<Awaited<ReturnType<typeof reportRow>>>, "final" | "completionRanAt"> | null | undefined,
+): boolean {
+  return m.mapMode === "auto" && !rep?.final && !rep?.completionRanAt;
 }
 
 const minSpanMs = () => (process.env.STT_FAKE === "1" ? 0 : MIN_INTERIM_SPAN_MS);
@@ -404,7 +444,7 @@ function reviewItems(w: z.infer<typeof WireReview>, part: Seg[]): ReviewItem[] {
  * (countTerm: not only inside an existing `to`, whole words for Latin terms), differ from `to`, and both are at most
  * MAX_TERM_CHARS. `seen` (the `from`s already taken, across parts) drops duplicates.
  */
-function termItems(w: z.infer<typeof WireTerms>, part: Seg[], seen: Set<string>): TermReviewItem[] {
+export function termItems(w: z.infer<typeof WireTerms>, part: Pick<Seg, "text">[], seen: Set<string>): TermReviewItem[] {
   const out: TermReviewItem[] = [];
   for (const t of w) {
     const from = t.from.trim();
@@ -517,6 +557,9 @@ const finalSegments = (db: DB, meetingId: string) =>
  *    Several parts end with a merge call.
  * 4. The report is replaced; the review and the terms keep the decided items and take the fresh ones
  *    (mergeReviewItems, mergeTermItems). The materials hash read at the start is saved with it.
+ * 5. The first final pass only (no final report at the start): claimCompletion, and when that wins, the map completion
+ *    (맵 완성, runMapCompletion, which never throws: its failure is the banner's, the report stays). A re-run never
+ *    claims it (R2), also on meetings finalized before it existed.
  * An AI failure throws (the queue sets `done` + REPORT_FAILED_MESSAGE): with one part the map is untouched; with
  * several, the deltas of the parts already done stay (each was a complete, validated write).
  */
@@ -557,6 +600,66 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
     if (!progress.answered && isUnbilled(e)) await giveBackAttempt(db, meetingId).catch((e2) => console.error(`[meetings] ${meetingId} give back`, e2));
     throw e;
   }
+  // R2: the map completion runs once, after the first final pass (its 1단계 delta is already applied)
+  if (!rep?.final && (await claimCompletion(db, meetingId))) await runMapCompletion(deps, meetingId);
+}
+
+/**
+ * 「자료로 다시 정리」 (scope `all`) and 「맵 정리 실패 · 다시 시도」 (scope `map`), started by requestReorganize (the
+ * meeting is `reporting`). One attempt against MAX_FINAL_REPORTS (past it: `done` with REPORT_LIMIT_MESSAGE, no call).
+ * `all`: 1단계 again on the stored final segments, human edits included (no STT, no carryReview: R-a), never with a map
+ * delta (R-f), the stored transcript hash kept and the current materials hash saved; then the map completion. `map`: the
+ * map completion only. Both mark `completion_ran_at` now; billing goes to the creator. Always ends with the conditional
+ * `reporting → done` (published); a 1단계 failure ends `done` with REPORT_FAILED_MESSAGE and the stored report stays.
+ * A server restart meanwhile requeues the meeting (`reporting → queued`, a re-STT that never runs the completion: R2).
+ */
+export async function reorganizeMeeting(deps: MeetingAiDeps, meetingId: string, scope: "all" | "map"): Promise<void> {
+  const { db } = deps;
+  let error: string | null = null;
+  try {
+    const [m] = await db.select().from(meeting).where(eq(meeting.id, meetingId)).limit(1);
+    if (!m || m.deletedAt) return;
+    if (!m.createdBy) throw new AppError("AI_UNAVAILABLE", "회의를 만든 사람이 없어 다시 정리할 수 없어요");
+    if (!(await countAttempt(db, meetingId))) {
+      console.warn(`[meetings] ${meetingId} not reorganized: ${MAX_FINAL_REPORTS} attempts already made`);
+      error = REPORT_LIMIT_MESSAGE;
+      return;
+    }
+    await markCompletionRan(db, meetingId);
+    if (scope === "all") {
+      const rep = await reportRow(db, meetingId);
+      const segs = await finalSegments(db, meetingId);
+      const mHash = await materialsHash(db, meetingId);
+      if (segs.length) {
+        const progress = { answered: 0 };
+        try {
+          await runFinal(deps, m, rep, segs, { hash: null, materials: mHash }, progress, { noMap: true });
+        } catch (e) {
+          if (!progress.answered && isUnbilled(e)) await giveBackAttempt(db, meetingId).catch((e2) => console.error(`[meetings] ${meetingId} give back`, e2));
+          throw e;
+        }
+      } else {
+        await db.update(meetingReport).set({ materialsHash: mHash }).where(eq(meetingReport.meetingId, meetingId));
+      }
+    }
+    await runMapCompletion(deps, meetingId);
+  } catch (e) {
+    console.error(`[meetings] ${meetingId} reorganize (${scope}) failed`, e);
+    error = REPORT_FAILED_MESSAGE;
+  } finally {
+    await endReorganize(db, meetingId, error).catch((e) => console.error(`[meetings] ${meetingId} reorganize status not ended`, e));
+  }
+}
+
+/** `reporting → done` (conditional: only while still reporting and not deleted), published like the queue's. */
+async function endReorganize(db: DB, meetingId: string, error: string | null): Promise<void> {
+  const r = await db
+    .update(meeting)
+    .set({ status: "done", progress: 100, error })
+    .where(and(eq(meeting.id, meetingId), eq(meeting.status, "reporting"), isNull(meeting.deletedAt)))
+    .returning({ mapId: meeting.mapId, sttLive: meeting.sttLiveAvailable });
+  if (!r.length) return;
+  publish(meetingId, { type: "status", status: "done", progress: 100, sttLive: r[0].sttLive, mapId: r[0].mapId, ...(error ? { error } : {}) });
 }
 
 /**
@@ -591,8 +694,9 @@ async function runFinal(
   m: Meeting,
   rep: Awaited<ReturnType<typeof reportRow>>,
   segs: Seg[],
-  hashes: { hash: string; materials: string },
+  hashes: { hash: string | null; materials: string },
   progress: { answered: number },
+  o: { noMap?: boolean } = {},
 ) {
   const { db } = deps;
   const meetingId = m.id;
@@ -604,7 +708,7 @@ async function runFinal(
   };
   const parts = splitParts(segs, lineOf);
   const model = await modelFor(db, "meeting_final");
-  const withMap = finalAppliesMap(m, rep);
+  const withMap = !o.noMap && finalAppliesMap(m, rep);
   // the map already has meeting-ai branches (live refresh or an earlier final pass): update, don't append
   const rerunHint = (outline: string | null) =>
     rep?.final || (outline && AI_LINE.test(outline))
@@ -634,33 +738,19 @@ async function runFinal(
   const termsSeen = new Set<string>();
   const materials = await materialsForPrompt(db, meetingId, FINAL_MATERIAL_CHARS);
   const meetingDay = meetingDayOf(m);
-  const weekday = "일월화수목금토"[new Date(`${meetingDay}T00:00:00Z`).getUTCDay()];
   const attendees = [...nameOf.values()];
   const partials: MeetingReport[] = [];
   let current = rep?.final ?? rep?.interim ?? null;
   for (const [k, part] of parts.entries()) {
     const outline = withMap ? await loadOutline(deps, meetingId) : null;
     const where = parts.length > 1 ? [`This is part ${k + 1} of ${parts.length} of the meeting; lines are numbered within the part.`] : [];
-    const dated = `Meeting date: ${meetingDay} (${weekday}, Asia/Seoul). Resolve relative dates against it.`;
     const out: Omit<z.infer<typeof FinalSchema>, "delta"> & { delta?: WireDeltaT } = withMap
       ? await call(
-          buildPrompt({
-            lines: part.map(lineOf),
-            report: current,
-            outline,
-            materials,
-            extra: [...rerunHint(outline), ...where, dated, "The meeting is over: return the final report, the transcript review, the terms, the schedules and the map delta."],
-          }),
+          finalPartPrompt({ lines: part.map(lineOf), report: current, outline, materials, meetingDay, hints: [...rerunHint(outline), ...where] }),
           FinalSchema,
         )
       : await call(
-          buildPrompt({
-            lines: part.map(lineOf),
-            report: current,
-            outline: undefined,
-            materials,
-            extra: [...where, dated, "The meeting is over: return the final report, the transcript review, the terms and the schedules."],
-          }),
+          finalPartPrompt({ lines: part.map(lineOf), report: current, outline: undefined, materials, meetingDay, hints: where }),
           FinalNoMapSchema,
           MEETING_FINAL_NO_MAP_SYSTEM,
         );

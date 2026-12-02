@@ -13,6 +13,8 @@ const EMPTY_DELTA = { add: [], rewrite: [], remove: [], flags: [] };
  * - final also lists one schedule `테스트 일정` on the meeting date (the `Meeting date:` line of the prompt), line 1.
  * - final also lists one term `테스트` → `테스트(용어)` (🟣 용어 검토) when the transcript contains 테스트.
  * - the merge of a long meeting's parts: the fixed final report.
+ * - map completion (meeting_complete): a category `테스트 분류` under the root, and the first `(ai)` line of the
+ *   outline moved under it.
  */
 function fakeMeeting(feature: "meeting_interim" | "meeting_final", prompt: string): unknown {
   const outline = /<map>\n([\s\S]*?)\n<\/map>/.exec(prompt)?.[1] ?? "";
@@ -125,6 +127,22 @@ export function createFakeAiClient(): AiClient {
         case "meeting_final":
           answer = fakeMeeting(req.feature, req.prompt);
           break;
+        case "meeting_complete": {
+          const lines = map
+            .split("\n")
+            .map((l) => /^\s*\[([^\]]+)\] \((ai|사람)\) (.*)$/.exec(l))
+            .filter((m): m is RegExpExecArray => !!m);
+          const root = lines[0]?.[1];
+          const firstAi = lines.find((m) => m[2] === "ai")?.[1];
+          answer = {
+            addCategory: root ? [{ ref: "c", parent: root, text: "테스트 분류" }] : [],
+            move: root && firstAi ? [{ id: firstAi, parent: "c" }] : [],
+            merge: [],
+            rename: [],
+            reorder: [],
+          };
+          break;
+        }
         case "meeting_terms": {
           // the first 5 distinct word tokens (2+ letters or digits) of the <material> block
           const material = /<material>([\s\S]*?)<\/material>/.exec(req.prompt)?.[1] ?? "";

@@ -275,7 +275,9 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
     return dto;
   });
   // the meeting map is `meeting.mapId`; the report is null until the first interim or final report
-  const report = r ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review, schedules: r.schedules, termReview } : null;
+  const report = r
+    ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review, schedules: r.schedules, termReview, completion: r.completion ?? null }
+    : null;
   // materials added or removed since the last final report (none stored on older meetings = no materials, R-d)
   const materialsChanged = r?.final != null && (r.materialsHash ?? NO_MATERIALS_HASH) !== (await materialsHash(db, meetingId));
   // a map once linked but now deleted or purged: the manual switch is not offered (R4)
@@ -400,6 +402,33 @@ export async function requestTranscription(db: DB, u: SessionUser, meetingId: st
     publish(meetingId, { type: "status", status: "queued", progress: 0, sttLive: m.sttLiveAvailable, mapId: m.mapId });
   }
   getRuntime().onRecordingFinished?.(meetingId);
+}
+
+const REORGANIZE_CONFLICT = "지금은 다시 정리할 수 없어요";
+
+/**
+ * 「자료로 다시 정리」 (scope `all`: the report and review again from the stored transcript, then the map completion) and
+ * 「맵 정리 실패 · 다시 시도」 (scope `map`: the map completion only, offered while the last one failed). Manage access, a
+ * `done` meeting, else CONFLICT. The meeting goes `done → reporting` (conditional, progress 100, published), then
+ * runtime.onReorganize runs it (server.ts graph: reorganizeMeeting), which always ends `done`.
+ */
+export async function requestReorganize(db: DB, u: SessionUser, meetingId: string, scope: "all" | "map"): Promise<void> {
+  if (scope !== "all" && scope !== "map") throw new AppError("VALIDATION", "잘못된 요청입니다");
+  const m = await requireManage(db, u, meetingId);
+  const run = getRuntime().onReorganize;
+  if (m.status !== "done" || !run) throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
+  if (scope === "map") {
+    const [r] = await db.select({ completion: meetingReport.completion }).from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
+    if (r?.completion?.state !== "failed") throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
+  }
+  const won = await db
+    .update(meeting)
+    .set({ status: "reporting", progress: 100, error: null })
+    .where(and(eq(meeting.id, meetingId), eq(meeting.status, "done"), isNull(meeting.deletedAt)))
+    .returning({ mapId: meeting.mapId, sttLive: meeting.sttLiveAvailable });
+  if (!won.length) throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
+  publish(meetingId, { type: "status", status: "reporting", progress: 100, sttLive: won[0].sttLive, mapId: won[0].mapId });
+  run(meetingId, scope);
 }
 
 /** System-side status update (workers/queue); no user check. */

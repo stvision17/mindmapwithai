@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { RefreshCw } from "lucide-react";
+import { FileText, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { MeetingEvent } from "@/server/meetings/events";
-import type { MaterialDto, MeetingReport, ReviewItem, ScheduleCandidate, TermReviewDto } from "@/server/meetings/types";
+import type { CompletionState, MaterialDto, MeetingReport, ReviewItem, ScheduleCandidate, TermReviewDto } from "@/server/meetings/types";
 import {
   applyTranscriptEvent,
   canRequestTranscription,
@@ -17,6 +17,7 @@ import {
   type Transcript,
 } from "@/lib/meetings/view";
 import { StatusBadge } from "./StatusBadge";
+import { CompletionBanner } from "./CompletionBanner";
 import { LiveTranscript } from "./LiveTranscript";
 import { MaterialsPanel } from "./MaterialsPanel";
 import { ReportPanel } from "./ReportPanel";
@@ -53,6 +54,8 @@ export type MeetingDetailDto = {
     review: ReviewItem[];
     schedules: ScheduleCandidate[];
     termReview: TermReviewDto[];
+    /** The last map completion (맵 완성): the banner. */
+    completion: CompletionState | null;
   } | null;
   segments: SegmentDto[];
   canAddSchedule: boolean;
@@ -145,6 +148,8 @@ export function MeetingView({
         if (e.status !== was && (e.status === "done" || e.status === "failed" || was === "recording")) void refetch();
       } else if (e.type === "interim") {
         setInterim(e.report);
+      } else if (e.type === "completion") {
+        setDetail((d) => (d.report ? { ...d, report: { ...d.report, completion: e.completion } } : d));
       } else if (e.type === "mapMode") {
         setDetail((d) => ({ ...d, meeting: { ...d.meeting, mapMode: e.mapMode } }));
       } else if (e.type === "partial" || e.type === "final") {
@@ -190,6 +195,24 @@ export function MeetingView({
     }
   }
 
+  /** 「자료로 다시 정리」 (scope all) or 맵 정리 다시 시도 (scope map); the answer's message on failure, else null. */
+  async function reorganize(scope: "all" | "map"): Promise<string | null> {
+    const res = await fetch(`/api/meetings/${encodeURIComponent(id)}/reorganize`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scope }),
+    }).catch(() => null);
+    if (res?.ok) return null;
+    const b = (await res?.json().catch(() => null)) as { message?: string } | null;
+    return b?.message ?? "다시 정리를 요청하지 못했어요";
+  }
+
+  async function reorganizeAll() {
+    setRequestError(null);
+    const message = await reorganize("all");
+    if (message) setRequestError(message);
+  }
+
   const hasFinal = !!detail.report?.final || transcript.segments.some((g) => g.kind === "final");
   const isDone = live.status === "done";
   const recordingHere = m.source === "live" && manage;
@@ -210,7 +233,11 @@ export function MeetingView({
         meetingId={id}
         materials={detail.materials}
         canEdit={manage}
-        onChange={(materials) => setDetail((d) => ({ ...d, materials }))}
+        onChange={(materials) => {
+          setDetail((d) => ({ ...d, materials }));
+          // 「자료로 다시 정리」 shows once the materials differ from the last final report's (materialsChanged)
+          if (live.status === "done") void refetch();
+        }}
       />
       <ReportPanel meetingId={m.id} interim={interim} final={detail.report?.final ?? null} />
       {isDone && hasFinal && (
@@ -293,6 +320,12 @@ export function MeetingView({
               받아쓰기 요청
             </Button>
           )}
+          {manage && live.status === "done" && detail.materialsChanged && (
+            <Button variant="outline" onClick={() => void reorganizeAll()}>
+              <FileText aria-hidden />
+              자료로 다시 정리
+            </Button>
+          )}
         </div>
       </header>
 
@@ -314,6 +347,17 @@ export function MeetingView({
             </p>
           )}
         </div>
+      )}
+
+      {detail.report?.completion && (
+        <CompletionBanner
+          // a new completion (다시 정리) starts with a fresh banner
+          key={detail.report.completion.at}
+          completion={detail.report.completion}
+          // 되돌리기 and 다시 시도 only while nothing else runs on the meeting
+          canEdit={manage && live.status === "done"}
+          onRetry={() => reorganize("map")}
+        />
       )}
 
       {recordingHere && (

@@ -1,5 +1,5 @@
 import type { MeetingStatus } from "./service";
-import type { MeetingReport } from "./types";
+import type { CompletionState, MeetingReport } from "./types";
 
 /** One transcript line as sent to the browser. */
 export type SegmentDto = {
@@ -35,6 +35,8 @@ export type MeetingEvent =
   | { type: "warn"; remainingSec: number }
   | { type: "interim"; report: MeetingReport }
   | { type: "mapMode"; mapMode: "auto" | "manual" }
+  /** The map completion (맵 완성) finished or failed: the banner's new state. */
+  | { type: "completion"; completion: CompletionState }
   /** Last event of a stream whose viewer lost access (events route only, never published). */
   | { type: "gone" };
 
