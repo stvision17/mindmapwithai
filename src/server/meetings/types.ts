@@ -20,7 +20,11 @@ export type ReviewItem = {
   suggestion?: string;
   reason: string;
   state: "open" | "accepted" | "reverted";
+  /** The user typed `suggestion` themselves (직접 수정); the carry and revert treat it like a fix. */
+  edited?: boolean;
 };
+
+export type ReviewAction = "accept" | "revert" | "edit";
 
 export type DeltaDropReason =
   | "unknown-id"

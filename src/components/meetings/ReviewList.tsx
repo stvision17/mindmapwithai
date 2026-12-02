@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import type { ReviewItem } from "@/server/meetings/types";
+import type { ReviewAction, ReviewItem } from "@/server/meetings/types";
 import { cn } from "@/lib/utils";
 
 /**
  * The final pass's transcript review: 🔴 이상한 점 (잘못 들은 듯한 단어, 앞뒤 모순, 확인할 숫자) and 🔵 고친 문장.
- * 수락 applies a fix to the transcript, 되돌리기 undoes it; a flag only changes its state. Manage access only acts.
+ * 수락 applies a fix to the transcript, 되돌리기 undoes it, 직접 수정 types the words yourself (🔵 and 🔴); 확인함 on a
+ * flag only changes its state. Manage access only acts.
  */
 export function ReviewList<D>({
   meetingId,
@@ -22,20 +23,24 @@ export function ReviewList<D>({
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
   if (!items.length) return null;
 
-  async function act(item: ReviewItem, action: "accept" | "revert") {
+  async function act(item: ReviewItem, action: ReviewAction, text?: string) {
     setBusy(item.id);
     setError(null);
     try {
       const res = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}/review/${encodeURIComponent(item.id)}`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify(action === "edit" ? { action, text } : { action }),
       });
       const body = await res.json().catch(() => null);
       if (!res.ok) setError((body as { message?: string } | null)?.message ?? "바꾸지 못했어요");
-      else onDetail(body as D);
+      else {
+        setEditing(null);
+        onDetail(body as D);
+      }
     } catch {
       setError("네트워크 오류로 바꾸지 못했어요");
     } finally {
@@ -74,11 +79,45 @@ export function ReviewList<D>({
               </p>
               <p className="text-sm text-muted-foreground">
                 {it.reason}
-                {it.state === "accepted" && " · 수락함"}
+                {it.state === "accepted" && (it.kind === "flag" && !it.suggestion ? " · 확인함" : " · 수락함")}
+                {it.state === "accepted" && it.edited && " · 직접 고침"}
                 {it.state === "reverted" && " · 되돌림"}
               </p>
             </div>
-            {canEdit && (
+            {canEdit && editing?.id === it.id && (
+              <form
+                className="flex w-full flex-wrap items-center gap-1.5"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (editing.text.trim()) void act(it, "edit", editing.text);
+                }}
+              >
+                <input
+                  autoFocus
+                  aria-label="고칠 말"
+                  value={editing.text}
+                  maxLength={2000}
+                  onChange={(e) => setEditing({ id: it.id, text: e.target.value })}
+                  onKeyDown={(e) => e.key === "Escape" && setEditing(null)}
+                  className="h-9 min-w-0 flex-1 rounded-control border border-input bg-background px-3 text-sm pointer-coarse:h-11"
+                />
+                <button
+                  type="submit"
+                  disabled={busy === it.id || !editing.text.trim()}
+                  className="h-9 cursor-pointer rounded-control bg-primary-soft px-3 text-sm font-semibold text-primary-soft-foreground disabled:opacity-50 pointer-coarse:h-11"
+                >
+                  적용
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditing(null)}
+                  className="h-9 cursor-pointer rounded-control border border-input px-3 text-sm font-semibold hover:bg-accent pointer-coarse:h-11"
+                >
+                  취소
+                </button>
+              </form>
+            )}
+            {canEdit && editing?.id !== it.id && (
               <div className="flex shrink-0 gap-1.5">
                 {it.state !== "accepted" && (
                   <button
@@ -87,10 +126,18 @@ export function ReviewList<D>({
                     onClick={() => act(it, "accept")}
                     className="h-9 cursor-pointer rounded-control bg-primary-soft px-3 text-sm font-semibold text-primary-soft-foreground disabled:opacity-50 pointer-coarse:h-11"
                   >
-                    수락
+                    {it.kind === "flag" && !it.suggestion ? "확인함" : "수락"}
                   </button>
                 )}
-                {it.state === "accepted" && (
+                <button
+                  type="button"
+                  disabled={busy === it.id}
+                  onClick={() => setEditing({ id: it.id, text: it.suggestion ?? "" })}
+                  className="h-9 cursor-pointer rounded-control border border-input px-3 text-sm font-semibold hover:bg-accent disabled:opacity-50 pointer-coarse:h-11"
+                >
+                  직접 수정
+                </button>
+                {it.state === "accepted" && it.suggestion && (
                   <button
                     type="button"
                     disabled={busy === it.id}

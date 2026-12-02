@@ -162,6 +162,26 @@ test.describe("meeting pages", () => {
     await expect(mapNode(page, "회의: 올린 회의")).toBeVisible({ timeout: 15_000 });
   });
 
+  test("review: 직접 수정 applies typed words to the transcript", async ({ page }) => {
+    test.skip(test.info().project.name !== "desktop", "one project is enough");
+    const ffmpeg = ffmpegRuns();
+    if (!ffmpeg) console.warn("[meetings.e2e] no runnable ffmpeg (FFMPEG_PATH or PATH): upload SKIPPED");
+    test.skip(!ffmpeg, "ffmpeg not available");
+    await login(page, E2E_USERS.alice);
+    const projectId = await newProject(page, "검토수정");
+    const id = await newMeeting(page, projectId, "검토 수정 회의", "upload");
+    await openMeeting(page, id);
+    await page.getByLabel("녹음 파일", { exact: true }).setInputFiles({ name: "회의.wav", mimeType: "audio/wav", buffer: wav(70) });
+    await expect(status(page)).toHaveText("완료", { timeout: 70_000 });
+    const item = page.getByTestId("review-item");
+    await expect(item).toHaveCount(1);
+    await item.getByRole("button", { name: "직접 수정" }).click();
+    await item.getByLabel("고칠 말").fill("테스트수정");
+    await item.getByRole("button", { name: "적용" }).click();
+    await expect(page.getByTestId("transcript-line").filter({ hasText: "테스트수정" })).toHaveCount(1);
+    await expect(item).toContainText("직접 고침");
+  });
+
   test("name speakers updates transcript labels and the map node", async ({ page }) => {
     test.skip(portrait(), "recording runs on desktop and tablet-landscape");
     await login(page, E2E_USERS.alice);
