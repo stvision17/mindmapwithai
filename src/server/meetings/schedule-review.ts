@@ -1,13 +1,12 @@
-import { eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meetingReport } from "@/server/db/schema";
+import { map, meetingReport, scheduleItem } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { toKstDay } from "@/server/time";
 import { isRealDay } from "@/server/services/maps";
 import { getProjectRole } from "@/server/services/projects";
-import { createScheduleItem } from "@/server/services/schedule";
-import { meetingMapRow } from "./map";
+import { createScheduleItem, updateScheduleItem } from "@/server/services/schedule";
 import { getMeetingAccess } from "./service";
 import { mmss } from "./speakers";
 import type { ScheduleCandidate } from "./types";
@@ -64,7 +63,7 @@ export function cleanScheduleCandidates(
       startDate: w.startDate,
       endDate,
       ...(timeText ? { timeText } : {}),
-      ...(w.assignee && o.attendees.includes(w.assignee) ? { assignee: w.assignee } : {}),
+      ...(w.assignee && w.assignee.length <= 50 && o.attendees.includes(w.assignee) ? { assignee: w.assignee } : {}),
       quote: cut(seg.text, 200),
       atMs: seg.startMs,
       state: "open",
@@ -75,16 +74,18 @@ export function cleanScheduleCandidates(
 
 /**
  * The candidates after a re-run: decided ones (approved, skipped) stay and come first; a fresh one is dropped when a
- * decided one has the same start date and whitespace-normalized title (or an earlier fresh one does); kept open
- * ones are replaced by the fresh ones. Capped at `max`.
+ * decided one has the same start date and the same whitespace-normalized title or the same transcript time (a
+ * reworded title of the same line), or an earlier fresh one has the same date and title; kept open ones are replaced
+ * by the fresh ones. Capped at `max`.
  */
 export function mergeScheduleCandidates(kept: ScheduleCandidate[], fresh: ScheduleCandidate[], max = 30): ScheduleCandidate[] {
   const decided = kept.filter((c) => c.state !== "open");
   const key = (c: ScheduleCandidate) => `${c.startDate}\n${oneLine(c.title)}`;
   const seen = new Set(decided.map(key));
+  const sameLine = (f: ScheduleCandidate) => decided.some((d) => d.startDate === f.startDate && d.atMs === f.atMs);
   const added: ScheduleCandidate[] = [];
   for (const f of fresh) {
-    if (seen.has(key(f))) continue;
+    if (seen.has(key(f)) || sameLine(f)) continue;
     seen.add(key(f));
     added.push(f);
   }
@@ -144,21 +145,44 @@ export async function approveSchedule(
   const m = await requireManage(db, user, meetingId);
   if (!(await canAddSchedule(db, user.id, m.projectId))) throw new AppError("FORBIDDEN", NO_SCHEDULE_RIGHT);
   // read before the transaction: an awaited outer-db query inside it would hang under PGlite
-  const mapRow = await meetingMapRow(db, meetingId);
-  const liveMapId = m.mapId && mapRow && !mapRow.deletedAt ? mapRow.id : undefined;
+  // a map that is deleted, or was moved to another project, is not linked (the schedule only links same-project maps)
+  const [mapRow] = m.mapId
+    ? await db
+        .select({ id: map.id })
+        .from(map)
+        .where(and(eq(map.id, m.mapId), eq(map.projectId, m.projectId), isNull(map.deletedAt)))
+        .limit(1)
+    : [];
+  const liveMapId = mapRow?.id;
   await withCandidate(db, meetingId, candidateId, async (c, tx) => {
     if (c.state === "approved") throw new AppError("CONFLICT", "이미 처리한 일정이에요");
     const memo = `회의 "${m.title}" (${mmss(c.atMs)}) — ${c.quote}${c.timeText ? ` · ${c.timeText}` : ""}`.slice(0, 2000);
-    const item = await createScheduleItem(tx, user.id, {
-      projectId: m.projectId,
-      title: input?.title,
-      startDate: input?.startDate,
-      endDate: input?.endDate,
-      assignee: c.assignee,
-      mapId: liveMapId,
-      memo,
-    });
-    return { ...c, state: "approved", scheduleItemId: item.id };
+    // 승인 → 승인 취소 → 승인: the first item stays on the schedule, so it is reused (with the new title and dates)
+    const [old] = c.previousItemId
+      ? await tx
+          .select({ id: scheduleItem.id })
+          .from(scheduleItem)
+          .where(and(eq(scheduleItem.id, c.previousItemId), eq(scheduleItem.projectId, m.projectId)))
+          .limit(1)
+      : [];
+    const item = old
+      ? await updateScheduleItem(tx, user.id, old.id, { title: input?.title, startDate: input?.startDate, endDate: input?.endDate })
+      : await createScheduleItem(tx, user.id, {
+          projectId: m.projectId,
+          title: input?.title,
+          startDate: input?.startDate,
+          endDate: input?.endDate,
+          assignee: c.assignee,
+          mapId: liveMapId,
+          memo,
+        });
+    const { previousItemId: _reused, ...rest } = c;
+    return {
+      ...rest,
+      state: "approved",
+      scheduleItemId: item.id,
+      approved: { title: item.title, startDate: item.startDate, endDate: item.endDate },
+    };
   });
 }
 
@@ -176,7 +200,7 @@ export async function cancelSchedule(db: DB, user: SessionUser, meetingId: strin
   await requireManage(db, user, meetingId);
   await withCandidate(db, meetingId, candidateId, async (c) => {
     if (c.state !== "approved") throw new AppError("CONFLICT", "승인한 일정이 아니에요");
-    const { scheduleItemId: _gone, ...rest } = c;
-    return { ...rest, state: "skipped" };
+    const { scheduleItemId, approved: _shown, ...rest } = c;
+    return { ...rest, state: "skipped", ...(scheduleItemId ? { previousItemId: scheduleItemId } : {}) };
   });
 }

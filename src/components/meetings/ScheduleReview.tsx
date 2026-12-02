@@ -39,7 +39,7 @@ export function ScheduleReview<D>({
   if (!items.length) return null;
 
   const draftOf = (c: ScheduleCandidate): Draft =>
-    drafts[c.id] ?? { title: `${meetingTitle} · ${c.title}`, startDate: c.startDate, endDate: c.endDate };
+    drafts[c.id] ?? { title: `${meetingTitle} · ${c.title}`.slice(0, 200), startDate: c.startDate, endDate: c.endDate };
   const patch = (c: ScheduleCandidate, p: Partial<Draft>) => setDrafts((d) => ({ ...d, [c.id]: { ...draftOf(c), ...p } }));
 
   async function act(c: ScheduleCandidate, body: Record<string, unknown>) {
@@ -83,18 +83,20 @@ export function ScheduleReview<D>({
         {items.map((c) => {
           const d = draftOf(c);
           const open = c.state !== "approved";
+          // an approved row shows what was saved, not the AI's first guess
+          const shown = c.state === "approved" && c.approved ? { ...c, ...c.approved } : c;
           return (
             <li key={c.id} data-testid="schedule-candidate" data-state={c.state} className="space-y-2 px-4 py-3">
               <p className="text-[0.9375rem] leading-relaxed">
-                <span className={cn("font-semibold", c.state === "skipped" && "text-muted-foreground line-through")}>{c.title}</span>
+                <span className={cn("font-semibold", c.state === "skipped" && "text-muted-foreground line-through")}>{shown.title}</span>
                 <span className="ml-2 text-sm text-muted-foreground">
-                  {c.startDate}
-                  {c.endDate !== c.startDate && ` ~ ${c.endDate}`}
+                  {shown.startDate}
+                  {shown.endDate !== shown.startDate && ` ~ ${shown.endDate}`}
                   {c.timeText && ` · ${c.timeText}`}
                   {c.assignee && ` · ${c.assignee}`}
                 </span>
               </p>
-              <p className="text-sm text-muted-foreground">
+              <p className="break-words text-sm text-muted-foreground">
                 <span className="tabular-nums">{mmss(c.atMs)}</span> “{c.quote}”
                 {c.state === "approved" && " · 승인함"}
                 {c.state === "skipped" && " · 건너뜀"}

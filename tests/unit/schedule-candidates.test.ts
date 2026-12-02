@@ -86,4 +86,17 @@ describe("mergeScheduleCandidates", () => {
     const out = mergeScheduleCandidates([cand("회의", "2026-12-08", "skipped")], [cand("회의", "2026-12-08"), cand("회의", "2026-12-15")]);
     expect(out.map((c) => `${c.state}:${c.startDate}`)).toEqual(["skipped:2026-12-08", "open:2026-12-15"]);
   });
+
+  it("a reworded title on the same date and transcript time duplicates nothing", () => {
+    const kept = [{ ...cand("출시 회의", "2026-12-08", "approved"), atMs: 4_000 }];
+    const out = mergeScheduleCandidates(kept, [{ ...cand("제품 출시 회의", "2026-12-08"), atMs: 4_000 }, { ...cand("제품 출시 회의", "2026-12-08"), atMs: 9_000 }]);
+    expect(out.map((c) => `${c.state}:${c.title}`)).toEqual(["approved:출시 회의", "open:제품 출시 회의"]);
+    expect(out[1].atMs).toBe(9_000);
+  });
+
+  it("an assignee over 50 characters is cleared", () => {
+    const name = "김".repeat(55);
+    const [c] = cleanScheduleCandidates([{ title: "a", startDate: "2026-12-08", assignee: name, line: 1 }], part, { ...o, attendees: [name] });
+    expect(c.assignee).toBeUndefined();
+  });
 });

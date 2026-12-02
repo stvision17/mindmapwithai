@@ -564,12 +564,14 @@ async function runFinal(
     report = cleanReport(out.report);
   }
   // the review as the carry left it (and as accepts during this pass changed it): decided items stay, fresh ones are added
-  const currentReview = (await reportRow(db, meetingId))?.review ?? [];
-  const currentSchedules = (await reportRow(db, meetingId))?.schedules ?? [];
-  await saveFinal(
-    db, meetingId, report, mergeReviewItems(currentReview, review, MAX_REVIEW_ITEMS), hash,
-    mergeScheduleCandidates(currentSchedules, schedules, MAX_SCHEDULES),
-  );
+  // read, merge and write under the row lock: an approve or accept landing in between is not reset to open
+  await db.transaction(async (tx) => {
+    const [cur] = await tx.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1).for("update");
+    await saveFinal(
+      tx as unknown as DB, meetingId, report, mergeReviewItems(cur?.review ?? [], review, MAX_REVIEW_ITEMS), hash,
+      mergeScheduleCandidates(cur?.schedules ?? [], schedules, MAX_SCHEDULES),
+    );
+  });
   // the model-made report is saved: mail the creator (best-effort, never throws; keyed by the run count)
   await notifyMeetingReport(db, meetingId);
   // M-1: names saved while this pass ran (it read speakerMap at its start) reach the report and its map branches.

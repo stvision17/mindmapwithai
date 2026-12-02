@@ -9,7 +9,7 @@ import { approveSchedule, cancelSchedule, skipSchedule } from "@/server/meetings
 import { getMeetingDetail } from "@/server/meetings/service";
 import { createKeyedQueue } from "@/server/mcp/handler";
 import { createTestDb } from "../helpers/testDb";
-import { createUser } from "../helpers/fixtures";
+import { createProjectFor, createUser } from "../helpers/fixtures";
 import { meetingFixture, meetingSession, newMeeting, reportOf, scripted, setFinals } from "../helpers/meetings";
 
 let db: DB;
@@ -204,5 +204,66 @@ describe("approve / skip / cancel", () => {
     const { id } = await seeded();
     const d = await getMeetingDetail(db, owner, id);
     expect(d.report?.schedules).toHaveLength(1);
+  });
+
+  it("a meeting map moved to another project is not linked (approve still works)", async () => {
+    const { id } = await seeded([SCHEDULE], { withMap: true });
+    const [m] = await db.select().from(meeting).where(eq(meeting.id, id));
+    const other = (await createProjectFor(db, owner.id, "다른 프로젝트")).id;
+    await db.update(map).set({ projectId: other }).where(eq(map.id, m.mapId!));
+    const [c] = await schedulesOf(id);
+    await approveSchedule(db, owner, id, c.id, APPROVE);
+    expect((await items())[0].mapId).toBeNull();
+    expect((await schedulesOf(id))[0].state).toBe("approved");
+  });
+
+  it("승인 → 승인 취소 → 승인 reuses the first schedule_item", async () => {
+    const { id } = await seeded();
+    const [c] = await schedulesOf(id);
+    await approveSchedule(db, owner, id, c.id, APPROVE);
+    const [first] = await items();
+    await cancelSchedule(db, owner, id, c.id);
+    await approveSchedule(db, owner, id, c.id, { title: "고친 제목", startDate: "2026-12-09", endDate: "2026-12-10" });
+    const rows = await items();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ id: first.id, title: "고친 제목", startDate: "2026-12-09", endDate: "2026-12-10" });
+    const [after] = await schedulesOf(id);
+    expect(after).toMatchObject({ state: "approved", scheduleItemId: first.id });
+    expect(after.previousItemId).toBeUndefined();
+  });
+
+  it("a re-approval creates a new item when the first one was deleted meanwhile", async () => {
+    const { id } = await seeded();
+    const [c] = await schedulesOf(id);
+    await approveSchedule(db, owner, id, c.id, APPROVE);
+    await cancelSchedule(db, owner, id, c.id);
+    await db.delete(scheduleItem);
+    await approveSchedule(db, owner, id, c.id, APPROVE);
+    expect(await items()).toHaveLength(1);
+  });
+
+  it("the approved candidate keeps what was saved, the AI's own values stay for de-duplication", async () => {
+    const { id } = await seeded();
+    const [c] = await schedulesOf(id);
+    await approveSchedule(db, owner, id, c.id, { title: "내 제목", startDate: "2026-12-09", endDate: "2026-12-11" });
+    const [a] = await schedulesOf(id);
+    expect(a.approved).toEqual({ title: "내 제목", startDate: "2026-12-09", endDate: "2026-12-11" });
+    expect(a).toMatchObject({ title: "출시 회의", startDate: "2026-12-08" });
+  });
+
+  it("an approval made while the final pass runs survives the pass", async () => {
+    const { id } = await seeded();
+    const [c] = await schedulesOf(id);
+    await setFinals(db, id, [[0, 5_000, "다른 내용입니다", 0], [5_000, 9_000, "또 다른 내용", 1]]);
+    const client = {
+      async generate<T>(req: { schema: { parse: (x: unknown) => T }; onUsage?: (u: unknown) => void }): Promise<T> {
+        req.onUsage?.({ model: "m", inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 });
+        await approveSchedule(db, owner, id, c.id, APPROVE);
+        return req.schema.parse({ report: REPORT, review: [], delta: EMPTY_DELTA, schedules: [SCHEDULE] });
+      },
+    };
+    await generateFinalReport(deps(client as never), id);
+    expect((await schedulesOf(id)).map((x) => x.state)).toEqual(["approved"]);
+    expect(await items()).toHaveLength(1);
   });
 });
