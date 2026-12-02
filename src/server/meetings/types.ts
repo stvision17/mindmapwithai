@@ -62,4 +62,8 @@ export type ScheduleCandidate = {
   atMs: number;
   state: "open" | "approved" | "skipped";
   scheduleItemId?: string;
+  /** What was saved on approval (the person may have changed the AI's title and dates); shown on an approved row. */
+  approved?: { title: string; startDate: string; endDate: string };
+  /** The schedule_item of a cancelled approval (it stays); a new approval reuses it while it still exists. */
+  previousItemId?: string;
 };

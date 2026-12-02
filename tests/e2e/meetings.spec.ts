@@ -199,7 +199,8 @@ test.describe("meeting pages", () => {
     await row.getByRole("button", { name: "승인", exact: true }).click();
     await expect(row).toHaveAttribute("data-state", "approved");
     await page.goto("/schedule");
-    await expect(page.getByText("테스트 일정").first()).toBeVisible();
+    // the schedule table keeps each title in a text box, so check its value, not page text
+    await expect(page.getByRole("textbox", { name: "제목", exact: true })).toHaveValue("일정 검토 회의 · 테스트 일정");
   });
 
   test("name speakers updates transcript labels and the map node", async ({ page }) => {
