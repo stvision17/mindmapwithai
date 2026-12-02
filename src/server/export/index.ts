@@ -10,15 +10,17 @@ import { mapToMarkdown } from "./markdown";
 import { mapToDocx } from "./docx";
 import { mapToPptx } from "./pptx";
 import { mapToHwpx } from "./hwpx";
+import { mapToPdf } from "./pdf";
 
 export { MAX_EXPORT_NODES };
-export type ExportFormat = "md" | "docx" | "pptx" | "hwpx";
+export type ExportFormat = "md" | "docx" | "pptx" | "hwpx" | "pdf";
 
 const TYPES: Record<ExportFormat, string> = {
   md: "text/markdown; charset=utf-8",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   hwpx: "application/hwp+zip",
+  pdf: "application/pdf",
 };
 
 export const isExportFormat = (f: unknown): f is ExportFormat => typeof f === "string" && Object.hasOwn(TYPES, f);
@@ -52,6 +54,8 @@ export async function exportMap(
         ? await mapToDocx(title, tree)
         : format === "pptx"
           ? await mapToPptx(title, tree)
-          : await mapToHwpx(title, tree);
+          : format === "pdf"
+            ? await mapToPdf(title, tree)
+            : await mapToHwpx(title, tree);
   return { filename: `${title}.${format}`, contentType: TYPES[format], body };
 }

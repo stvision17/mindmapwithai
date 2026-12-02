@@ -163,19 +163,22 @@ describe("exportMap service", () => {
       docx: ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "내 맵.docx"],
       pptx: ["application/vnd.openxmlformats-officedocument.presentationml.presentation", "내 맵.pptx"],
       hwpx: ["application/hwp+zip", "내 맵.hwpx"],
+      pdf: ["application/pdf", "내 맵.pdf"],
     } as const;
-    for (const f of ["md", "docx", "pptx", "hwpx"] as const) {
+    for (const f of ["md", "docx", "pptx", "hwpx", "pdf"] as const) {
       const r = await exportMap(db, null, viewer.id, mapId, f);
       expect(r.contentType).toBe(want[f][0]);
       expect(r.filename).toBe(want[f][1]);
       expect(r.body.length).toBeGreaterThan(100);
-      if (f !== "md") expect((await JSZip.loadAsync(r.body)).files).toBeTruthy();
+      if (f === "pdf") expect(r.body.subarray(0, 5).toString()).toBe("%PDF-");
+      else if (f !== "md") expect((await JSZip.loadAsync(r.body)).files).toBeTruthy();
     }
   });
 
   it("hides the map from outsiders and rejects unknown formats", async () => {
     await expect(exportMap(db, null, outsider.id, mapId, "md")).rejects.toMatchObject({ code: "NOT_FOUND" });
-    await expect(exportMap(db, null, owner.id, mapId, "pdf" as never)).rejects.toMatchObject({ code: "VALIDATION" });
+    await expect(exportMap(db, null, outsider.id, mapId, "pdf")).rejects.toMatchObject({ code: "NOT_FOUND" });
+    await expect(exportMap(db, null, owner.id, mapId, "exe" as never)).rejects.toMatchObject({ code: "VALIDATION" });
   });
 
   it("prefers the live state and caps the node count", async () => {

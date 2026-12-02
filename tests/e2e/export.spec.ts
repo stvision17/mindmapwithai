@@ -178,6 +178,31 @@ test("word, powerpoint and hwpx downloads are valid zips", async ({ page }) => {
   }
 });
 
+test("pdf download is a one-file vector PDF; non-members get 404", async ({ page, browser }) => {
+  await login(page, E2E_USERS.alice);
+  const title = unique("PDF 맵 ");
+  const mapId = await createMap(page, title);
+  await openMap(page, mapId);
+  await page.getByTestId("export-menu").click();
+  await expect(page.getByTestId("export-pdf")).toContainText("크게 확대해도 선명");
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.getByTestId("export-pdf").click()]);
+  const name = dl.suggestedFilename();
+  const data = readFileSync(await dl.path());
+  expect(name).toBe(`${title}.pdf`);
+  expect(data.subarray(0, 5).toString()).toBe("%PDF-");
+  expect(data.length).toBeGreaterThan(10 * 1024);
+  if (process.env.EXPORT_SAMPLE_DIR) writeFileSync(`${process.env.EXPORT_SAMPLE_DIR}/sample.pdf`, data);
+
+  const ctx = await browser.newContext();
+  const bob = await ctx.newPage();
+  try {
+    await login(bob, E2E_USERS.bob);
+    expect((await bob.request.get(`/api/maps/${mapId}/export?format=pdf`)).status()).toBe(404);
+  } finally {
+    await ctx.close();
+  }
+});
+
 test("viewer can export and the API sets an RFC 5987 filename", async ({ page, browser }) => {
   await login(page, E2E_USERS.alice);
   const title = unique("보기 맵 ");
@@ -199,7 +224,12 @@ test("viewer can export and the API sets an RFC 5987 filename", async ({ page, b
     expect(res.status()).toBe(200);
     expect(res.headers()["content-type"]).toBe("application/hwp+zip");
     expect(res.headers()["content-disposition"]).toContain(`filename*=UTF-8''${encodeURIComponent(title)}.hwpx`);
-    expect((await bob.request.get(`/api/maps/${mapId}/export?format=pdf`)).status()).toBe(400);
+    const pdf = await bob.request.get(`/api/maps/${mapId}/export?format=pdf`);
+    expect(pdf.status()).toBe(200);
+    expect(pdf.headers()["content-type"]).toBe("application/pdf");
+    expect(pdf.headers()["content-disposition"]).toContain(`filename*=UTF-8''${encodeURIComponent(title)}.pdf`);
+    expect((await pdf.body()).subarray(0, 5).toString()).toBe("%PDF-");
+    expect((await bob.request.get(`/api/maps/${mapId}/export?format=exe`)).status()).toBe(400);
   } finally {
     await ctx.close();
   }

@@ -31,3 +31,18 @@ export function nodeLabel(n: TreeNode): string {
 export const noteLines = (n: TreeNode): string[] => (n.note ? clean(n.note).split("\n").filter((l) => l.trim()) : []);
 
 export const THEME = { primary: "0E6B5F", primarySoft: "E3F0EC", background: "F6F6F3", text: "1B1D21", muted: "5B6068" };
+
+/** The editor's white theme (src/app/globals.css `[data-theme="white"]`), for drawn exports (PDF). */
+export const MAP_THEME = {
+  background: "#f4f6fa",
+  card: "#ffffff",
+  text: "#1d2433",
+  muted: "#5b6475",
+  primary: "#2f5bd3",
+  onPrimary: "#ffffff",
+  border: "#dde2ec",
+  input: "#c3cad8",
+  success: "#2f7d46",
+  /** --branch-1 … --branch-6 */
+  branches: ["#2a9d8f", "#d99a2b", "#cf6140", "#5a67b5", "#9a5ba6", "#6a994e"],
+} as const;

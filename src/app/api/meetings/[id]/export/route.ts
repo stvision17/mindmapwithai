@@ -3,9 +3,8 @@ import { requireUser } from "@/server/auth/session";
 import { errorResponse } from "@/server/api";
 import { AppError } from "@/server/errors";
 import { getRuntime } from "@/server/runtime";
-import { isExportFormat } from "@/server/export";
 import { contentDisposition } from "@/server/export/filename";
-import { exportMeeting } from "@/server/meetings/report-export";
+import { exportMeeting, isReportFormat } from "@/server/meetings/report-export";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +15,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     const me = await requireUser(req.headers);
     const { id } = await ctx.params;
     const format = new URL(req.url).searchParams.get("format");
-    if (!isExportFormat(format)) throw new AppError("VALIDATION", "지원하지 않는 형식입니다");
+    if (!isReportFormat(format)) throw new AppError("VALIDATION", "지원하지 않는 형식입니다");
     const r = await exportMeeting(getRuntime().db, me, id, format);
     return new Response(new Uint8Array(r.body), {
       headers: {

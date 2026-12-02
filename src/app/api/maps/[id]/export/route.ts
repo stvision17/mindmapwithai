@@ -7,7 +7,7 @@ import { contentDisposition } from "@/server/export/filename";
 
 export const dynamic = "force-dynamic";
 
-/** GET /api/maps/{id}/export?format=md|docx|pptx|hwpx — a file download; view access is enough. */
+/** GET /api/maps/{id}/export?format=md|docx|pptx|hwpx|pdf — a file download; view access is enough. */
 export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }) {
   try {
     const me = await requireUser(req.headers);
