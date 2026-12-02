@@ -280,6 +280,17 @@ export const meetingMaterial = pgTable("meeting_material", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
 }, (t) => [index("meeting_material_meeting_idx").on(t.meetingId)]);
 
+/**
+ * Key terms found for a material's text (sha-256 of the converted markdown), kept after the material is deleted: the
+ * same text uploaded again to the meeting reuses them instead of a new meeting_terms call (quota loop).
+ */
+export const meetingMaterialTerms = pgTable("meeting_material_terms", {
+  meetingId: text("meeting_id").notNull().references(() => meeting.id, { onDelete: "cascade" }),
+  contentHash: text("content_hash").notNull(),
+  terms: jsonb("terms").$type<string[]>().notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [primaryKey({ columns: [t.meetingId, t.contentHash] })]);
+
 // ---- Personal API tokens (Claude CLI / MCP) ----
 export const apiToken = pgTable("api_token", {
   id: id(),

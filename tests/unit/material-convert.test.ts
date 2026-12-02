@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import JSZip from "jszip";
 import { Document, HeadingLevel, Packer, Paragraph } from "docx";
 import PptxGenJS from "pptxgenjs";
-import { checkInflatedSizes, checkZipLimits, convertMaterial, htmlToMarkdown, ZIP_MAX_ENTRIES } from "@/server/meetings/material-convert";
+import {
+  checkInflatedSizes, checkZipLimits, convertMaterial, htmlToMarkdown, MATERIAL_TOO_LONG_MESSAGE as TOO_LONG, TEXT_XML_MAX_BYTES, ZIP_MAX_ENTRIES,
+} from "@/server/meetings/material-convert";
 
 const UNSUPPORTED = "마크다운·txt·docx·pptx만 올릴 수 있어요";
 const UNREADABLE = "파일을 읽을 수 없어요";
@@ -160,6 +162,53 @@ describe("convertMaterial", () => {
     await expect(checkInflatedSizes(lying)).rejects.toMatchObject({ message: UNREADABLE });
     // granularity: one 16 KB compressed chunk (~16 MB of "a"), not the whole 40 MB
     expect(seen).toBeLessThan(20_000_000);
+  });
+
+  it("docx over the text limit is refused before mammoth parses it", async () => {
+    // not a document mammoth could read (it would say 파일을 읽을 수 없어요): the text count answers first
+    const zip = new JSZip();
+    zip.file("word/document.xml", `<w:document><w:t>${"가".repeat(60_000)}</w:t><w:t xml:space="preserve">${"나".repeat(40_001)}</w:t></w:document>`);
+    const bytes = await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+    await expect(convertMaterial("long.docx", bytes)).rejects.toMatchObject({ code: "VALIDATION", message: TOO_LONG });
+    // exactly at the limit the count passes (and mammoth then refuses this non-document)
+    const ok = new JSZip();
+    ok.file("word/document.xml", `<w:document><w:t>${"가".repeat(100_000)}</w:t></w:document>`);
+    await expect(convertMaterial("fit.docx", await ok.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: UNREADABLE });
+    // a lower limit applies too
+    await expect(convertMaterial("agenda.docx", await agendaDocx(), 3)).rejects.toMatchObject({ message: TOO_LONG });
+    expect((await convertMaterial("agenda.docx", await agendaDocx(), 6)).markdown).toContain("# 안건");
+  });
+
+  it("text XML over 20 MB is refused (docx word/*.xml, pptx slides and notes)", async () => {
+    const docx = new JSZip();
+    docx.file("word/document.xml", `<w:document>${"<w:p/>".repeat(Math.ceil(TEXT_XML_MAX_BYTES / 6) + 1)}</w:document>`);
+    await expect(convertMaterial("big.docx", await docx.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: TOO_LONG });
+    const pptx = new JSZip();
+    const half = `<p:sld>${"<a:p/>".repeat(Math.ceil(TEXT_XML_MAX_BYTES / 12))}</p:sld>`;
+    pptx.file("ppt/slides/slide1.xml", half);
+    pptx.file("ppt/notesSlides/notesSlide1.xml", `${half}<a:p/>`);
+    await expect(convertMaterial("big.pptx", await pptx.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: TOO_LONG });
+  });
+
+  it("pptx over the text limit is refused while reading", async () => {
+    const zip = new JSZip();
+    const slide = (t: string) => `<p:sld><a:p><a:r><a:t>${t}</a:t></a:r></a:p></p:sld>`;
+    zip.file("ppt/slides/slide1.xml", slide("가".repeat(60_000)));
+    zip.file("ppt/slides/slide2.xml", slide("나".repeat(60_000)));
+    await expect(convertMaterial("long.pptx", await zip.generateAsync({ type: "uint8array", compression: "DEFLATE" }))).rejects.toMatchObject({ message: TOO_LONG });
+  });
+
+  it("conversions run one at a time, in the order they came", async () => {
+    const slow = await twoSlides();
+    const done: string[] = [];
+    await Promise.all([
+      convertMaterial("a.pptx", slow).then(() => done.push("pptx")),
+      convertMaterial("b.md", utf8("바로 끝나는 글")).then(() => done.push("md")),
+      convertMaterial("c.pdf", utf8("x")).catch(() => done.push("rejected")),
+      convertMaterial("d.txt", utf8("뒤의 글")).then(() => done.push("txt")),
+    ]);
+    // without the queue the .md (no zip, no await) would finish before the .pptx; a rejection does not stop the queue
+    expect(done).toEqual(["pptx", "md", "rejected", "txt"]);
   });
 
   it("empty text is rejected", async () => {

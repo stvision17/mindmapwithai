@@ -11,6 +11,15 @@ export type MaterialFormat = "md" | "txt" | "docx" | "pptx";
 
 export const ZIP_MAX_ENTRIES = 2_000;
 export const ZIP_MAX_UNZIPPED_BYTES = 60_000_000;
+/**
+ * Inflated size allowed for the text XML: all `word/*.xml` of a docx (what mammoth parses: about 50 bytes of memory
+ * per XML byte), and the slide and notes XML of a pptx. A second guard after the text count.
+ */
+export const TEXT_XML_MAX_BYTES = 20_000_000;
+/** Converted text allowed per meeting (re-exported by materials.ts); a single file over it is refused early. */
+export const MATERIAL_MAX_TOTAL_CHARS = 100_000;
+export const MATERIAL_TOO_LONG_MESSAGE = "자료 글자 수가 너무 많아요 (회의당 10만 자)";
+const tooLong = () => new AppError("VALIDATION", MATERIAL_TOO_LONG_MESSAGE);
 
 const UNSUPPORTED_MESSAGE = "마크다운·txt·docx·pptx만 올릴 수 있어요";
 const UNREADABLE_MESSAGE = "파일을 읽을 수 없어요";
@@ -166,8 +175,37 @@ async function loadZip(bytes: Uint8Array): Promise<JSZip> {
   return zip;
 }
 
-async function docxToMarkdown(bytes: Uint8Array): Promise<string> {
-  await loadZip(bytes);
+/** Total size of the entries whose names pass `pick` (declared sizes, which checkInflatedSizes has held them to). */
+function sizeOf(zip: JSZip, pick: (name: string) => boolean): number {
+  return Object.values(zip.files).reduce((s, f) => s + (pick(f.name) ? (declaredSize(f) ?? Infinity) : 0), 0);
+}
+
+/** Characters inside `<w:t>` elements, counted with the linear tokenizer. */
+function wordTextLength(xml: string): number {
+  let n = 0;
+  let inText = false;
+  for (const t of xmlTokens(xml)) {
+    if ("text" in t) {
+      if (inText) n += [...decodeEntities(t.text)].length;
+    } else if (t.tag === "w:t") inText = !t.close && !t.self;
+  }
+  return n;
+}
+
+/** The parts of a docx whose text mammoth writes out. */
+const DOCX_TEXT_PARTS = ["word/document.xml", "word/footnotes.xml", "word/endnotes.xml", "word/comments.xml"];
+
+async function docxToMarkdown(bytes: Uint8Array, maxChars: number): Promise<string> {
+  const zip = await loadZip(bytes);
+  // mammoth builds a DOM of every word/*.xml (gigabytes for tens of MB of XML): too much text is refused before it
+  // runs, by size and then by the text actually in the document
+  if (sizeOf(zip, (n) => /^word\/[^/]+\.xml$/.test(n)) > TEXT_XML_MAX_BYTES) throw tooLong();
+  let chars = 0;
+  for (const part of DOCX_TEXT_PARTS) {
+    const xml = await zip.file(part)?.async("string");
+    if (xml) chars += wordTextLength(xml);
+    if (chars > maxChars) throw tooLong();
+  }
   const { default: mammoth } = await import("mammoth");
   let html: string;
   try {
@@ -241,8 +279,10 @@ async function notesPathOf(zip: JSZip, slideNo: number): Promise<string | null> 
   return null;
 }
 
-async function pptxToMarkdown(bytes: Uint8Array): Promise<string> {
+async function pptxToMarkdown(bytes: Uint8Array, maxChars: number): Promise<string> {
   const zip = await loadZip(bytes);
+  if (sizeOf(zip, (n) => /^ppt\/(slides\/slide|notesSlides\/notesSlide)\d+\.xml$/.test(n)) > TEXT_XML_MAX_BYTES) throw tooLong();
+  let chars = 0;
   const slides = Object.keys(zip.files)
     .map((n) => ({ n, no: Number(/^ppt\/slides\/slide(\d+)\.xml$/.exec(n)?.[1]) }))
     .filter((s) => Number.isSafeInteger(s.no))
@@ -255,22 +295,43 @@ async function pptxToMarkdown(bytes: Uint8Array): Promise<string> {
     // the slide-number placeholder of a notes page is digits only
     const notes = notesXml ? paragraphs(notesXml).filter((l) => !/^\d+$/.test(l)) : [];
     if (!lines.length && !notes.length) continue;
-    out.push(
-      [`## 슬라이드 ${i + 1}`, ...lines, ...notes.map((l, k) => (k === 0 ? `> 노트: ${l}` : `> ${l}`))].join("\n"),
-    );
+    const md = [`## 슬라이드 ${i + 1}`, ...lines, ...notes.map((l, k) => (k === 0 ? `> 노트: ${l}` : `> ${l}`))].join("\n");
+    chars += [...md].length;
+    if (chars > maxChars) throw tooLong();
+    out.push(md);
   }
   return out.join("\n\n");
 }
 
+// A conversion can hold hundreds of MB while it runs (mammoth's DOM, inflated XML): parallel uploads queue instead of
+// stacking their memory. The same pattern as the PDF export.
+let queue: Promise<unknown> = Promise.resolve();
+
 /**
  * Converts one uploaded material to markdown. Throws VALIDATION: unsupported extension 「마크다운·txt·docx·pptx만
- * 올릴 수 있어요」, an unreadable or oversized docx/pptx 「파일을 읽을 수 없어요」, no text 「글이 없는 파일이에요」.
+ * 올릴 수 있어요」, an unreadable or oversized docx/pptx 「파일을 읽을 수 없어요」, more text than `maxChars` (or text XML over
+ * 20 MB) 「자료 글자 수가 너무 많아요 (회의당 10만 자)」 — refused before the heavy parse where it can be —, no text
+ * 「글이 없는 파일이에요」. Conversions run one at a time per process (see `queue`).
  */
-export async function convertMaterial(name: string, bytes: Uint8Array): Promise<{ format: MaterialFormat; markdown: string }> {
+export function convertMaterial(
+  name: string,
+  bytes: Uint8Array,
+  maxChars = MATERIAL_MAX_TOTAL_CHARS,
+): Promise<{ format: MaterialFormat; markdown: string }> {
+  const run = queue.then(() => convertNow(name, bytes, maxChars));
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+async function convertNow(name: string, bytes: Uint8Array, maxChars: number): Promise<{ format: MaterialFormat; markdown: string }> {
   const format = materialFormatOf(name);
   if (!format) throw new AppError("VALIDATION", UNSUPPORTED_MESSAGE);
   const markdown =
-    format === "docx" ? await docxToMarkdown(bytes) : format === "pptx" ? tidy(await pptxToMarkdown(bytes)) : tidy(decodeText(bytes));
+    format === "docx"
+      ? await docxToMarkdown(bytes, maxChars)
+      : format === "pptx"
+        ? tidy(await pptxToMarkdown(bytes, maxChars))
+        : tidy(decodeText(bytes));
   if (!markdown) throw new AppError("VALIDATION", EMPTY_MESSAGE);
   return { format, markdown };
 }

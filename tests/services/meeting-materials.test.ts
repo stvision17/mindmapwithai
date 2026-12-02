@@ -57,6 +57,34 @@ describe("meeting materials (service)", () => {
     expect(logs.map((l) => [l.feature, l.userId])).toEqual([["meeting_terms", owner.id]]);
   });
 
+  it("the same text again (even after a delete) reuses its terms without an AI call", async () => {
+    const id = await newMeeting(db, owner, projectId);
+    const ai = scripted((_req, n) => ({ terms: [`용어${n}`] }));
+    const deps = { api: ai.client, cli: null };
+    const a = await addMaterial(db, deps, owner, id, file("a.md", "같은 내용"));
+    await deleteMaterial(db, owner, id, a.id);
+    // the file name differs, the converted text is the same
+    const b = await addMaterial(db, deps, owner, id, file("b.txt", "같은 내용\n"));
+    const c = await addMaterial(db, deps, owner, id, file("c.md", "같은 내용"));
+    expect([a.terms, b.terms, c.terms]).toEqual([["용어1"], ["용어1"], ["용어1"]]);
+    expect(ai.calls).toHaveLength(1);
+    expect((await rows(id)).map((r) => r.terms)).toEqual([["용어1"], ["용어1"]]);
+    // other text is a new call; another meeting does not share the terms
+    expect((await addMaterial(db, deps, owner, id, file("d.md", "다른 내용"))).terms).toEqual(["용어2"]);
+    const other = await newMeeting(db, owner, projectId);
+    expect((await addMaterial(db, deps, owner, other, file("a.md", "같은 내용"))).terms).toEqual(["용어3"]);
+    expect(ai.calls).toHaveLength(3);
+  });
+
+  it("text that got no terms (AI off) is asked again later", async () => {
+    const id = await newMeeting(db, owner, projectId);
+    const a = await addMaterial(db, { api: null, cli: null }, owner, id, file("a.md", "본문"));
+    expect(a.terms).toEqual([]);
+    const ai = scripted(() => ({ terms: ["본문"] }));
+    expect((await addMaterial(db, { api: ai.client, cli: null }, owner, id, file("b.md", "본문"))).terms).toEqual(["본문"]);
+    expect(ai.calls).toHaveLength(1);
+  });
+
   it("AI unavailable: material saved with empty terms", async () => {
     const id = await newMeeting(db, owner, projectId);
     const dto = await addMaterial(db, { api: null, cli: null }, owner, id, file("a.txt", "회의 자료"));
