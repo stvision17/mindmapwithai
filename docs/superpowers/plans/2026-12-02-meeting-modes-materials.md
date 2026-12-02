@@ -121,6 +121,8 @@
     3. Run `runFinal` on them.
     - `runFinal` saves `mergeReviewItems(currentReview, fresh, MAX_REVIEW_ITEMS)`, where `currentReview` is the review row read after the carry.
     - The stored hash stays the raw `transcriptHash`, computed before the carry.
+    - `carryReview` runs exactly once per `generateFinalReport` call: in the hash-equal path, or early on a re-run whose hash differs. The existing calls in the limit path (`!countAttempt`) and the catch path are removed, because the early carry already moved the review. A second carry would apply a suggestion that contains its original twice.
+    - Add a test `a suggestion containing its original is applied once on a re-run that fails`: fix "대시"→"대시보드", accepted, then a re-STT whose AI call throws. The segment holds "대시보드" once.
   - Route: accept `{action:"edit", text: string}` and pass `text` through.
   - `ReviewList.tsx`:
     - 🔵 rows show 「수락」 / 「직접 수정」 / 「되돌리기」.
@@ -180,9 +182,11 @@
     - `meetingDayOf(m: { startedAt: Date | null; createdAt: Date }): string`, which is `toKstDay(m.startedAt ?? m.createdAt)`.
     - `canAddSchedule(db, userId, projectId): Promise<boolean>`: role is owner or editor (R6).
     - `approveSchedule(db, user, meetingId, candidateId, input: { title: string; startDate: string; endDate: string }): Promise<void>`
-    - `skipSchedule(db, user, meetingId, candidateId): Promise<void>`
+    - `skipSchedule(db, user, meetingId, candidateId): Promise<void>`: `open` → `skipped`.
+    - `cancelSchedule(db, user, meetingId, candidateId): Promise<void>`: `approved` → `skipped`, and `scheduleItemId` is cleared. The `schedule_item` is never deleted (§5.6 「승인을 취소해도 일정은 지우지 않는다」).
+    - Approve is allowed from `open` or `skipped`.
   - `getMeetingDetail` gains `report.schedules` and `canAddSchedule: boolean`.
-  - Route `POST /api/meetings/[id]/schedules/[candidateId]` takes body `{action:"approve", title, startDate, endDate} | {action:"skip"}` and answers with the detail.
+  - Route `POST /api/meetings/[id]/schedules/[candidateId]` takes body `{action:"approve", title, startDate, endDate} | {action:"skip"} | {action:"cancel"}` and answers with the detail.
 
 - [ ] **Step 1: Write the failing unit tests.** `tests/unit/schedule-candidates.test.ts`:
   - `keeps a dated line and fills endDate`: one wire item with `line:1`, `startDate:"2026-12-08"`, meetingDay "2026-12-02". Expect `{startDate:"2026-12-08", endDate:"2026-12-08", atMs: part[0].startMs, quote: part[0].text, state:"open"}`.
@@ -194,7 +198,7 @@
   - `final pass stores schedule candidates with the meeting date in the prompt`:
     - `scripted` returns `schedules:[{title:"출시 회의", startDate:"2026-12-08", line:1, timeText:"오후 3시"}]`.
     - The meeting has `startedAt` 2026-12-02T01:00Z.
-    - The prompt contains `Meeting date: 2026-12-02 (수)`.
+    - The prompt contains `Meeting date: 2026-12-02 (수, Asia/Seoul)`.
     - `reportOf(id).schedules[0]` has `state:"open"`, `timeText:"오후 3시"`.
   - `approve creates one schedule_item with the pinned fields`:
     - `approveSchedule(owner, …, {title:"주간회의 · 출시 회의", startDate:"2026-12-08", endDate:"2026-12-08"})`
@@ -203,6 +207,7 @@
     - The candidate becomes `{state:"approved", scheduleItemId}`
   - `two concurrent approvals create exactly one item`: `Promise.allSettled` of two `approveSchedule` calls gives one fulfilled and one rejected with `CONFLICT`. `schedule_item` count is 1.
   - `unapproved candidates never reach schedule_item`: after the final pass, `skipSchedule` gives `state:"skipped"` and no rows.
+  - `cancel keeps the schedule_item`: approve, then `cancelSchedule`. The candidate is `skipped` without `scheduleItemId`, and the row still exists.
   - `R6: admin who is not a project member may not approve`:
     - Admin `getMeetingDetail(...).canAddSchedule === false`.
     - `approveSchedule` rejects with `FORBIDDEN` 「이 프로젝트에 일정을 추가할 권한이 없어요」.
@@ -222,10 +227,10 @@
     - Save `mergeScheduleCandidates(rep?.schedules ?? [], fresh)`. Extend `saveFinal` with a `schedules` argument.
   - `MEETING_SCHEDULE_RULES` text, in English like the other rules: "List schedules: promises, deadlines and next meetings with a definite date, and todos with a definite due date, as one list. Resolve relative dates against the meeting date; skip vague ones (곧, 다음에). assignee only when it is one of the attendees. line = the transcript line."
   - `approveSchedule`:
-    1. Require manage access, then `canAddSchedule`.
+    1. Require manage access, then `canAddSchedule`. Read `meetingMapRow` before the transaction. Inside the transaction use only `tx`, never the outer `db`, because an awaited outer-`db` query hangs under PGlite.
     2. Inside `db.transaction`, `select … for update` the report row; the candidate must be `open`, else CONFLICT 「이미 처리한 일정이에요」.
     3. Call `createScheduleItem(tx as unknown as DB, user.id, …)` with:
-       - `mapId` = meeting.mapId only when `meetingMapRow` is live
+       - `mapId` = meeting.mapId only when the map row read in step 1 is live
        - `assignee` = the candidate's
        - memo `회의 "${title}" (${mmss(atMs)}) — ${quote}` plus ` · ${timeText}` when set, cut to 2000
     4. Update the candidate.
@@ -264,7 +269,7 @@
 - Produces:
   - `meeting.mapMode: text("map_mode", { enum: ["auto","manual"] }).default("auto").notNull()`
   - `createMeeting(db, u, { …, mapMode?: "auto" | "manual" })`. An upload meeting always stores `"auto"`. Any other value is VALIDATION.
-  - `setManualMapMode(db, u, meetingId): Promise<void>`. It requires manage access, and `source === "live"` with status `ready` or `recording`; otherwise CONFLICT 「지금은 바꿀 수 없어요」. The meeting map must be live (R4); otherwise CONFLICT 「회의 맵이 지워져서 직접 정리로 바꿀 수 없어요」. Already manual is a no-op. It publishes `{ type: "mapMode", mapMode: "manual" }`.
+  - `setManualMapMode(db, u, meetingId): Promise<void>`. It requires manage access, and `source === "live"` with status `recording` (the map is created at `ready → recording`); otherwise CONFLICT 「지금은 바꿀 수 없어요」. The meeting map must be live (R4); otherwise CONFLICT 「회의 맵이 지워져서 직접 정리로 바꿀 수 없어요」. Already manual is a no-op. It publishes `{ type: "mapMode", mapMode: "manual" }`.
   - `MeetingEvent` gains `| { type: "mapMode"; mapMode: "auto" | "manual" }`.
   - `getMeetingDetail` gains `mapGone: boolean`. It is true when `meeting.mapLinkedAt` is set but `meetingMapRow` is null or deleted.
   - In `branch.ts`:
@@ -304,7 +309,7 @@
   - `runFinal`: when `!finalAppliesMap(m, rep)`, skip `loadOutline`, use the no-map system, schema and prompt (`buildPrompt` with `outline: null` and without the "empty delta" line), and never call `writeMeetingMap`.
   - UI:
     - `NewMeetingForm`, for live meetings only: a radio group 「맵: AI 자동 / 직접 정리」, default AI 자동, posting `mapMode`.
-    - `MeetingMapPane` toolbar, when `manage && source==="live" && mapMode==="auto" && status ∈ {ready, recording}`: a 「직접 정리로 바꾸기」 button.
+    - `MeetingMapPane` toolbar, when `manage && source==="live" && mapMode==="auto" && status === "recording"`: a 「직접 정리로 바꾸기」 button.
       - It asks `window.confirm("직접 정리로 바꾸면 AI가 회의 중에 맵을 고치지 않아요. 되돌릴 수 없어요. 바꿀까요?")`.
       - When `mapGone`, it is disabled with 「회의 맵이 지워져서 바꿀 수 없어요」.
       - When manual, show a 「직접 정리 중」 badge.
@@ -357,7 +362,7 @@
     - an unsupported extension gives 「마크다운·txt·docx·pptx만 올릴 수 있어요」
     - an unreadable docx/pptx or a zip over the limits gives 「파일을 읽을 수 없어요」
     - empty text gives 「글이 없는 파일이에요」
-  - `checkZipLimits(zip: JSZip): void`. It counts entries and sums each entry's declared uncompressed size (`(f as any)._data?.uncompressedSize`; unknown counts as over the limit) before anything is inflated. For docx it runs before `mammoth.convertToHtml({ buffer })`.
+  - `checkZipLimits(zip: JSZip, limits = { entries: ZIP_MAX_ENTRIES, bytes: ZIP_MAX_UNZIPPED_BYTES }): void`. It counts entries and sums each entry's declared uncompressed size (`(f as any)._data?.uncompressedSize`; unknown counts as over the limit) before anything is inflated. For docx it runs before `mammoth.convertToHtml({ buffer })`.
   - `readBodyLimited(body: ReadableStream<Uint8Array> | null, declared: number | null, max: number): Promise<Uint8Array>`. It rejects up front when `declared > max`, stops reading once the bytes passed `max`, and throws VALIDATION 「파일이 너무 커요 (최대 9MB)」.
   - `addMaterial(db, ai: { api: AiClient | null; cli: AiClient | null }, user, meetingId, file: { name: string; bytes: Uint8Array }): Promise<MaterialDto>`. It requires manage access in any meeting status, enforces the count limit (「자료는 회의당 10개까지 올릴 수 있어요」) and the total-character limit (「자료 글자 수가 너무 많아요 (회의당 10만 자)」), stores the row, then fills `terms`.
   - `deleteMaterial(db, user, meetingId, materialId): Promise<void>`
@@ -377,6 +382,7 @@
   - `unsupported extensions are rejected`: `.ppt`, `.doc`, `.pdf` and no extension all reject with the exact message.
   - `a renamed non-zip .docx is 파일을 읽을 수 없어요`.
   - `zip over the entry limit is rejected before inflating`: build a JSZip with 2,001 empty entries, named `.pptx`.
+  - `zip over the unzipped-bytes limit is rejected`: call `checkZipLimits(zip, { entries: 2_000, bytes: 1_000 })` on a docx fixture whose entries declare more than 1,000 bytes. The limits are an optional parameter, defaulting to the constants.
   - `empty text is rejected`.
 
 - [ ] **Step 2: Write the failing service tests.** `tests/services/meeting-materials.test.ts`:
@@ -408,7 +414,7 @@
 
 - [ ] **Step 5: Run the tests and confirm they pass.** Run the Step 3 command plus `npm test`. Expected: PASS.
 
-- [ ] **Step 6: Add the e2e test.** `materials: upload an .md shows it with terms`, using a temp file written by the test with made-up text. Run `npm run e2e -- tests/e2e/meetings.spec.ts`. Expected: PASS.
+- [ ] **Step 6: Add the e2e test.** `materials: upload a .docx and an .md`. The test writes both to a temp dir with made-up text; build the docx with the `docx` package. Both are listed with a character count. This runs mammoth through the built Next bundle. Run `npm run e2e -- tests/e2e/meetings.spec.ts`. Expected: PASS.
 
 - [ ] **Step 7: Commit.** Commit with `feat(meetings): meeting materials (md/txt/docx/pptx) with key-term extraction`, including `drizzle/0012_*` and the lockfile.
 
@@ -453,6 +459,8 @@ Frames wait on the same queue, so no audio is lost. The `stt/` Python service ne
     - A recording stub STT records `openLive(hotwords)` calls, `send` byte counts and `end` calls.
     - Connect a recorder (pattern from `meeting-audio.test.ts`), send 3 chunks, add a material with terms, call `refreshHotwords`, send 3 more.
     - Expect exactly two `openLive` calls with the second containing the term, `end` called on the first before the second opened, and the forwarded byte total = 6 chunks.
+    - The stub emits one final per chunk at session-relative 0–1000 ms. The saved live segments have `startMs` 0, 1000, 2000 before the swap and 3000, 4000, 5000 after it, which shows the old tail used the old offset.
+    - `sttLiveAvailable` stays true.
   - `refresh with unchanged hotwords does not reopen`; `refresh for a finished meeting is a no-op`.
   - `interim prompt carries materials cut to 8000 chars`: a material of 9,000 characters gives a prompt `<materials>` block of ≤ 8,000 characters that starts with `### `.
 
@@ -461,7 +469,12 @@ Frames wait on the same queue, so no audio is lost. The `stt/` Python service ne
 - [ ] **Step 3: Implement.**
   - `queue.ts runJob`: `hotwords: await meetingHotwords(db, m.id)`. Keep `maxSpeakers` from the attendee count.
   - `audio-socket newState`: `hotwords: await meetingHotwords(db, m.id)`.
-  - The swap uses `run(s, …)`, `withTimeout(old.end(), LIVE_END_TIMEOUT_MS)` and then the existing `openLive(s)`. A failed reopen follows the existing `markSttDown` rule.
+  - The swap runs on `run(s, …)` in this order:
+    1. Set `s.live = null` first, so the old session's `onClose` never calls `markSttDown`. Its handler already checks `s.live === live`; extend that check to the `markSttDown` call.
+    2. `withTimeout(old.end(), LIVE_END_TIMEOUT_MS)`
+    3. `await s.segWrites`, so the old tail is saved with the old `offsetMs`
+    4. the existing `openLive(s)`, which resets `offsetMs`
+  - A failed reopen follows the existing `markSttDown` rule.
 
 - [ ] **Step 4: Run the tests and confirm they pass.** Run `npx vitest run tests/services/meeting-hotwords.test.ts tests/services/meeting-audio.test.ts tests/services/meeting-queue.test.ts tests/services/meeting-ai.test.ts`. Expected: PASS.
 
@@ -506,8 +519,10 @@ Frames wait on the same queue, so no audio is lost. The `stt/` Python service ne
   - `applyTerm(db, user, meetingId, itemId, action: "accept" | "edit" | "skip" | "revert", text?: string): Promise<void>` in `review.ts`:
     - It requires manage access and locks the report row (`for update`).
     - `accept` and `edit` need state open, skipped or reverted; otherwise CONFLICT 「이미 처리한 용어예요」.
-    - They replace every `from` (or the edited `to`) in all final segments and in the final report strings, record the changes, then call `getRuntime().meetingMapTerms?.apply(meetingId, user.id, from, to)` and store the returned node changes.
-    - `revert` restores each recorded change whose current value still equals `after`, and calls `meetingMapTerms?.revert`.
+    - Inside the transaction (only `tx`), they replace every `from` (or the edited `to`) in all final segments and in the final report strings, record the changes, and set the state.
+    - After commit, they call `getRuntime().meetingMapTerms?.apply(meetingId, user.id, from, to)` and store the returned node changes in a second small update. The map hook is never awaited while the row lock is held.
+    - `revert` restores each recorded change whose current value still equals `after`, inside the transaction, and calls `meetingMapTerms?.revert` after commit.
+    - Replacement when `to` contains `from` (the fake's own "테스트"→"테스트(용어)"): split the text on `to`, replace `from` only inside the pieces, and rejoin with `to`. `occurrences` counts the same way, so an already-fixed text counts 0 and is never changed twice.
     - `skip` changes the state only.
     - When no occurrence exists anywhere, the result is CONFLICT 「바꿀 곳이 없어요」.
   - `Runtime.meetingMapTerms?: { apply(meetingId: string, userId: string, from: string, to: string): Promise<TermChange[]>; revert(meetingId: string, userId: string, changes: TermChange[]): Promise<void> }`. `server.ts` wires it to `applyTermInMap` / `revertTermInMap` in `map-writer.ts`.
@@ -517,7 +532,7 @@ Frames wait on the same queue, so no audio is lost. The `stt/` Python service ne
     - AI-owned nodes (`isAiOwned`) are written in one `editMap` as `MEETING_AI_USER_ID`; all other nodes in a second `editMap` as `{ userId, kind: "ai" }`, so human nodes stay protected.
     - An existing flag is rewritten in the same transaction.
     - A result over MAX_TEXT/MAX_NOTE skips that field.
-  - `carryReview` extension (R1): after the segments are replaced, each accepted term is re-applied to every segment containing `from`, and its `applied.segments` is rebuilt from the new texts. Report and node changes are untouched.
+  - `carryReview` extension (R1): after the segments are replaced, edits are re-applied in a fixed order: first the review items (Task 1), then each accepted term. Each accepted term is re-applied to every segment containing `from`, and its `applied.segments` is rebuilt from the new texts. Report and node changes are untouched.
   - The 1단계 prompt gains `<materials>` (cut to `FINAL_MATERIAL_CHARS = 20_000`). `MEETING_REVIEW_RULES` gains: "List misheard or miswritten terms across the whole transcript as terms {from, to, reason}; prefer the spelling used in <materials>; at most 30."
   - Fake final: `terms: [{from:"테스트", to:"테스트(용어)", reason:"테스트 용어"}]` when the transcript contains "테스트".
 
@@ -531,6 +546,7 @@ Frames wait on the same queue, so no audio is lost. The `stt/` Python service ne
     - The human node's `editedBy` is the accepting user and `isAiOwned` is false. The AI-owned node is still `isAiOwned`.
   - `revert restores only untouched places`: after accept, a person edits one node's text and one segment is changed via `applyReview`. Revert restores the other places and leaves those two as they are.
   - `text that already contained "to" is not corrupted on revert`: segment "대시보드와 대쉬보드". Accept, then revert gives exactly "대시보드와 대쉬보드".
+  - `to containing from is applied once`: term "테스트"→"테스트(용어)" on "테스트 문장". Accept gives "테스트(용어) 문장" and occurrences 0. A re-STT carry with the same raw text gives "테스트(용어) 문장", not "테스트(용어)(용어)".
   - `edit uses the typed words`; `skip writes nothing`; `two concurrent accepts apply once`; `viewer FORBIDDEN`; a `$&` in `to` is literal.
   - `re-STT carries an accepted term (R1)`: accept, `setFinals` with the raw text again (different hash), re-run with `scripted` returning the same term as open. The segments hold "대시보드"; one accepted item, no open duplicate.
   - `materials change defeats the hash skip`: same transcript, add a material, run again. One AI call; `materialsChanged` false afterwards.
@@ -589,6 +605,7 @@ Frames wait on the same queue, so no audio is lost. The `stt/` Python service ne
     - A rename whose `seen` (whitespace-normalized) differs from the current text is `stale`.
     - A merge where `keep` is in `absorb`, an absorb is an ancestor of `keep`, or an id was absorbed earlier is `invalid`.
     - A merge whose absorb subtree has any id in `commented` is `has-comments` (R3: skipped, comments never moved).
+    - Rename and merge-text writes re-set an existing `flag` in the same transaction, so the stamper does not clear the red.
     - Merge moves the absorb nodes' children under `keep` (in their order, after `keep`'s children), deletes the absorb nodes, sets `keep.text` when `text` is given, and sets `keep[SPAN_KEY]` to `{ startMs: min, endMs: max }` over keep's and the absorbed nodes' spans (R8).
     - Move, reorder and child moves write only `parentId` and `order`; never color, flag or stamp keys (R7).
     - Ops past `COMPLETE_MAX_OPS` or `COMPLETE_MAX_CATEGORIES` are `cap`.
@@ -614,8 +631,8 @@ Frames wait on the same queue, so no audio is lost. The `stt/` Python service ne
     - An AI error gives `{ state: "failed" }`. The state is saved to `meeting_report.completion` and published as `{ type: "completion", completion }`.
   - `MeetingEvent` gains `| { type: "completion"; completion: CompletionState }`.
   - R2 claim: `claimCompletion(db, meetingId): Promise<boolean>`, a conditional `UPDATE meeting_report SET completion_ran_at = now() WHERE meeting_id = $1 AND completion_ran_at IS NULL RETURNING`.
-    - `generateFinalReport` calls it after a successful first `runFinal` and runs `runMapCompletion` only when it wins. Boot requeue, late audio and re-STT never win again.
-    - `finalAppliesMap(m, rep)` becomes `m.mapMode === "auto" && !rep?.completionRanAt`.
+    - `generateFinalReport` calls it only when the entry `rep` had no `final` (the first final pass), after a successful `runFinal`, and runs `runMapCompletion` only when the claim wins. Boot requeue, late audio and re-STT never win again. This includes meetings finalized before this task ships, whose `completion_ran_at` is null.
+    - `finalAppliesMap(m, rep)` becomes `m.mapMode === "auto" && !rep?.final && !rep?.completionRanAt`. Only the first final's 1단계 delta is applied; any re-run (re-STT or 「자료로 다시 정리」) never applies one (R2).
     - The first final's 1단계 delta still applies, before the claim.
   - `reorganizeMeeting(deps, meetingId, scope: "all" | "map"): Promise<void>` in `ai.ts`:
     - It counts one attempt (`countAttempt`; past the bound, it ends `done` with REPORT_LIMIT_MESSAGE). `scope: "all"` runs 1단계 on the stored final segments (no STT, no carry, `saveFinal(…, hash: null)`) and then `runMapCompletion`. `scope: "map"` runs `runMapCompletion` only.
@@ -660,6 +677,8 @@ Frames wait on the same queue, so no audio is lost. The `stt/` Python service ne
   - `R9: the version holds unsaved live edits`: a node added by a connected client just before the call (live doc, not yet stored) is in the snapshot.
   - `undo restores the pre-completion map exactly`: `restoreVersion(versionId)` makes the doc's node set, texts, parents and comments equal to the snapshot taken before.
   - `R2: re-STT, boot requeue and a second final never re-run completion or reapply 1단계 deltas`: run `generateFinalReport` again with a different transcript and a `scripted` delta that adds a node. No `meeting_complete` call, no new node.
+  - `R2: a meeting finalized before this task (final set, completion_ran_at null) gets no completion on re-STT`.
+  - `reorganize all applies no 1단계 delta`: a `scripted` final with an add gives no new node from 1단계; only the completion ops change the map.
   - `manual meeting gets completion but no 1단계 delta`.
   - `empty or deleted map: no completion call, completion stays null`.
   - `AI failure: report stays, completion failed; 다시 시도 (scope map) succeeds and counts one attempt`.
@@ -668,6 +687,8 @@ Frames wait on the same queue, so no audio is lost. The `stt/` Python service ne
     - No `startJob` on the fake STT. Prompts contain the edited text and `<materials>`.
     - Decided items are unchanged. `finalRuns` +1. A second 「맵 완성 전」 version exists. `materialsChanged` is false.
   - `requestReorganize rejects when not done; viewer FORBIDDEN`.
+  - `undo when the version or map is gone`: `restoreVersion` on a deleted version gives `NOT_FOUND`, and on a soft-deleted map also `NOT_FOUND`. `CompletionBanner` shows the route's `message` in its `role="alert"` line (asserted in the e2e by deleting the version through the DB helper before clicking).
+  - `rename and merge text keep the red flag`: the flag is rewritten in the same transaction, as `renameSpeakersInMap` does.
   - `meeting-map-graph` lists `map-complete.ts` as forbidden and still passes.
   - Add `CompleteOpsSchema` to the two schema tests; `adminAiFeatures.test.ts` hides `meeting_complete` while meetings are off.
 
@@ -675,7 +696,13 @@ Frames wait on the same queue, so no audio is lost. The `stt/` Python service ne
 
 - [ ] **Step 4: Implement** to the Interfaces block. Migration: `npm run db:generate -- --name meeting_completion`.
 
-- [ ] **Step 5: Run the tests and confirm they pass.** Run the Step 3 command, then `npm test`, `npm run typecheck` and `npm run lint`. Expected: all PASS. The existing collab tests, including "an editMap that only moves a human-stamped node leaves its stamp unchanged", still pass.
+- [ ] **Step 5: Run the tests and confirm they pass.** Run the Step 3 command, then `npm test`, `npm run typecheck` and `npm run lint`. Expected: all PASS. These changes to existing tests are expected and are not regressions:
+  - Every first final now makes one more model call (`meeting_complete`). Assertions on `calls.length` or `calls[0]` in `tests/services/meeting-ai.test.ts` and `tests/services/meeting-queue.test.ts` filter by `feature === "meeting_final"`.
+  - `scripted` clients that answer every request with a final-shaped object make the completion parse fail. The completion ends `failed` and the map is untouched, so those tests' map assertions hold. Do not change them.
+  - Fake-AI tests and `tests/e2e/meetings.spec.ts` now see a 「테스트 분류」 node with the first `(ai)` branch moved under it. Text-presence assertions such as 테스트 주제 1 still hold; only assertions on the exact parent or order of that branch change.
+  - No other existing assertion should change.
+
+  The existing collab tests, including "an editMap that only moves a human-stamped node leaves its stamp unchanged", still pass.
 
 - [ ] **Step 6: Add the e2e test.** `map completion: banner shows counts; 되돌리기 removes 테스트 분류`. Upload to `done`, expect the banner text to start with 「맵을 정리했어요」, accept the confirm, click 「되돌리기」, and expect the map pane without `테스트 분류`. Run `npm run e2e -- tests/e2e/meetings.spec.ts`. Expected: PASS.
 
