@@ -2,6 +2,8 @@ import type { TreeNode } from "@/lib/mindmap/doc";
 
 /** Largest map the exporters accept (keeps memory and generation time bounded). */
 export const MAX_EXPORT_NODES = 2000;
+/** Largest total of node texts and notes (characters) the exporters accept; nothing is truncated. */
+export const MAX_EXPORT_CHARS = 200_000;
 
 // Control characters (except tab/newline), noncharacters and lone surrogates are invalid in XML.
 // Written with numeric code points (no literal control/noncharacter text in the source).
@@ -20,6 +22,9 @@ export const escapeXml = (s: string): string =>
   clean(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
 export const countNodes = (t: TreeNode): number => 1 + t.children.reduce((n, c) => n + countNodes(c), 0);
+
+/** Characters of every node's text and note. */
+export const countChars = (t: TreeNode): number => t.text.length + (t.note?.length ?? 0) + t.children.reduce((n, c) => n + countChars(c), 0);
 
 /** Node text with its checkbox and emoji prefix, on one line. */
 export function nodeLabel(n: TreeNode): string {

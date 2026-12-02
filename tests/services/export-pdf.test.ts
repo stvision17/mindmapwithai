@@ -158,6 +158,22 @@ describe("mapToPdf", () => {
     for (const n of flat(tree)) expect(squash(p.text)).toContain(squash(n.text));
   });
 
+  it("runs exports one at a time, in order, and a failed one does not block the next", async () => {
+    const tree = build(SAMPLE);
+    const order: string[] = [];
+    const broken = { ...tree, children: null } as unknown as TreeNode;
+    const jobs = [
+      mapToPdf("하나", tree).then(() => order.push("a")),
+      mapToPdf("깨짐", broken).then(
+        () => order.push("b-ok"),
+        () => order.push("b-err"),
+      ),
+      mapToPdf("셋", tree).then(() => order.push("c")),
+    ];
+    await Promise.all(jobs);
+    expect(order).toEqual(["a", "b-err", "c"]);
+  });
+
   it("adds link annotations only for safe links", async () => {
     const tree = build("- 루트\n  - 안전\n  - 위험", (doc, t) => {
       updateNode(doc, t.children[0].id, { link: "https://example.com/x" });
