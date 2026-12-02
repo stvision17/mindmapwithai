@@ -68,6 +68,11 @@ export interface Runtime {
     apply(meetingId: string, userId: string, from: string, to: string): Promise<TermChange[]>;
     revert(meetingId: string, userId: string, changes: TermChange[]): Promise<void>;
   };
+  /**
+   * 「자료로 다시 정리」 / 맵 정리 다시 시도, called by requestReorganize after it set the meeting `reporting`. server.ts
+   * sets it (meetings on only) to `reorganizeMeeting` (ai.ts, server.ts graph only: carry-in d); unset = not offered.
+   */
+  onReorganize?: (meetingId: string, scope: "all" | "map") => void;
   /** The final-pass queue, set by server.ts when meetings are on (shutdown stops it). */
   meetingQueue?: { kick(meetingId?: string): void; stop(): Promise<void> } | null;
   /** The mail worker (src/server/mail/worker.ts), set by server.ts when mail is configured (shutdown stops it). */

@@ -44,6 +44,7 @@ const FEATURE_LABEL: Record<string, string> = {
   meeting_interim: "회의 중간 보고",
   meeting_final: "회의 최종 보고",
   meeting_terms: "회의 자료 핵심 용어",
+  meeting_complete: "회의 맵 완성",
 };
 const MODEL_LABEL: Record<string, string> = {
   "claude-haiku-5-5": "Claude Haiku 5.5",

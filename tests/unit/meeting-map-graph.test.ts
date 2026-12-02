@@ -9,7 +9,7 @@ import path from "node:path";
  */
 const ROOT = process.cwd();
 const SRC = path.join(ROOT, "src");
-const FORBIDDEN = ["src/server/meetings/ai.ts", "src/server/meetings/map-writer.ts"].map((f) => path.join(ROOT, f));
+const FORBIDDEN = ["src/server/meetings/ai.ts", "src/server/meetings/map-writer.ts", "src/server/meetings/map-complete.ts"].map((f) => path.join(ROOT, f));
 const EXTS = [".ts", ".tsx", ".js", ".mjs"];
 
 function listFiles(dir: string): string[] {

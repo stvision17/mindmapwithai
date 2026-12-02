@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { addChild, FLAG_KEY, initDoc, updateNode } from "@/lib/mindmap/doc";
+import { addChild, FLAG_KEY, initDoc, moveNode, updateNode } from "@/lib/mindmap/doc";
 import { installStamper, type EditActor } from "@/server/collab/stamps";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 
@@ -107,5 +107,27 @@ describe("stamper: flag clear (decision c) and 확인함", () => {
     expect(m.get(FLAG_KEY)).toEqual({ reason: "숫자 확인" });
     doc.transact(() => updateNode(doc, id, { text: "고침" }), HUMAN);
     expect(m.has(FLAG_KEY)).toBe(false);
+  });
+});
+
+describe("stamper: ai moves (R7)", () => {
+  it("an ai actor that only moves an ai-stamped node by someone else keeps that stamp", () => {
+    const { doc, rootId, nodes } = setup();
+    const OWNER = { who: "owner-ai" };
+    ACTORS.set(OWNER, { userId: "owner", kind: "ai" });
+    let id = "";
+    let target = "";
+    doc.transact(() => {
+      id = addChild(doc, rootId, "MCP 가지");
+      target = addChild(doc, rootId, "분류");
+    }, OWNER);
+    const m = nodes.get(id)!;
+    expect(m.get("editedBy")).toBe("owner");
+    const at = m.get("editedAt");
+    doc.transact(() => moveNode(doc, id, target, 0), MEETING_AI);
+    expect(m.get("parentId")).toBe(target);
+    expect(m.get("editedBy")).toBe("owner");
+    expect(m.get("editedKind")).toBe("ai");
+    expect(m.get("editedAt")).toBe(at);
   });
 });

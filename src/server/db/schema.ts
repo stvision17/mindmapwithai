@@ -3,7 +3,7 @@ import {
   primaryKey, unique, index, uniqueIndex,
 } from "drizzle-orm/pg-core";
 
-import type { MeetingReport, ReviewItem, ScheduleCandidate, TermReviewItem } from "@/server/meetings/types";
+import type { CompletionState, MeetingReport, ReviewItem, ScheduleCandidate, TermReviewItem } from "@/server/meetings/types";
 
 const bytea = customType<{ data: Buffer; driverData: Buffer | Uint8Array }>({
   dataType: () => "bytea",
@@ -269,6 +269,13 @@ export const meetingReport = pgTable("meeting_report", {
   materialsHash: text("materials_hash"),
   /** Final reports made for this meeting (AI cost bound, MAX_FINAL_REPORTS). */
   finalRuns: integer("final_runs").default(0).notNull(),
+  /**
+   * When the map completion (맵 완성, 2단계) was claimed: the first final pass claims it once (R2), 「자료로 다시 정리」
+   * sets it again. Null = it never ran (also every meeting finalized before it existed: those never get it automatically).
+   */
+  completionRanAt: timestamp("completion_ran_at"),
+  /** The last map completion's outcome (the meeting page banner); null = none. */
+  completion: jsonb("completion").$type<CompletionState>(),
   updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
 });
 

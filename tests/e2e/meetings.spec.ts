@@ -4,7 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { Document, HeadingLevel, Packer, Paragraph } from "docx";
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import pg from "pg";
 import { E2E_USERS } from "./seed";
+import { E2E_DB_NAME, E2E_PG_PORT } from "./global-setup";
 
 // Chromium with a fake microphone that is granted without a prompt (STT_FAKE=1 turns every second into a line).
 test.use({
@@ -362,6 +364,41 @@ test.describe("meeting pages", () => {
     } finally {
       await endRecording(page);
     }
+  });
+
+  test("map completion: banner shows counts; 되돌리기 removes 테스트 분류", async ({ page }) => {
+    test.skip(test.info().project.name !== "desktop", "one project is enough");
+    await login(page, E2E_USERS.alice);
+    const projectId = await newProject(page, "맵완성");
+    const id = await recordToDone(page, projectId, "맵 완성 회의");
+    // the fake completion adds 테스트 분류 under the root and moves the first (ai) branch under it
+    const banner = page.getByTestId("completion-banner");
+    await expect(banner).toBeVisible({ timeout: 15_000 });
+    await expect(banner).toHaveText(/^맵을 정리했어요: 카테고리 1 · 이동 1 · 통합 0/);
+    await expect(mapNode(page, /^테스트 분류$/)).toBeVisible({ timeout: 15_000 });
+    const dialogs: string[] = [];
+    page.on("dialog", (d) => {
+      dialogs.push(d.message());
+      void d.accept();
+    });
+    await banner.getByRole("button", { name: "되돌리기" }).click();
+    await expect(mapNode(page, /^테스트 분류$/)).toHaveCount(0, { timeout: 15_000 });
+    await expect(banner).toContainText("맵 완성 전으로 되돌렸어요");
+    expect(dialogs).toEqual(["맵 완성 뒤에 고친 내용도 함께 사라져요. 맵 완성 전으로 되돌릴까요?"]);
+
+    // R-g: the version is gone (deleted behind the page's back): 되돌리기 shows the route's message, nothing breaks
+    const versionId = (await page.request.get(`/api/meetings/${id}`).then((r) => r.json())).report.completion.versionId as string;
+    const client = new pg.Client({ connectionString: `postgres://postgres:postgres@localhost:${E2E_PG_PORT}/${E2E_DB_NAME}` });
+    await client.connect();
+    try {
+      await client.query("DELETE FROM map_version WHERE id = $1", [versionId]);
+    } finally {
+      await client.end();
+    }
+    await openMeeting(page, id);
+    await banner.getByRole("button", { name: "되돌리기" }).click();
+    await expect(banner.getByRole("alert")).toHaveText("버전을 찾을 수 없습니다");
+    await expect(mapNode(page, /^회의: 맵 완성 회의$/)).toBeVisible();
   });
 
   test("W on a short leaf of the meeting map organizes its topic (targetId)", async ({ page }) => {
