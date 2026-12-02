@@ -80,6 +80,12 @@ describe("meeting hotwords", () => {
     expect(await meetingHotwords(db, id)).toEqual(["김철수", "가".repeat(395)]);
   });
 
+  it("terms with Whisper special tokens are dropped", async () => {
+    const id = await meetingWith(["김철수"]);
+    await material(id, ["<|endoftext|>", "a|>b", "정상"]);
+    expect(await meetingHotwords(db, id)).toEqual(["김철수", "정상"]);
+  });
+
   it("final STT job gets material terms", async () => {
     const id = await meetingWith(["김철수", "이영희"]);
     await material(id, ["KPI 대시보드", "스테비전"]);
@@ -99,14 +105,17 @@ describe("meeting hotwords", () => {
 // ── live session swap ───────────────────────────────────────────────────────────────────
 
 /** Wraps the fake STT: records openLive hotwords, bytes sent and end calls, in order. */
-function recordingStt() {
+function recordingStt(failOpens: number[] = []) {
   const inner = createFakeSttClient();
   const log: string[] = [];
   const opens: string[][] = [];
   let bytes = 0;
+  let attempts = 0;
   const stt: SttClient = {
     ...inner,
     async openLive(hw) {
+      attempts += 1;
+      if (failOpens.includes(attempts)) throw new Error("open failed");
       const live = await inner.openLive(hw);
       opens.push(hw);
       log.push(`open ${opens.length}`);
@@ -126,7 +135,7 @@ function recordingStt() {
 }
 
 async function start(stt: SttClient) {
-  handle = createMeetingAudioServer({ db, stt, secret: SECRET, tickMs: 20 });
+  handle = createMeetingAudioServer({ db, stt, secret: SECRET, tickMs: 20, reopenDelayMs: 5 });
   server = createServer((_req, res) => res.end());
   server.on("upgrade", (req, socket, head) => handle!.handleUpgrade(req, socket, head));
   await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
@@ -149,6 +158,9 @@ async function connect(meetingId: string) {
     ws.once("unexpected-response", () => reject(new Error("unexpected response")));
   });
   return {
+    finish() {
+      ws.send("finish");
+    },
     send(seq: number) {
       const b = Buffer.alloc(4 + SEC, 1);
       b.writeUInt32BE(seq, 0);
@@ -217,12 +229,84 @@ describe("live hotwords refresh", () => {
     const rec = recordingStt();
     await start(rec.stt);
     const id = await meetingWith(["김철수"]);
-    await handle!.refreshHotwords(id); // never recorded here
+    await handle!.refreshHotwords(id); // no recording state yet
     expect(rec.opens).toHaveLength(0);
-    await db.update(meeting).set({ status: "done", endedAt: new Date() }).where(eq(meeting.id, id));
+    const c = await connect(id);
+    await c.chunk(0);
+    c.finish();
+    await waitFor(async () => (await db.select().from(meeting).where(eq(meeting.id, id)))[0].status !== "recording", 8000, "finished");
     await material(id, ["스테비전"]);
     await handle!.refreshHotwords(id);
-    expect(rec.opens).toHaveLength(0);
+    expect(rec.opens).toHaveLength(1);
+    expect(rec.log.filter((l) => l.startsWith("end"))).toEqual(["end 1"]);
+  });
+
+  it("a swap queued right before finish leaves a finished meeting with its live segments", async () => {
+    const rec = recordingStt();
+    await start(rec.stt);
+    const id = await meetingWith(["김철수"]);
+    const c = await connect(id);
+    for (const s of [0, 1]) await c.chunk(s);
+    await material(id, ["스테비전"]);
+    const refresh = handle!.refreshHotwords(id);
+    c.finish();
+    await refresh;
+    await waitFor(async () => (await db.select().from(meeting).where(eq(meeting.id, id)))[0].status !== "recording", 8000, "finished");
+    expect(rec.log.filter((l) => l.startsWith("end")).length).toBe(rec.opens.length);
+    await waitFor(async () => (await liveSegs(id)).length === 2, 8000, "2 live finals");
+  });
+
+  it("a failed reopen is retried once", async () => {
+    const rec = recordingStt([2]); // the first reopen attempt fails
+    await start(rec.stt);
+    const id = await meetingWith(["김철수"]);
+    const c = await connect(id);
+    await c.chunk(0);
+    await material(id, ["스테비전"]);
+    await handle!.refreshHotwords(id);
+    expect(rec.opens).toEqual([["김철수"], ["김철수", "스테비전"]]);
+    await c.chunk(1);
+    await waitFor(async () => (await liveSegs(id)).length === 2, 8000, "2 live finals");
+    expect((await db.select().from(meeting).where(eq(meeting.id, id)))[0].sttLiveAvailable).toBe(true);
+  });
+
+  it("when the retry fails too, the previous hotwords are reopened and live stays on", async () => {
+    const rec = recordingStt([2, 3]);
+    await start(rec.stt);
+    const id = await meetingWith(["김철수"]);
+    const c = await connect(id);
+    await c.chunk(0);
+    await material(id, ["스테비전"]);
+    await handle!.refreshHotwords(id);
+    expect(rec.opens).toEqual([["김철수"], ["김철수"]]);
+    await c.chunk(1);
+    await waitFor(async () => (await liveSegs(id)).length === 2, 8000, "2 live finals");
+    expect((await db.select().from(meeting).where(eq(meeting.id, id)))[0].sttLiveAvailable).toBe(true);
+  });
+
+  it("when even the previous hotwords cannot be reopened, live STT goes off", async () => {
+    const rec = recordingStt([2, 3, 4]);
+    await start(rec.stt);
+    const id = await meetingWith(["김철수"]);
+    const c = await connect(id);
+    await c.chunk(0);
+    await material(id, ["스테비전"]);
+    await handle!.refreshHotwords(id);
+    expect((await db.select().from(meeting).where(eq(meeting.id, id)))[0].sttLiveAvailable).toBe(false);
+  });
+
+  it("two quick material changes end with the latest hotwords", async () => {
+    const rec = recordingStt();
+    await start(rec.stt);
+    const id = await meetingWith(["김철수"]);
+    const c = await connect(id);
+    await c.chunk(0);
+    await material(id, ["첫째"]);
+    const a = handle!.refreshHotwords(id);
+    await material(id, ["둘째"]);
+    const d = handle!.refreshHotwords(id);
+    await Promise.all([a, d]);
+    expect(rec.opens[rec.opens.length - 1]).toEqual(["김철수", "첫째", "둘째"]);
   });
 });
 

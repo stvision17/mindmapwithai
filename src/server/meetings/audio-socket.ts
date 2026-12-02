@@ -49,6 +49,8 @@ export interface MeetingAudioDeps {
   interimMs?: number;
   /** Tests: replaces the interim run (default generateInterimReport). */
   interimTick?: (meetingId: string) => Promise<unknown>;
+  /** Tests: wait before the retry of a failed live-session swap (default 1 s). */
+  reopenDelayMs?: number;
 }
 
 export interface MeetingAudioHandle {
@@ -319,19 +321,27 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
    * A failed health check, failed open or unexpected close sets sttLiveAvailable=false for the rest
    * of this recording; there is no automatic reopen — the full pass after the recording covers it.
    */
-  async function openLive(s: State) {
+  async function openLive(s: State, soft = false): Promise<boolean> {
     s.liveOpening = true;
+    // `soft` (a hotwords swap): a failure is reported to the caller, which may retry; it does not turn live STT off
+    const down = async () => {
+      if (!soft) await markSttDown(s);
+      return false;
+    };
     try {
-      if (s.live || !s.sttLive || s.mode !== "recording" || destroyed) return;
-      if (!(await stt.health())) return void (await markSttDown(s));
+      if (s.live || !s.sttLive || s.mode !== "recording" || destroyed) return false;
+      if (!(await stt.health())) return await down();
       let live: LiveStt;
       try {
         live = await stt.openLive(s.hotwords);
       } catch (e) {
         console.warn(`[meeting-audio] ${s.id} live STT unavailable`, (e as Error).message);
-        return void (await markSttDown(s));
+        return await down();
       }
-      if (s.mode !== "recording" || destroyed) return void live.end().catch(() => {});
+      if (s.mode !== "recording" || destroyed) {
+        live.end().catch(() => {});
+        return false;
+      }
       s.live = live;
       s.offsetMs = null;
       live.onPartial((text, startMs) => {
@@ -350,6 +360,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
           markSttDown(s).catch((e) => console.error(e));
         }
       });
+      return true;
     } finally {
       s.liveOpening = false;
     }
@@ -363,16 +374,25 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
   async function refreshHotwords(meetingId: string): Promise<void> {
     const s = states.get(meetingId);
     if (!s || s.mode !== "recording" || !s.sttLive || destroyed) return;
-    const next = await meetingHotwords(db, meetingId);
     await run(s, async () => {
       if (s.mode !== "recording" || s.ending || !s.sttLive || destroyed) return;
+      // read here, on the queue, so two quick changes apply in the order they were made
+      const next = await meetingHotwords(db, meetingId);
       if (next.join(",") === s.hotwords.join(",")) return;
+      const previous = s.hotwords;
       s.hotwords = next;
       const old = s.live;
       if (!old) return; // not open (yet): the next openLive uses the new words
       s.live = null; // before end(): the old session's close is not a failure (see onClose)
       await withTimeout(old.end().catch(() => {}), LIVE_END_TIMEOUT_MS);
       await s.segWrites;
+      // a failed swap must not end live captions: retry once, then fall back to the previous words
+      if (await openLive(s, true)) return;
+      if (s.mode !== "recording" || destroyed) return;
+      await new Promise((r) => setTimeout(r, deps.reopenDelayMs ?? 1_000));
+      if (await openLive(s, true)) return;
+      if (s.mode !== "recording" || destroyed) return;
+      s.hotwords = previous;
       await openLive(s);
     });
   }
@@ -713,7 +733,7 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     ensureInterimTimer(s.id);
     if (!s.live && !s.liveOpening && s.sttLive) {
       s.liveOpening = true; // set now so a fast reconnect does not queue a second open
-      void run(s, () => openLive(s));
+      void run(s, async () => void (await openLive(s)));
     }
   }
 
