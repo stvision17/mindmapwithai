@@ -112,7 +112,7 @@ export async function renameSpeakersInMap(deps: MapWriterDeps, meetingId: string
 /**
  * Rewrites node texts and notes of the meeting map for the 🟣 term review: `next(nodeId, field, value)` gives the new
  * value or null. Same path as writeMeetingMap (map row checked before queueing and again inside the shared per-map
- * queue). Two editMaps: AI-owned nodes (isAiOwned) as `meeting-ai`, so they stay AI-owned; every other node as the
+ * queue); a map moved to another project is left alone. Two editMaps: AI-owned nodes (isAiOwned) as `meeting-ai`, so they stay AI-owned; every other node as the
  * person (`{ userId, kind: "ai" }`: stamped with their id, so a human node never becomes AI-owned and keeps its
  * protection). Each plans against the doc it gets, then writes in one transaction that never throws; an existing
  * `flag` is written again with a text change (the stamper would clear it). A value past MAX_TEXT/MAX_NOTE is skipped.
@@ -126,11 +126,12 @@ async function rewriteNodeFields(
 ): Promise<TermChange[]> {
   const collab = deps.collab;
   if (!collab) return [];
+  // a map moved to another project is not the meeting's to write any more (same rule as schedule-review.ts)
   const row = await meetingMapRow(deps.db, meetingId);
-  if (!row || row.deletedAt) return [];
+  if (!row || row.deletedAt || row.otherProject) return [];
   return deps.mapWrites.run(row.id, async () => {
     const now = await meetingMapRow(deps.db, meetingId);
-    if (!now || now.deletedAt || now.id !== row.id) return [];
+    if (!now || now.deletedAt || now.otherProject || now.id !== row.id) return [];
     const changes: TermChange[] = [];
     for (const [actor, aiOwned] of [[MEETING_AI_USER_ID, true], [userId, false]] as const) {
       await collab.editMap(row.id, { userId: actor, kind: "ai" }, (doc) => {

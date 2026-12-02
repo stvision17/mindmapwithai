@@ -5,7 +5,7 @@ import { meetingReport, meetingSegment } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { getRuntime } from "@/server/runtime";
 import { getMeetingAccess } from "./service";
-import { countTerm, replaceTerm } from "./review-merge";
+import { countTerm, replaceTerm, reportString, setReportString, termInReport } from "./review-merge";
 import type { ReviewAction, ReviewItem, TermAction, TermChange, TermReviewItem } from "./types";
 
 /**
@@ -75,35 +75,33 @@ const MAX_TERM_CHARS = 100;
 
 type Report = NonNullable<typeof meetingReport.$inferSelect.final>;
 
-/** Every string of the final report with its path ("summary.0", "todos.2.task"). */
-function reportStrings(r: Report): [string, string][] {
-  const out: [string, string][] = [];
-  r.summary.forEach((s, i) => out.push([`summary.${i}`, s]));
-  r.decisions.forEach((s, i) => out.push([`decisions.${i}`, s]));
-  r.todos.forEach((t, i) => {
-    for (const k of ["task", "owner", "due"] as const) {
-      const v = t[k];
-      if (typeof v === "string") out.push([`todos.${i}.${k}`, v]);
+/**
+ * The later edit that changed a place this term changed, so that reverting this term first would leave its words
+ * behind (M1): another accepted term whose record for the same place starts from this term's `after`, or an accepted
+ * 🔵/🔴 item whose words, put back, give this term's `after`. null when no such edit is found (the place was changed some
+ * other way, e.g. a regenerated report: it keeps its text).
+ */
+function laterEdit(
+  self: TermReviewItem,
+  c: TermChange,
+  where: "segments" | "report",
+  current: string,
+  terms: TermReviewItem[],
+  review: ReviewItem[],
+): string | null {
+  for (const t of terms) {
+    if (t.id === self.id || t.state !== "accepted") continue;
+    if ((t.applied?.[where] ?? []).some((o) => o.key === c.key && o.before === c.after)) return `${t.from} → ${t.to}`;
+  }
+  if (where === "segments") {
+    for (const r of review) {
+      if (r.state !== "accepted" || !r.suggestion || String(r.seq) !== c.key || !current.includes(r.suggestion)) continue;
+      const original = r.original;
+      if (current.replace(r.suggestion, () => original) === c.after) return `${r.original} → ${r.suggestion}`;
     }
-  });
-  return out;
-}
-
-/** A copy of the report with the string at `path` set to `value` (a path that no longer exists is skipped). */
-function setReportString(r: Report, path: string, value: string): Report {
-  const [list, i, k] = path.split(".");
-  const n = Number(i);
-  if (list === "summary" || list === "decisions") {
-    if (!(n < r[list].length)) return r;
-    return { ...r, [list]: r[list].map((s, j) => (j === n ? value : s)) };
   }
-  if (list === "todos" && (k === "task" || k === "owner" || k === "due") && n < r.todos.length) {
-    return { ...r, todos: r.todos.map((t, j) => (j === n ? { ...t, [k]: value } : t)) };
-  }
-  return r;
+  return null;
 }
-
-const reportString = (r: Report, path: string) => reportStrings(r).find(([p]) => p === path)?.[1];
 
 /**
  * 🟣 용어 검토 (manage access): accept / edit (직접 수정: the typed words become `to`) / skip / revert one term item.
@@ -113,7 +111,9 @@ const reportString = (r: Report, path: string) => reportStrings(r).find(([p]) =>
  *   map's node texts and notes go through runtime.meetingMapTerms (server.ts), never awaited under the row lock, and
  *   the node changes are stored in a second small update.
  * - revert (accepted only; otherwise nothing happens): each recorded change whose place still holds its `after` gets
- *   its `before` back; places changed since keep their text. The map's nodes likewise, after commit.
+ *   its `before` back. When a later accepted term or 🔵/🔴 item changed one of those places again, nothing changes and
+ *   the answer is a CONFLICT naming it (revert that one first). Places changed some other way keep their text. The
+ *   map's nodes likewise (a person may have edited them), after commit.
  * - skip (open or reverted; accepted is a CONFLICT): the state only.
  * A failing map write is logged: the transcript and report change stands.
  */
@@ -161,6 +161,14 @@ export async function applyTerm(
       if (item.state !== "accepted") return;
       const applied = item.applied ?? { segments: [], report: [], nodes: [] };
       const bySeq = new Map(segs.map((g) => [String(g.seq), g]));
+      // check every place before writing anything: a revert that cannot be complete changes nothing
+      const blocked = (c: TermChange, where: "segments" | "report", current: string | undefined) => {
+        if (current === undefined || current === c.after) return;
+        const later = laterEdit(item, c, where, current, terms, rep.review);
+        if (later) throw new AppError("CONFLICT", `나중에 바꾼 ‘${later}’ 항목을 먼저 되돌려 주세요`);
+      };
+      for (const c of applied.segments) blocked(c, "segments", bySeq.get(c.key)?.text);
+      for (const c of applied.report) blocked(c, "report", rep.final ? reportString(rep.final, c.key) : undefined);
       for (const c of applied.segments) {
         const g = bySeq.get(c.key);
         if (g && g.text === c.after) await tx.update(meetingSegment).set({ text: c.before }).where(eq(meetingSegment.id, g.id));
@@ -185,16 +193,9 @@ export async function applyTerm(
       await tx.update(meetingSegment).set({ text: next }).where(eq(meetingSegment.id, g.id));
       segments.push({ key: String(g.seq), before: g.text, after: next });
     }
-    let final = rep.final ?? null;
-    const report: TermChange[] = [];
-    if (final) {
-      for (const [path, s] of reportStrings(final)) {
-        if (!countTerm(s, from, to)) continue;
-        const next = replaceTerm(s, from, to);
-        final = setReportString(final, path, next);
-        report.push({ key: path, before: s, after: next });
-      }
-    }
+    const inReport = rep.final ? termInReport(rep.final, from, to) : null;
+    const final = inReport?.report ?? null;
+    const report = inReport?.changes ?? [];
     if (!segments.length && !report.length) throw new AppError("CONFLICT", TERM_NOWHERE_MESSAGE);
     await save(
       { ...item, to, ...(action === "edit" ? { edited: true } : {}), state: "accepted", applied: { segments, report, nodes: [] } },
