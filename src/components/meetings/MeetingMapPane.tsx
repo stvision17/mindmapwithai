@@ -5,7 +5,6 @@ import Link from "next/link";
 import { Maximize2, Network } from "lucide-react";
 import { MapEditor } from "@/components/mindmap/MapEditor";
 import { mapPaneMessage, type MeetingStatus } from "@/lib/meetings/view";
-import type { MeetingDetailDto } from "./MeetingView";
 
 /**
  * The meeting mind map beside the transcript: the normal editor (`embedded`), live through collab, so AI refreshes
@@ -23,7 +22,7 @@ export function MeetingMapPane({
   mapMode,
   mapGone,
   manage,
-  onDetail,
+  onManual,
   readOnly,
   me,
   canModerate,
@@ -38,8 +37,8 @@ export function MeetingMapPane({
   mapMode: "auto" | "manual";
   mapGone: boolean;
   manage: boolean;
-  /** Receives the meeting detail the switch answers with. */
-  onDetail: (d: MeetingDetailDto) => void;
+  /** Called after the server accepted the switch (only the mode changes in the view). */
+  onManual: () => void;
   readOnly: boolean;
   me: { id: string; nickname: string; username: string };
   canModerate: boolean;
@@ -58,9 +57,9 @@ export function MeetingMapPane({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ mapMode: "manual" }),
       });
-      const body = (await res.json().catch(() => null)) as (MeetingDetailDto & { message?: string }) | null;
-      if (!res.ok || !body?.meeting) setError(body?.message ?? "직접 정리로 바꾸지 못했어요");
-      else onDetail(body);
+      const body = (await res.json().catch(() => null)) as { message?: string } | null;
+      if (!res.ok) setError(body?.message ?? "직접 정리로 바꾸지 못했어요");
+      else onManual();
     } catch {
       setError("네트워크 오류로 바꾸지 못했어요");
     } finally {
@@ -76,7 +75,7 @@ export function MeetingMapPane({
     >
       <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
         <h2 className="min-w-0 flex-1 truncate text-base">회의 맵</h2>
-        {mapMode === "manual" && source === "live" && (
+        {mapMode === "manual" && source === "live" && status === "recording" && (
           <span data-testid="map-mode-manual" className="shrink-0 rounded-full bg-muted px-2.5 py-1 text-xs font-semibold text-muted-foreground">
             직접 정리 중
           </span>

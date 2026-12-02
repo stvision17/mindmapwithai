@@ -282,7 +282,8 @@ export async function setManualMapMode(db: DB, u: SessionUser, meetingId: string
   const m = await requireManage(db, u, meetingId);
   if (m.mapMode === "manual") return;
   if (m.source !== "live" || m.status !== "recording") throw new AppError("CONFLICT", "지금은 바꿀 수 없어요");
-  const row = m.mapLinkedAt ? await meetingMapRow(db, meetingId) : null;
+  if (!m.mapLinkedAt) throw new AppError("CONFLICT", "회의 맵이 아직 없어서 직접 정리로 바꿀 수 없어요");
+  const row = await meetingMapRow(db, meetingId);
   if (!row || row.deletedAt) throw new AppError("CONFLICT", "회의 맵이 지워져서 직접 정리로 바꿀 수 없어요");
   const r = await db
     .update(meeting)
