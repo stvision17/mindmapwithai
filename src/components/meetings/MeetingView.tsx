@@ -39,6 +39,7 @@ export type MeetingDetailDto = {
     error: string | null;
     limitSec: number;
     mapId: string | null;
+    mapMode: "auto" | "manual";
     sttLiveAvailable: boolean;
     speakerMap: Record<string, string>;
     createdAt: string;
@@ -48,6 +49,8 @@ export type MeetingDetailDto = {
   report: { interim: MeetingReport | null; final: MeetingReport | null; review: ReviewItem[]; schedules: ScheduleCandidate[] } | null;
   segments: SegmentDto[];
   canAddSchedule: boolean;
+  /** The meeting map was linked once and is now deleted or purged: 직접 정리로 바꾸기 is not offered. */
+  mapGone: boolean;
 };
 
 function useWide(query = "(min-width: 1024px)"): boolean {
@@ -131,6 +134,8 @@ export function MeetingView({
         if (e.status !== was && (e.status === "done" || e.status === "failed" || was === "recording")) void refetch();
       } else if (e.type === "interim") {
         setInterim(e.report);
+      } else if (e.type === "mapMode") {
+        setDetail((d) => ({ ...d, meeting: { ...d.meeting, mapMode: e.mapMode } }));
       } else if (e.type === "partial" || e.type === "final") {
         setTranscript((t) => applyTranscriptEvent(t, e));
       }
@@ -228,8 +233,13 @@ export function MeetingView({
       title={m.title}
       projectName={projectName}
       projectId={m.projectId}
+      meetingId={m.id}
       source={m.source}
       status={live.status}
+      mapMode={m.mapMode}
+      mapGone={detail.mapGone}
+      manage={manage}
+      onDetail={applyDetail}
       readOnly={!manage}
       me={me}
       canModerate={canModerate}

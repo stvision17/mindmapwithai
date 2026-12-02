@@ -1,0 +1,1 @@
+ALTER TABLE "meeting" ADD COLUMN "map_mode" text DEFAULT 'auto' NOT NULL;

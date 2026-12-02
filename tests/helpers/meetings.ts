@@ -26,7 +26,6 @@ export async function meetingFixture(db: DB): Promise<{ owner: SessionUser; edit
   return { owner, editor, viewer, projectId };
 }
 
-/** `mapMode` is ignored until the map-mode task adds the column. */
 export async function newMeeting(
   db: DB,
   owner: SessionUser,
@@ -34,7 +33,7 @@ export async function newMeeting(
   o: { title?: string; source?: "live" | "upload"; status?: "recording" | "done"; mapMode?: "auto" | "manual" } = {},
 ) {
   const m = await createMeeting(db, owner, {
-    projectId, title: o.title ?? "주간회의", source: o.source ?? "live", attendees: [{ name: "김철수" }, { name: "이영희" }],
+    projectId, title: o.title ?? "주간회의", source: o.source ?? "live", attendees: [{ name: "김철수" }, { name: "이영희" }], mapMode: o.mapMode,
   });
   await db.update(meeting).set({ status: o.status ?? "recording", startedAt: new Date() }).where(eq(meeting.id, m.id));
   return m.id;
@@ -65,4 +64,23 @@ export function scripted(answer: (req: AiRequest<unknown>, n: number) => unknown
     },
   };
   return { client, calls };
+}
+
+/** An AiClient that answers `answer(req)` (schema-checked) once `release()` is called. */
+export function blocking(answer: (req: AiRequest<unknown>) => unknown) {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let entered!: () => void;
+  const started = new Promise<void>((r) => (entered = r));
+  const calls: AiRequest<unknown>[] = [];
+  const client: AiClient = {
+    async generate<T>(req: AiRequest<T>): Promise<T> {
+      calls.push(req as AiRequest<unknown>);
+      entered();
+      await gate;
+      req.onUsage?.({ model: req.model, inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 });
+      return req.schema.parse(answer(req as AiRequest<unknown>));
+    },
+  };
+  return { client, calls, release, started };
 }

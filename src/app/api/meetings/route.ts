@@ -28,6 +28,7 @@ export async function POST(req: Request) {
       title: b.title as string,
       source: b.source as "live" | "upload",
       attendees: (b.attendees ?? []) as AttendeeInput[],
+      mapMode: b.mapMode as "auto" | "manual" | undefined,
     });
     return Response.json({ meeting }, { status: 201 });
   } catch (e) {

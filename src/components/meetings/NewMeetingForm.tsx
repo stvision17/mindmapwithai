@@ -29,6 +29,7 @@ export function NewMeetingForm({
   const [picked, setPicked] = useState<Set<string>>(() => new Set([me.id]));
   const [names, setNames] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
+  const [mapMode, setMapMode] = useState<"auto" | "manual">("auto");
   const [busy, setBusy] = useState<"live" | "upload" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const project = projects.find((p) => p.id === projectId);
@@ -53,6 +54,7 @@ export function NewMeetingForm({
           projectId,
           title: title.trim(),
           source,
+          ...(source === "live" ? { mapMode } : {}),
           attendees: [...members.map((x) => ({ userId: x.userId, name: x.name })), ...pending.map((name) => ({ name }))],
         }),
       });
@@ -165,6 +167,19 @@ export function NewMeetingForm({
           </ul>
         )}
         <p className="mt-1.5 text-xs text-muted-foreground">참석자 수는 화자 나누기에 쓰여요. 말하지 않은 사람이 있어도 괜찮아요.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend className="mb-1.5 text-sm font-semibold">맵</legend>
+        <div className="flex flex-wrap gap-4 text-sm">
+          {([["auto", "AI 자동"], ["manual", "직접 정리"]] as const).map(([v, label]) => (
+            <label key={v} className="inline-flex min-h-11 cursor-pointer items-center gap-2">
+              <input type="radio" name="mapMode" value={v} checked={mapMode === v} onChange={() => setMapMode(v)} className="size-4 accent-primary" />
+              {label}
+            </label>
+          ))}
+        </div>
+        <p className="mt-1 text-xs text-muted-foreground">녹음 시작에만 적용돼요. 직접 정리는 AI가 맵을 고치지 않고 보고서만 만들어요.</p>
       </fieldset>
 
       {error && (

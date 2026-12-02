@@ -29,7 +29,7 @@ import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { ensureMeetingMap, meetingMapRow } from "@/server/meetings/map";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import {
-  AI_SPENT_NOTE, FINAL_MAX_RETRIES, FINAL_TIMEOUT_MS, FinalSchema, InterimSchema, MAX_FINAL_REPORTS, MergeSchema, generateFinalReport, generateInterimReport,
+  AI_SPENT_NOTE, FINAL_MAX_RETRIES, FINAL_TIMEOUT_MS, FinalNoMapSchema, FinalSchema, InterimReportSchema, InterimSchema, MAX_FINAL_REPORTS, MergeSchema, generateFinalReport, generateInterimReport,
   hasInterimTimer, saveFinal, type MeetingAiDeps,
 } from "@/server/meetings/ai";
 import { renameSpeakersInMap, writeMeetingMap } from "@/server/meetings/map-writer";
@@ -358,6 +358,8 @@ describe("meeting AI: reports", () => {
       ["claude-haiku-5-5", InterimSchema],
       ["claude-sonnet-5-5", FinalSchema],
       ["claude-sonnet-5-5", MergeSchema],
+      ["claude-haiku-5-5", InterimReportSchema],
+      ["claude-sonnet-5-5", FinalNoMapSchema],
     ] as const;
     for (const [model, schema] of cases) {
       await client.generate({ feature: "meeting_final", model, system: "s", prompt: "p", schema: schema as never, effort: "medium" });
@@ -367,7 +369,7 @@ describe("meeting AI: reports", () => {
       expect(json).toContain('"type":"json_schema"');
       expect(json).not.toMatch(/prefixItems|maxLength|minLength|"minimum"|"maximum"|maxItems|"minItems":[2-9]|oneOf/);
     }
-    expect(seen).toHaveLength(3);
+    expect(seen).toHaveLength(5);
   });
 
   it("a final that fails every time stops after MAX attempts (fix I-1)", async () => {
@@ -587,7 +589,7 @@ describe("meeting AI: reports", () => {
   });
 
   it("the meeting schemas stay structured-output and CLI compatible (no tuples or constraints)", () => {
-    for (const schema of [InterimSchema, FinalSchema, MergeSchema]) {
+    for (const schema of [InterimSchema, InterimReportSchema, FinalSchema, FinalNoMapSchema, MergeSchema]) {
       const args = buildCliArgs({ feature: "meeting_final", model: "claude-sonnet-5-5", system: "s", prompt: "p", schema, effort: "low" } as AiRequest<unknown>);
       const json = args[args.indexOf("--json-schema") + 1];
       expect(json).not.toMatch(/prefixItems|maxLength|minLength|minimum|maximum|maxItems|"minItems":[2-9]|oneOf/);

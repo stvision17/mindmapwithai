@@ -8,6 +8,7 @@ import { getActiveProject, getProjectRole, type ProjectRole } from "@/server/ser
 import { getSetting, setSetting } from "@/server/services/settings";
 import { getRuntime } from "@/server/runtime";
 import { publish, type SegmentDto } from "./events";
+import { meetingMapRow } from "./map";
 import { hasAssembledAudio, removeMeetingFiles } from "./files";
 import { canAddSchedule } from "./schedule-review";
 import { renameSpeakersInReport } from "./speakers";
@@ -218,7 +219,7 @@ async function checkAttendees(
 export async function createMeeting(
   db: DB,
   u: SessionUser,
-  i: { projectId: string; title: string; source: "live" | "upload"; attendees: AttendeeInput[] },
+  i: { projectId: string; title: string; source: "live" | "upload"; attendees: AttendeeInput[]; mapMode?: "auto" | "manual" },
 ): Promise<Meeting> {
   if (typeof i.projectId !== "string" || !i.projectId) throw new AppError("VALIDATION", "잘못된 요청입니다");
   const { role, ok } = await roleOf(db, u, i.projectId);
@@ -227,12 +228,15 @@ export async function createMeeting(
   if (i.source !== "live" && i.source !== "upload") throw new AppError("VALIDATION", "잘못된 요청입니다");
   const title = typeof i.title === "string" ? i.title.trim().slice(0, 120) : "";
   if (!title) throw new AppError("VALIDATION", "회의 제목을 입력해 주세요");
+  if (i.mapMode !== undefined && i.mapMode !== "auto" && i.mapMode !== "manual") throw new AppError("VALIDATION", "잘못된 요청입니다");
+  // an upload meeting has no recording to switch during: it is always auto
+  const mapMode = i.source === "upload" ? "auto" : (i.mapMode ?? "auto");
   const attendees = await checkAttendees(db, i.projectId, i.attendees ?? []);
   const { maxMinutes } = await meetingSettings(db);
   return db.transaction(async (tx) => {
     const [m] = await tx
       .insert(meeting)
-      .values({ projectId: i.projectId, createdBy: u.id, title, source: i.source, limitSec: maxMinutes * 60 })
+      .values({ projectId: i.projectId, createdBy: u.id, title, source: i.source, mapMode, limitSec: maxMinutes * 60 })
       .returning();
     if (attendees.length) await tx.insert(meetingAttendee).values(attendees.map((a) => ({ ...a, meetingId: m.id })));
     return m;
@@ -261,10 +265,36 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
   const [r] = await db.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
   // the meeting map is `meeting.mapId`; the report is null until the first interim or final report
   const report = r ? { interim: r.interim ?? null, final: r.final ?? null, review: r.review, schedules: r.schedules } : null;
+  // a map once linked but now deleted or purged: the manual switch is not offered (R4)
+  const mapRow = m.mapLinkedAt ? await meetingMapRow(db, meetingId) : null;
+  const mapGone = !!m.mapLinkedAt && (!mapRow || !!mapRow.deletedAt);
   return {
-    meeting: m, attendees, access, report, segments: await transcriptOf(db, meetingId),
+    meeting: m, attendees, access, report, mapGone, segments: await transcriptOf(db, meetingId),
     canAddSchedule: await canAddSchedule(db, u.id, m.projectId),
   };
+}
+
+/**
+ * One-way switch of a recording live meeting to manual map mode: the AI stops touching the map (interim and final
+ * keep writing the report). Manage access; no-op when already manual; the map must still exist (R4).
+ */
+export async function setManualMapMode(db: DB, u: SessionUser, meetingId: string): Promise<void> {
+  const m = await requireManage(db, u, meetingId);
+  if (m.mapMode === "manual") return;
+  if (m.source !== "live" || m.status !== "recording") throw new AppError("CONFLICT", "지금은 바꿀 수 없어요");
+  const row = m.mapLinkedAt ? await meetingMapRow(db, meetingId) : null;
+  if (!row || row.deletedAt) throw new AppError("CONFLICT", "회의 맵이 지워져서 직접 정리로 바꿀 수 없어요");
+  const r = await db
+    .update(meeting)
+    .set({ mapMode: "manual" })
+    .where(and(eq(meeting.id, meetingId), eq(meeting.mapMode, "auto"), eq(meeting.status, "recording"), isNull(meeting.deletedAt)))
+    .returning({ id: meeting.id });
+  if (!r.length) {
+    const [cur] = await db.select({ mapMode: meeting.mapMode }).from(meeting).where(eq(meeting.id, meetingId)).limit(1);
+    if (cur?.mapMode === "manual") return;
+    throw new AppError("CONFLICT", "지금은 바꿀 수 없어요");
+  }
+  publish(meetingId, { type: "mapMode", mapMode: "manual" });
 }
 
 /** The transcript shown on the meeting page: the final segments once the final pass wrote any, else the live ones. */

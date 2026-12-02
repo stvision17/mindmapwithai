@@ -131,6 +131,10 @@ const MEETING_MAP_RULES = [
   "Keep changes small: the map must stay easy to follow during the meeting. Labels are short (a few words).",
 ];
 
+/** Manual map mode: the report only, no map and no delta. Same feature keys as the auto calls. */
+export const MEETING_INTERIM_REPORT_SYSTEM = MEETING_RULES.join("\n");
+export const MEETING_FINAL_NO_MAP_SYSTEM = [...MEETING_RULES, ...MEETING_REVIEW_RULES, ...MEETING_SCHEDULE_RULES].join("\n");
+
 export const SYSTEM_PROMPTS: Record<BranchFeature, string> = {
   expand: [
     "You help people grow a mind map. Given the whole map as an indented outline and the path to one node, suggest new child ideas for that node.",

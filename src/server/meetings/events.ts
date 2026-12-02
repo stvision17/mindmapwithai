@@ -34,6 +34,7 @@ export type MeetingEvent =
     }
   | { type: "warn"; remainingSec: number }
   | { type: "interim"; report: MeetingReport }
+  | { type: "mapMode"; mapMode: "auto" | "manual" }
   /** Last event of a stream whose viewer lost access (events route only, never published). */
   | { type: "gone" };
 
