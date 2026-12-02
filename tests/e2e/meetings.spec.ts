@@ -258,6 +258,56 @@ test.describe("meeting pages", () => {
     }
   });
 
+  test("manual mode: after 직접 정리로 바꾸기 no 테스트 주제 branch appears", async ({ page }) => {
+    test.skip(portrait(), "recording runs on desktop and tablet-landscape");
+    await login(page, E2E_USERS.alice);
+    const projectId = await newProject(page, "직접정리");
+    const id = await newMeeting(page, projectId, "직접 정리 회의");
+    await openMeeting(page, id);
+    await startRecording(page);
+    try {
+      await expect(mapNode(page, "회의: 직접 정리 회의")).toBeVisible({ timeout: 10_000 });
+      page.once("dialog", (d) => void d.accept());
+      await pane(page).getByTestId("map-mode-switch").click();
+      await expect(pane(page).getByTestId("map-mode-manual")).toHaveText("직접 정리 중");
+      await expect(pane(page).getByTestId("map-mode-switch")).toHaveCount(0);
+      // an interim that may have been in flight at the switch is dropped; once the report shows, the topics stay fixed
+      await expect(page.getByTestId("report-panel")).toContainText("테스트 중간 요약", { timeout: 15_000 });
+      const topics = mapNode(page, /^테스트 주제/);
+      await page.waitForTimeout(1500);
+      const before = await topics.count();
+      await page.waitForTimeout(7000); // several more interim reports (MEETING_INTERIM_SEC=2)
+      expect(await topics.count()).toBe(before);
+      expect(before).toBeLessThanOrEqual(1);
+    } finally {
+      await endRecording(page);
+    }
+  });
+
+  test("a meeting created with 맵: 직접 정리 never gets a 테스트 주제 branch", async ({ page }) => {
+    test.skip(portrait(), "recording runs on desktop and tablet-landscape");
+    await login(page, E2E_USERS.alice);
+    const projectId = await newProject(page, "직접생성");
+    await page.goto(`/meetings/new?project=${projectId}`);
+    await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+    await page.getByLabel("회의 제목").fill("직접 생성 회의");
+    await page.getByLabel("직접 정리").check();
+    await page.getByRole("button", { name: "녹음 시작" }).click();
+    await expect(page).toHaveURL(/\/meetings\/[^/?]+$/, { timeout: 15_000 });
+    await expect(page.getByTestId("record-bar")).toBeVisible({ timeout: 15_000 });
+    try {
+      await expect(pane(page).getByTestId("map-mode-manual")).toHaveText("직접 정리 중");
+      await expect(page.getByTestId("report-panel")).toContainText("테스트 중간 요약", { timeout: 15_000 });
+      await page.waitForTimeout(5000);
+      await expect(mapNode(page, /^테스트 주제/)).toHaveCount(0);
+    } finally {
+      await endRecording(page);
+    }
+    await expect(status(page)).toHaveAttribute("data-status", "done", { timeout: 40_000 });
+    await expect(page.getByTestId("report-panel")).toContainText("테스트 최종 요약");
+    await expect(mapNode(page, /^테스트 주제/)).toHaveCount(0);
+  });
+
   test("fixing a red branch's text clears the red", async ({ page }) => {
     test.skip(portrait(), "recording runs on desktop and tablet-landscape");
     await login(page, E2E_USERS.alice);

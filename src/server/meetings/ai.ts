@@ -8,7 +8,7 @@ import { AppError } from "@/server/errors";
 import type { CollabHandle } from "@/server/runtime";
 import type { KeyedQueue } from "@/server/mcp/tools";
 import type { AiClient } from "@/server/ai/client";
-import { EFFORT, SYSTEM_PROMPTS } from "@/server/ai/branch";
+import { EFFORT, MEETING_FINAL_NO_MAP_SYSTEM, MEETING_INTERIM_REPORT_SYSTEM, SYSTEM_PROMPTS } from "@/server/ai/branch";
 import { MAX_OUTLINE_CHARS, modelFor, runAiCall } from "@/server/ai/service";
 import { currentState } from "@/server/services/versions";
 import { getTree, type TreeNode } from "@/lib/mindmap/doc";
@@ -108,6 +108,8 @@ const WireReview = z.array(
   }),
 );
 export const InterimSchema = z.object({ report: WireReport, delta: WireDelta });
+/** Manual map mode: the interim answers the report only. */
+export const InterimReportSchema = z.object({ report: WireReport });
 /** Optional with a default (an answer without it is fine): the dated schedules of 일정 검토. */
 const WireSchedules = z
   .array(
@@ -122,6 +124,8 @@ const WireSchedules = z
   )
   .default([]);
 export const FinalSchema = z.object({ report: WireReport, review: WireReview, delta: WireDelta, schedules: WireSchedules });
+/** Manual map mode: the final answers report, review and schedules, no map delta. */
+export const FinalNoMapSchema = FinalSchema.omit({ delta: true });
 export const MergeSchema = z.object({ report: WireReport });
 type WireDeltaT = z.infer<typeof WireDelta>;
 
@@ -200,12 +204,13 @@ async function loadOutline(deps: MeetingAiDeps, meetingId: string): Promise<stri
   return outline;
 }
 
-function buildPrompt(p: { lines: string[]; report: MeetingReport | null; outline: string | null; extra?: string[] }): string {
+/** `outline: undefined` = the report-only (manual map mode) prompt: no `<map>`, no delta talk. null = a map-mode call without a usable map. */
+function buildPrompt(p: { lines: string[]; report: MeetingReport | null; outline: string | null | undefined; extra?: string[] }): string {
   return [
     `<transcript>\n${p.lines.join("\n")}\n</transcript>`,
     `<report>\n${JSON.stringify(p.report ?? EMPTY_REPORT)}\n</report>`,
-    `<map>\n${p.outline ?? "(no map)"}\n</map>`,
-    ...(p.outline ? [] : ["There is no meeting map: return an empty delta."]),
+    ...(p.outline === undefined ? [] : [`<map>\n${p.outline ?? "(no map)"}\n</map>`]),
+    ...(p.outline === null ? ["There is no meeting map: return an empty delta."] : []),
     ...(p.extra ?? []),
   ].join("\n\n");
 }
@@ -216,6 +221,14 @@ const isRecording = (m: Pick<Meeting, "status" | "endedAt" | "deletedAt"> | unde
 async function reportRow(db: DB, meetingId: string) {
   const [r] = await db.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);
   return r ?? null;
+}
+
+/**
+ * Whether a final pass writes the meeting map (a delta). Auto mode only for now; the 다시 정리 rule (R2) joins here.
+ * A manual meeting never has its map written by the AI: the final answers report, review and schedules only.
+ */
+export function finalAppliesMap(m: Pick<Meeting, "mapMode">, _rep: Awaited<ReturnType<typeof reportRow>>): boolean {
+  return m.mapMode === "auto";
 }
 
 const minSpanMs = () => (process.env.STT_FAKE === "1" ? 0 : MIN_INTERIM_SPAN_MS);
@@ -257,26 +270,38 @@ export async function generateInterimReport(
     console.warn(`[meetings] ${meetingId} interim skipped: the meeting has no creator to bill`);
     return null;
   }
-  const outline = await loadOutline(deps, meetingId);
+  const manual = m.mapMode === "manual";
+  // manual map mode: the AI never reads or writes the map; the call is the report alone
+  const outline = manual ? null : await loadOutline(deps, meetingId);
   const prompt = buildPrompt({
     lines: sent.map((g, i) => `${i + 1}. [${mmss(g.startMs)}] ${oneLine(g.text)}`),
     report: rep?.interim ?? null,
-    outline,
-    extra: ["Return the updated report and a small map delta for these new lines."],
+    outline: manual ? undefined : outline,
+    extra: [manual ? "Return the updated report for these new lines." : "Return the updated report and a small map delta for these new lines."],
   });
   const model = await modelFor(db, "meeting_interim");
-  let out: z.infer<typeof InterimSchema>;
+  let out: { report: z.infer<typeof WireReport>; delta?: WireDeltaT };
   try {
     out = await runAiCall(deps, m.createdBy, "meeting_interim", (ai) =>
-      ai.generate({
-        feature: "meeting_interim",
-        model,
-        effort: EFFORT.meeting_interim,
-        system: SYSTEM_PROMPTS.meeting_interim,
-        prompt,
-        schema: InterimSchema,
-        maxTokens: 8000,
-      }),
+      manual
+        ? ai.generate({
+            feature: "meeting_interim",
+            model,
+            effort: EFFORT.meeting_interim,
+            system: MEETING_INTERIM_REPORT_SYSTEM,
+            prompt,
+            schema: InterimReportSchema,
+            maxTokens: 4000,
+          })
+        : ai.generate({
+            feature: "meeting_interim",
+            model,
+            effort: EFFORT.meeting_interim,
+            system: SYSTEM_PROMPTS.meeting_interim,
+            prompt,
+            schema: InterimSchema,
+            maxTokens: 8000,
+          }),
     );
   } catch (e) {
     if (e instanceof AppError && (e.code === "AI_EXHAUSTED" || e.code === "AI_LIMIT")) {
@@ -298,11 +323,12 @@ export async function generateInterimReport(
   publish(meetingId, { type: "interim", report });
 
   const [now] = await db
-    .select({ status: meeting.status, endedAt: meeting.endedAt, deletedAt: meeting.deletedAt })
+    .select({ status: meeting.status, endedAt: meeting.endedAt, deletedAt: meeting.deletedAt, mapMode: meeting.mapMode })
     .from(meeting)
     .where(eq(meeting.id, meetingId))
     .limit(1);
   if (!isRecording(now)) return { report, map: null }; // finished while the call ran: the delta is dropped
+  if (manual || now.mapMode !== "auto" || !out.delta) return { report, map: null }; // switched to manual while the call ran: dropped
   const delta = toDelta(out.delta);
   if (!outline || deltaEmpty(delta)) return { report, map: null };
   const map = await writeMeetingMap(deps, meetingId, delta, {
@@ -497,18 +523,19 @@ async function runFinal(
   };
   const parts = splitParts(segs, lineOf);
   const model = await modelFor(db, "meeting_final");
+  const withMap = finalAppliesMap(m, rep);
   // the map already has meeting-ai branches (live refresh or an earlier final pass): update, don't append
   const rerunHint = (outline: string | null) =>
     rep?.final || (outline && AI_LINE.test(outline))
       ? ["The map already holds (ai) branches from an earlier pass (the live refresh or an earlier final pass). Update those (ai) branches instead of adding the same topics again."]
       : [];
-  const call = <S extends z.ZodType>(prompt: string, schema: S) =>
+  const call = <S extends z.ZodType>(prompt: string, schema: S, system = SYSTEM_PROMPTS.meeting_final) =>
     runAiCall(deps, billTo, "meeting_final", (ai) =>
       ai.generate({
         feature: "meeting_final",
         model,
         effort: EFFORT.meeting_final,
-        system: SYSTEM_PROMPTS.meeting_final,
+        system,
         prompt,
         schema,
         maxTokens: FINAL_MAX_TOKENS,
@@ -528,24 +555,36 @@ async function runFinal(
   const partials: MeetingReport[] = [];
   let current = rep?.final ?? rep?.interim ?? null;
   for (const [k, part] of parts.entries()) {
-    const outline = await loadOutline(deps, meetingId);
+    const outline = withMap ? await loadOutline(deps, meetingId) : null;
     const where = parts.length > 1 ? [`This is part ${k + 1} of ${parts.length} of the meeting; lines are numbered within the part.`] : [];
-    const out = await call(
-      buildPrompt({
-        lines: part.map(lineOf),
-        report: current,
-        outline,
-        extra: [...rerunHint(outline), ...where, `Meeting date: ${meetingDay} (${weekday}, Asia/Seoul). Resolve relative dates against it.`, "The meeting is over: return the final report, the transcript review, the schedules and the map delta."],
-      }),
-      FinalSchema,
-    );
+    const dated = `Meeting date: ${meetingDay} (${weekday}, Asia/Seoul). Resolve relative dates against it.`;
+    const out: Omit<z.infer<typeof FinalSchema>, "delta"> & { delta?: WireDeltaT } = withMap
+      ? await call(
+          buildPrompt({
+            lines: part.map(lineOf),
+            report: current,
+            outline,
+            extra: [...rerunHint(outline), ...where, dated, "The meeting is over: return the final report, the transcript review, the schedules and the map delta."],
+          }),
+          FinalSchema,
+        )
+      : await call(
+          buildPrompt({
+            lines: part.map(lineOf),
+            report: current,
+            outline: undefined,
+            extra: [...where, dated, "The meeting is over: return the final report, the transcript review and the schedules."],
+          }),
+          FinalNoMapSchema,
+          MEETING_FINAL_NO_MAP_SYSTEM,
+        );
     const partial = cleanReport(out.report);
     partials.push(partial);
     current = partial;
     review.push(...reviewItems(out.review, part));
     schedules.push(...cleanScheduleCandidates(out.schedules ?? [], part, { meetingDay, attendees }));
-    const delta = toDelta(out.delta);
-    if (outline && !deltaEmpty(delta)) {
+    const delta = withMap && out.delta ? toDelta(out.delta) : null;
+    if (delta && outline && !deltaEmpty(delta)) {
       await writeMeetingMap(deps, meetingId, delta, {
         lineSpans: part.map((g) => ({ startMs: g.startMs, endMs: g.endMs })),
         mode: "final",

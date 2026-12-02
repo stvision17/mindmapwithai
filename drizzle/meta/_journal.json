@@ -78,6 +78,13 @@
       "when": 1796218415291,
       "tag": "0010_meeting_schedules",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796220440014,
+      "tag": "0011_meeting_map_mode",
+      "breakpoints": true
     }
   ]
 }
