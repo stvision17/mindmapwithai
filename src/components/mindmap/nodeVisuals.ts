@@ -15,6 +15,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { NodeData, TreeNode } from "@/lib/mindmap/doc";
+import { BASE, NODE_EXTRA, TEXT_SLACK, nodeTypography } from "@/lib/mindmap/nodeMetrics";
 
 /** Node colours are stored as theme token keys, so they follow the theme (and peers can't inject CSS). */
 export const NODE_COLORS = ["branch-1", "branch-2", "branch-3", "branch-4", "branch-5", "branch-6"] as const;
@@ -51,17 +52,7 @@ export const safeImage = (url: string | null): string | null => (url && UPLOAD_U
 
 // ---------------------------------------------------------------- sizing
 
-/** Base metrics in CSS px at a 16px root; scaled by the root font size (1 at the default 16px). */
-export const BASE = {
-  height: 44,
-  rootHeight: 58,
-  vGap: 14,
-  hGap: 64,
-  minWidth: 64,
-  maxWidth: 260,
-  rootMinWidth: 120,
-  rootMaxWidth: 320,
-};
+export { BASE, nodeTypography };
 
 export const FONT_STACK = `"Pretendard Variable", Pretendard, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif`;
 
@@ -74,25 +65,19 @@ function measure(text: string, font: string): number {
   return canvas.measureText(text).width;
 }
 
-export function nodeTypography(depth: number): { size: number; weight: number; padX: number } {
-  if (depth === 0) return { size: 18, weight: 700, padX: 24 };
-  if (depth === 1) return { size: 15, weight: 600, padX: 16 };
-  return { size: 15, weight: 500, padX: 14 };
-}
-
 /** Estimated box width for a node (text is single-line; longer text is truncated in the box). */
 export function nodeWidth(n: NodeData | TreeNode, depth: number, scale: number): number {
   const t = nodeTypography(depth);
   const text = (n.text || "").replace(/\s+/g, " ").trim() || "      ";
-  // +6: rounding and sub-pixel differences between canvas and DOM text.
-  let w = measure(text, `${t.weight} ${t.size * scale}px ${FONT_STACK}`) + 2 * t.padX * scale + 6;
+  // TEXT_SLACK: rounding and sub-pixel differences between canvas and DOM text.
+  let w = measure(text, `${t.weight} ${t.size * scale}px ${FONT_STACK}`) + 2 * t.padX * scale + TEXT_SLACK;
   const extra = (px: number) => (w += px * scale);
-  if (n.emoji) extra(30);
-  if (n.icon && NODE_ICONS[n.icon]) extra(25);
-  if (n.checked !== null) extra(28);
-  if (safeImage(n.imageUrl)) extra(42);
-  if (n.note) extra(24);
-  if (safeLink(n.link)) extra(24);
+  if (n.emoji) extra(NODE_EXTRA.emoji);
+  if (n.icon && NODE_ICONS[n.icon]) extra(NODE_EXTRA.icon);
+  if (n.checked !== null) extra(NODE_EXTRA.checkbox);
+  if (safeImage(n.imageUrl)) extra(NODE_EXTRA.image);
+  if (n.note) extra(NODE_EXTRA.note);
+  if (safeLink(n.link)) extra(NODE_EXTRA.link);
   const min = (depth === 0 ? BASE.rootMinWidth : BASE.minWidth) * scale;
   const max = (depth === 0 ? BASE.rootMaxWidth : BASE.maxWidth) * scale;
   return Math.ceil(Math.min(max, Math.max(min, w)));

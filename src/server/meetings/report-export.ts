@@ -7,7 +7,7 @@ import { mapToMarkdown } from "@/server/export/markdown";
 import { mapToDocx } from "@/server/export/docx";
 import { mapToPptx } from "@/server/export/pptx";
 import { mapToHwpx } from "@/server/export/hwpx";
-import { isExportFormat, type ExportFormat, type ExportResult } from "@/server/export";
+import type { ExportFormat, ExportResult } from "@/server/export";
 import { getMeetingDetail, type Meeting, type MeetingAttendee } from "./service";
 import type { SegmentDto } from "./events";
 import { mmss, speakerLabel } from "./speakers";
@@ -19,12 +19,17 @@ import type { MeetingReport } from "./types";
  * The exporters escape every string themselves (XML escaping, control characters); texts are passed as plain text.
  */
 
-const CONTENT_TYPES: Record<ExportFormat, string> = {
+/** The report's formats: the map exports' document formats (the map PDF draws a map, not a report). */
+export type ReportFormat = Exclude<ExportFormat, "pdf">;
+
+const CONTENT_TYPES: Record<ReportFormat, string> = {
   md: "text/markdown; charset=utf-8",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   hwpx: "application/hwp+zip",
 };
+
+export const isReportFormat = (f: unknown): f is ReportFormat => typeof f === "string" && Object.hasOwn(CONTENT_TYPES, f);
 
 /** Sections leave room for the title, the headings and the 회의 정보 rows. */
 const RESERVED_NODES = 40;
@@ -105,8 +110,8 @@ export function reportToTree(m: Meeting, attendees: MeetingAttendee[], report: M
 }
 
 /** Builds the download of a meeting's final report and transcript. View access is enough. */
-export async function exportMeeting(db: DB, user: SessionUser, meetingId: string, format: ExportFormat): Promise<ExportResult> {
-  if (!isExportFormat(format)) throw new AppError("VALIDATION", "지원하지 않는 형식입니다");
+export async function exportMeeting(db: DB, user: SessionUser, meetingId: string, format: ReportFormat): Promise<ExportResult> {
+  if (!isReportFormat(format)) throw new AppError("VALIDATION", "지원하지 않는 형식입니다");
   const d = await getMeetingDetail(db, user, meetingId);
   const final = d.report?.final;
   if (!final) throw new AppError("CONFLICT", "아직 보고서가 없어요");

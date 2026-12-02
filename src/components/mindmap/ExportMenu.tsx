@@ -5,11 +5,12 @@ import { getNodesBounds, getViewportForBounds, useReactFlow } from "@xyflow/reac
 import { toPng } from "html-to-image";
 import { Download, LoaderCircle } from "lucide-react";
 
-type Kind = "md" | "png" | "docx" | "pptx" | "hwpx";
+type Kind = "md" | "png" | "pdf" | "docx" | "pptx" | "hwpx";
 
-const ITEMS: { kind: Kind; label: string; hint: string }[] = [
+const ITEMS: { kind: Kind; label: string; hint: string; sub?: string }[] = [
   { kind: "md", label: "Markdown", hint: ".md" },
   { kind: "png", label: "이미지", hint: ".png" },
+  { kind: "pdf", label: "PDF", hint: ".pdf", sub: "크게 확대해도 선명" },
   { kind: "docx", label: "Word", hint: ".docx" },
   { kind: "pptx", label: "PowerPoint", hint: ".pptx" },
   { kind: "hwpx", label: "한글", hint: ".hwpx" },
@@ -40,7 +41,7 @@ function save(href: string, filename: string) {
   a.remove();
 }
 
-/** Header menu: download the map as Markdown / PNG / Word / PowerPoint / 한글. Available to viewers. */
+/** Header menu: download the map as Markdown / PNG / PDF / Word / PowerPoint / 한글. Available to viewers. */
 export function ExportMenu({ mapId, title }: { mapId: string; title: string }) {
   const rf = useReactFlow();
   const [open, setOpen] = useState(false);
@@ -152,7 +153,14 @@ export function ExportMenu({ mapId, title }: { mapId: string; title: string }) {
               className={item}
               onClick={() => void run(it.kind)}
             >
-              <span>{it.label}</span>
+              {it.sub ? (
+                <span className="flex flex-col py-1.5 leading-tight">
+                  <span>{it.label}</span>
+                  <span className="mt-0.5 text-xs font-normal text-muted-foreground">{it.sub}</span>
+                </span>
+              ) : (
+                <span>{it.label}</span>
+              )}
               {busy === it.kind ? (
                 <LoaderCircle aria-hidden className="size-4 animate-spin" />
               ) : (
