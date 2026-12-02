@@ -89,15 +89,8 @@
     {
       "idx": 12,
       "version": "7",
-      "when": 1796222872330,
+      "when": 1796225453664,
       "tag": "0012_meeting_material",
-      "breakpoints": true
-    },
-    {
-      "idx": 13,
-      "version": "7",
-      "when": 1796224361845,
-      "tag": "0013_meeting_material_terms",
       "breakpoints": true
     }
   ]

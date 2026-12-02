@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, count, eq, sql } from "drizzle-orm";
+import { and, asc, count, eq, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
@@ -23,6 +23,8 @@ export const MATERIAL_MAX_BYTES = 9_000_000;
 export { MATERIAL_MAX_TOTAL_CHARS };
 export const MATERIAL_MAX_FILES = 10;
 export const MATERIAL_MAX_TERMS = 50;
+/** meeting_terms model calls per meeting (counted on `meeting.material_terms_calls`). */
+export const MATERIAL_MAX_TERMS_CALLS = 20;
 
 const MAX_NAME = 200;
 const MAX_TERM = 40;
@@ -118,7 +120,18 @@ export async function listMaterials(db: DB, meetingId: string): Promise<Material
  * at most 50.
  */
 export async function extractMaterialTerms(deps: AiDeps, billTo: string | null, markdown: string): Promise<string[]> {
-  if (!billTo) return [];
+  return (await requestTerms(deps, billTo, markdown)).terms;
+}
+
+/**
+ * Material text for a prompt fence: a `<material>` / `</material>` tag inside the text is neutralised (its `<` becomes
+ * a full-width `＜`), so the text cannot close the fence it is put in.
+ */
+export const materialForPrompt = (text: string) => text.replace(/<(\s*\/?\s*material)/gi, "＜$1");
+
+/** extractMaterialTerms, plus whether a model was asked (false: nobody to bill, or AI off / out of credit / over quota). */
+async function requestTerms(deps: AiDeps, billTo: string | null, markdown: string): Promise<{ terms: string[]; called: boolean }> {
+  if (!billTo) return { terms: [], called: false };
   const model = await modelFor(deps.db, "meeting_terms");
   let out: z.infer<typeof MaterialTermsSchema>;
   try {
@@ -128,7 +141,7 @@ export async function extractMaterialTerms(deps: AiDeps, billTo: string | null, 
         model,
         effort: EFFORT.meeting_terms,
         system: SYSTEM_PROMPTS.meeting_terms,
-        prompt: `<material>\n${[...markdown].slice(0, TERMS_INPUT_CHARS).join("")}\n</material>\n\nList the key terms.`,
+        prompt: `<material>\n${materialForPrompt([...markdown].slice(0, TERMS_INPUT_CHARS).join(""))}\n</material>\n\nList the key terms.`,
         schema: MaterialTermsSchema,
         maxTokens: 2000,
         timeoutMs: TERMS_TIMEOUT_MS,
@@ -136,7 +149,8 @@ export async function extractMaterialTerms(deps: AiDeps, billTo: string | null, 
       }),
     );
   } catch (e) {
-    if (e instanceof AppError && ["AI_EXHAUSTED", "AI_LIMIT", "AI_UNAVAILABLE", "AI_FAILED"].includes(e.code)) return [];
+    if (e instanceof AppError && ["AI_EXHAUSTED", "AI_LIMIT", "AI_UNAVAILABLE"].includes(e.code)) return { terms: [], called: false };
+    if (e instanceof AppError && e.code === "AI_FAILED") return { terms: [], called: true };
     throw e;
   }
   const seen = new Set<string>();
@@ -148,13 +162,20 @@ export async function extractMaterialTerms(deps: AiDeps, billTo: string | null, 
     terms.push(t);
     if (terms.length === MATERIAL_MAX_TERMS) break;
   }
-  return terms;
+  return { terms, called: true };
 }
+
+const giveBack = (db: DB, meetingId: string) =>
+  db
+    .update(meeting)
+    .set({ materialTermsCalls: sql`greatest(${meeting.materialTermsCalls} - 1, 0)` })
+    .where(eq(meeting.id, meetingId));
 
 /**
  * Key terms of a material's text: the terms once found for the same text in this meeting (the material may since be
  * deleted) are reused without an AI call, so uploading and deleting the same file again costs no quota. Terms the AI
- * finds are remembered by the text's sha-256; an empty answer is not.
+ * finds are remembered by the text's sha-256; an empty answer is not. After MATERIAL_MAX_TERMS_CALLS model calls for
+ * the meeting, new text gets no terms (quota loop with slightly changed files).
  */
 async function termsFor(
   db: DB,
@@ -167,7 +188,19 @@ async function termsFor(
   const key = and(eq(meetingMaterialTerms.meetingId, meetingId), eq(meetingMaterialTerms.contentHash, contentHash));
   const [known] = await db.select({ terms: meetingMaterialTerms.terms }).from(meetingMaterialTerms).where(key).limit(1);
   if (known?.terms.length) return known.terms;
-  const terms = await extractMaterialTerms({ db, api: ai.api, cli: ai.cli }, billTo, markdown);
+  if (!billTo) return [];
+  // at most MATERIAL_MAX_TERMS_CALLS model calls per meeting; a call that never reached a model gives its slot back
+  const slot = await db
+    .update(meeting)
+    .set({ materialTermsCalls: sql`${meeting.materialTermsCalls} + 1` })
+    .where(and(eq(meeting.id, meetingId), lt(meeting.materialTermsCalls, MATERIAL_MAX_TERMS_CALLS)))
+    .returning({ id: meeting.id });
+  if (!slot.length) return [];
+  const { terms, called } = await requestTerms({ db, api: ai.api, cli: ai.cli }, billTo, markdown).catch(async (e) => {
+    await giveBack(db, meetingId);
+    throw e;
+  });
+  if (!called) await giveBack(db, meetingId);
   if (terms.length) {
     await db
       .insert(meetingMaterialTerms)
