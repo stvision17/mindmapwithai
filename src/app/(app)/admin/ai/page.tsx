@@ -43,6 +43,7 @@ const FEATURE_LABEL: Record<string, string> = {
   recheck: "충전 확인",
   meeting_interim: "회의 중간 보고",
   meeting_final: "회의 최종 보고",
+  meeting_terms: "회의 자료 핵심 용어",
 };
 const MODEL_LABEL: Record<string, string> = {
   "claude-haiku-5-5": "Claude Haiku 5.5",

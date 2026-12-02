@@ -5,7 +5,7 @@ import type { z } from "zod";
 import { AppError } from "@/server/errors";
 
 export type AiFeature =
-  | "expand" | "organize" | "reduce" | "summarize" | "document" | "recheck" | "meeting_interim" | "meeting_final";
+  | "expand" | "organize" | "reduce" | "summarize" | "document" | "recheck" | "meeting_interim" | "meeting_final" | "meeting_terms";
 export type AiEffort = "low" | "medium" | "high";
 
 /** Token usage of one model call; `model` is the model that actually served it. */

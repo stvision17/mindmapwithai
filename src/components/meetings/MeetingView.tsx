@@ -6,7 +6,7 @@ import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { MeetingEvent } from "@/server/meetings/events";
-import type { MeetingReport, ReviewItem, ScheduleCandidate } from "@/server/meetings/types";
+import type { MaterialDto, MeetingReport, ReviewItem, ScheduleCandidate } from "@/server/meetings/types";
 import {
   applyTranscriptEvent,
   canRequestTranscription,
@@ -18,6 +18,7 @@ import {
 } from "@/lib/meetings/view";
 import { StatusBadge } from "./StatusBadge";
 import { LiveTranscript } from "./LiveTranscript";
+import { MaterialsPanel } from "./MaterialsPanel";
 import { ReportPanel } from "./ReportPanel";
 import { ReviewList } from "./ReviewList";
 import { ScheduleReview } from "./ScheduleReview";
@@ -51,6 +52,8 @@ export type MeetingDetailDto = {
   canAddSchedule: boolean;
   /** The meeting map was linked once and is now deleted or purged: 직접 정리로 바꾸기 is not offered. */
   mapGone: boolean;
+  /** Uploaded materials (자료), without their text. */
+  materials: MaterialDto[];
 };
 
 function useWide(query = "(min-width: 1024px)"): boolean {
@@ -193,6 +196,12 @@ export function MeetingView({
         speakerMap={m.speakerMap}
         attendees={detail.attendees}
         live={live.status === "recording"}
+      />
+      <MaterialsPanel
+        meetingId={id}
+        materials={detail.materials}
+        canEdit={manage}
+        onChange={(materials) => setDetail((d) => ({ ...d, materials }))}
       />
       <ReportPanel meetingId={m.id} interim={interim} final={detail.report?.final ?? null} />
       {isDone && hasFinal && (

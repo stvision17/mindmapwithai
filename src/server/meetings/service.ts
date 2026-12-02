@@ -11,6 +11,7 @@ import { publish, type SegmentDto } from "./events";
 import { meetingMapRow } from "./map";
 import { hasAssembledAudio, removeMeetingFiles } from "./files";
 import { canAddSchedule } from "./schedule-review";
+import { listMaterials } from "./materials";
 import { renameSpeakersInReport } from "./speakers";
 
 export type MeetingStatus =
@@ -271,6 +272,7 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
   return {
     meeting: m, attendees, access, report, mapGone, segments: await transcriptOf(db, meetingId),
     canAddSchedule: await canAddSchedule(db, u.id, m.projectId),
+    materials: await listMaterials(db, meetingId),
   };
 }
 

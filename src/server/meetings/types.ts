@@ -67,3 +67,13 @@ export type ScheduleCandidate = {
   /** The schedule_item of a cancelled approval (it stays); a new approval reuses it while it still exists. */
   previousItemId?: string;
 };
+
+/** One meeting material (자료) as listed on the meeting page: never the markdown itself. `chars` = its length. */
+export type MaterialDto = {
+  id: string;
+  name: string;
+  format: "md" | "txt" | "docx" | "pptx";
+  chars: number;
+  terms: string[];
+  createdAt: string;
+};

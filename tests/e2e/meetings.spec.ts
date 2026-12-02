@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { Document, HeadingLevel, Packer, Paragraph } from "docx";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { E2E_USERS } from "./seed";
 
@@ -469,6 +471,44 @@ test.describe("meeting pages", () => {
     await expect(page.getByRole("link", { name: "새 회의" })).toBeVisible();
     if (test.info().project.name !== "tablet-portrait") {
       await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "회의", exact: true })).toBeVisible();
+    }
+  });
+
+  test("materials: upload a .docx and an .md", async ({ page }) => {
+    test.skip(test.info().project.name !== "desktop", "one project is enough");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "materials-"));
+    try {
+      const docx = path.join(dir, "안건.docx");
+      fs.writeFileSync(
+        docx,
+        await Packer.toBuffer(
+          new Document({
+            sections: [{ children: [new Paragraph({ text: "가상 안건", heading: HeadingLevel.HEADING_1 }), new Paragraph({ text: "테스트 예산", bullet: { level: 0 } })] }],
+          }),
+        ),
+      );
+      const mdText = "# 가상 메모\n\n스테비전 KPI 대시보드";
+      const md = path.join(dir, "메모.md");
+      fs.writeFileSync(md, mdText);
+      await login(page, E2E_USERS.alice);
+      const projectId = await newProject(page, "자료회의");
+      const id = await newMeeting(page, projectId, "자료 회의");
+      await openMeeting(page, id);
+      const panel = page.getByTestId("materials-panel");
+      await expect(panel).toContainText("올린 자료가 없어요");
+      await panel.getByLabel("자료 파일").setInputFiles(docx);
+      await expect(panel.getByTestId("material-item").filter({ hasText: "안건.docx" })).toContainText(/\d+자/);
+      await panel.getByLabel("자료 파일").setInputFiles(md);
+      const item = panel.getByTestId("material-item").filter({ hasText: "메모.md" });
+      await expect(item).toContainText(`${mdText.length}자`);
+      // AI_FAKE: the first distinct word tokens become the key terms
+      await expect(item.getByRole("list", { name: "핵심 용어" })).toContainText("스테비전");
+      await expect(panel.getByTestId("material-item")).toHaveCount(2);
+      // the list survives a reload (the meeting detail carries the materials)
+      await openMeeting(page, id);
+      await expect(page.getByTestId("material-item")).toHaveCount(2);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

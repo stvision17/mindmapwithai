@@ -7,6 +7,7 @@ describe("visibleModelFeatures (M-2)", () => {
     const f = visibleModelFeatures(DEFAULT_MODELS, false);
     expect(f).not.toContain("meeting_interim");
     expect(f).not.toContain("meeting_final");
+    expect(f).not.toContain("meeting_terms");
     expect(f).toContain("expand");
     expect(f).toContain("search");
   });

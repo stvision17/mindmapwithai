@@ -40,6 +40,7 @@
     "html-to-image": "^1.11.13",
     "jszip": "^3.10.2",
     "lucide-react": "^1.82.0",
+    "mammoth": "1.13.0",
     "next": "16.4.6",
     "nodemailer": "10.6.1",
     "pdfkit": "~0.20.2",

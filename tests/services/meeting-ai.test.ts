@@ -28,6 +28,7 @@ import { createAnthropicAiClient } from "@/server/ai/client";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { ensureMeetingMap, meetingMapRow } from "@/server/meetings/map";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
+import { MaterialTermsSchema } from "@/server/meetings/materials";
 import {
   AI_SPENT_NOTE, FINAL_MAX_RETRIES, FINAL_TIMEOUT_MS, FinalNoMapSchema, FinalSchema, InterimReportSchema, InterimSchema, MAX_FINAL_REPORTS, MergeSchema, generateFinalReport, generateInterimReport,
   hasInterimTimer, saveFinal, type MeetingAiDeps,
@@ -351,7 +352,7 @@ describe("meeting AI: reports", () => {
     const seen: Record<string, unknown>[] = [];
     const reply = async (params: Record<string, unknown>) => {
       seen.push(params);
-      return { model: params.model, stop_reason: "end_turn", parsed_output: { report: REPORT, review: [], delta: EMPTY_DELTA, schedules: [] }, usage: {} };
+      return { model: params.model, stop_reason: "end_turn", parsed_output: { report: REPORT, review: [], delta: EMPTY_DELTA, schedules: [], terms: [] }, usage: {} };
     };
     const client = createAnthropicAiClient("k", { sdk: { messages: { parse: reply, create: reply }, beta: { messages: { parse: reply } } } });
     const cases = [
@@ -360,6 +361,7 @@ describe("meeting AI: reports", () => {
       ["claude-sonnet-5-5", MergeSchema],
       ["claude-haiku-5-5", InterimReportSchema],
       ["claude-sonnet-5-5", FinalNoMapSchema],
+      ["claude-haiku-5-5", MaterialTermsSchema],
     ] as const;
     for (const [model, schema] of cases) {
       await client.generate({ feature: "meeting_final", model, system: "s", prompt: "p", schema: schema as never, effort: "medium" });
@@ -369,7 +371,7 @@ describe("meeting AI: reports", () => {
       expect(json).toContain('"type":"json_schema"');
       expect(json).not.toMatch(/prefixItems|maxLength|minLength|"minimum"|"maximum"|maxItems|"minItems":[2-9]|oneOf/);
     }
-    expect(seen).toHaveLength(5);
+    expect(seen).toHaveLength(6);
   });
 
   it("a final that fails every time stops after MAX attempts (fix I-1)", async () => {
@@ -589,7 +591,7 @@ describe("meeting AI: reports", () => {
   });
 
   it("the meeting schemas stay structured-output and CLI compatible (no tuples or constraints)", () => {
-    for (const schema of [InterimSchema, InterimReportSchema, FinalSchema, FinalNoMapSchema, MergeSchema]) {
+    for (const schema of [InterimSchema, InterimReportSchema, FinalSchema, FinalNoMapSchema, MergeSchema, MaterialTermsSchema]) {
       const args = buildCliArgs({ feature: "meeting_final", model: "claude-sonnet-5-5", system: "s", prompt: "p", schema, effort: "low" } as AiRequest<unknown>);
       const json = args[args.indexOf("--json-schema") + 1];
       expect(json).not.toMatch(/prefixItems|maxLength|minLength|minimum|maximum|maxItems|"minItems":[2-9]|oneOf/);
