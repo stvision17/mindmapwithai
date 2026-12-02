@@ -1,6 +1,7 @@
-import { desc, eq, getTableColumns, inArray } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { map, mapVersion, user } from "@/server/db/schema";
+import { map, mapVersion, meetingReport, user } from "@/server/db/schema";
+import { publish } from "@/server/meetings/events";
 import { AppError } from "@/server/errors";
 import { can, getMapAccess, type Action } from "@/server/authz/permissions";
 import { getRuntime, type CollabHandle } from "@/server/runtime";
@@ -85,6 +86,21 @@ export async function restoreVersion(db: DB, collab: CollabHandle, userId: strin
   if (current) await insertVersion(db, { mapId: v.mapId, createdBy: userId, label: PRE_RESTORE_LABEL, snapshot: current });
   await collab.replaceDocument(v.mapId, new Uint8Array(v.snapshot));
   await recordMapEdited(db, v.mapId, userId, new Date());
+  await markCompletionRestored(db, versionId).catch((e) => console.error(`[versions] ${versionId} map completion undo not recorded`, e));
+}
+
+/**
+ * A restore of a meeting map completion's 「맵 완성 전 (자동 저장)」 version, from anywhere (the banner or the map's
+ * version list: final review Minor 8), marks that completion `undone` and publishes it, so the banner stops offering
+ * 되돌리기.
+ */
+async function markCompletionRestored(db: DB, versionId: string): Promise<void> {
+  const rows = await db
+    .update(meetingReport)
+    .set({ completion: sql`${meetingReport.completion} || '{"undone":true}'::jsonb` })
+    .where(and(sql`${meetingReport.completion}->>'state' = 'done'`, sql`${meetingReport.completion}->>'versionId' = ${versionId}`))
+    .returning({ meetingId: meetingReport.meetingId, completion: meetingReport.completion });
+  for (const r of rows) if (r.completion) publish(r.meetingId, { type: "completion", completion: r.completion });
 }
 
 /** `listVersions` plus the creator's nickname (null when the account is gone or it was automatic). */

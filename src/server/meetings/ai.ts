@@ -17,8 +17,8 @@ import { publish } from "./events";
 import { ensureMeetingMap, meetingMapRow } from "./map";
 import { isAiOwned, MapDeltaSchema, type MapDelta } from "./map-delta";
 import { renameSpeakersInMap, writeMeetingMap } from "./map-writer";
-import { INTERIM_MATERIAL_CHARS, materialsForPrompt, materialsHash, NO_MATERIALS_HASH } from "./materials";
-import { meetingSettings, REPORT_FAILED_MESSAGE, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
+import { INTERIM_MATERIAL_CHARS, materialsForPrompt, materialsHash, materialsMatch } from "./materials";
+import { MAX_FINAL_REPORTS, meetingSettings, REPORT_FAILED_MESSAGE, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
 import { attendeeNames, mmss, renameSpeakersInReport, speakerLabel } from "./speakers";
 import type { DeltaResult, MeetingReport, ReviewItem, ScheduleCandidate, TermChange, TermReviewItem } from "./types";
 import { countTerm, mergeReviewItems, mergeTermItems, replaceTerm, termsInNewReport } from "./review-merge";
@@ -49,9 +49,19 @@ export const AI_SPENT_NOTE = "AI 사용량이 모두 소진되었습니다";
  * reaches the model counts, failed ones included (fix I-1), so a final that keeps failing (boot requeue, late chunks)
  * stops too. Past the bound the transcript is still replaced, the report and map stay, and the meeting ends `done`
  * with REPORT_LIMIT_MESSAGE.
- * 5 = the first pass plus four re-runs: a Sonnet final costs roughly $0.05–0.50, so a meeting stays under ~$2.5.
+ * Cost bounds per meeting, all through runAiCall and billed to the creator (no dollar figure: it depends on length):
+ * - at most 5 attempts, shared by re-STT runs, 「자료로 다시 정리」 and 다시 시도; an attempt that reached no model is
+ *   given back;
+ * - one attempt = one meeting_final call per part (a transcript over 40,000 prompt characters is split into 20-minute
+ *   windows, which have no character cap), each with up to 20,000 characters of materials and, on the first pass, the
+ *   outline; one merge call when there are several parts; and one meeting_complete call (outline, a transcript under
+ *   30,000 characters, 20,000 of materials, 16,000 output tokens);
+ * - at most 20 meeting_terms calls (30,000 input characters each);
+ * - interim calls every `interimMinutes` while recording (up to 20,000 transcript and 8,000 material characters).
+ * A reorganize runs outside the single-job queue, so several meetings may call models at once; only the creator's
+ * quota bounds that.
  */
-export const MAX_FINAL_REPORTS = 5;
+export { MAX_FINAL_REPORTS };
 /**
  * Per-call SDK options of the final and merge calls (I-2). Non-streaming: the client's injectable SDK slice has
  * only `parse`/`create`, and the zod structured-output helpers are used through `parse`. A part can be long, so
@@ -196,10 +206,10 @@ export function meetingOutline(doc: Y.Doc): string {
   return out.join("\n");
 }
 
-/** The meeting map's outline, or null when there is no live map (none, trashed, empty or too large). */
+/** The meeting map's outline, or null when there is no live map (none, trashed, moved to another project, empty or too large). */
 async function loadOutline(deps: MeetingAiDeps, meetingId: string): Promise<string | null> {
   const row = await meetingMapRow(deps.db, meetingId);
-  if (!row || row.deletedAt) return null;
+  if (!row || row.deletedAt || row.otherProject) return null;
   const state = await currentState(deps.db, deps.collab, row.id);
   if (!state) return null;
   const doc = new Y.Doc();
@@ -574,8 +584,7 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
   let segs = await finalSegments(db, meetingId);
   const hash = transcriptHash(segs);
   // read before the prompt's materials: a material added meanwhile leaves the report marked as made without it
-  const mHash = await materialsHash(db, meetingId);
-  const sameMaterials = (rep?.materialsHash ?? NO_MATERIALS_HASH) === mHash;
+  const { same: sameMaterials, hash: mHash } = await materialsMatch(db, meetingId, rep?.materialsHash ?? null);
   if (rep?.final && rep.finalHash === hash && sameMaterials) return void (await carryReview(db, meetingId));
   if (!segs.length) {
     await saveFinal(db, meetingId, EMPTY_REPORT, [], hash, undefined, { materialsHash: mHash });
@@ -598,16 +607,18 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
   // over a real transcript still gets the 1단계 delta and claims the completion
   const first = !rep?.final || (rep.finalHash === EMPTY_TRANSCRIPT_HASH && !rep.completionRanAt);
   const progress = { answered: 0 };
+  let claimed = false;
   try {
-    await runFinal(deps, m, first && rep ? { ...rep, final: null } : rep, segs, { hash, materials: mHash }, progress);
+    ({ claimed } = await runFinal(deps, m, first && rep ? { ...rep, final: null } : rep, segs, { hash, materials: mHash }, progress, { claim: first }));
   } catch (e) {
     // Carry item (Task 10): an attempt that never reached a model costs nothing, so it does not use up the bound
     if (!progress.answered && isUnbilled(e)) await giveBackAttempt(db, meetingId).catch((e2) => console.error(`[meetings] ${meetingId} give back`, e2));
     throw e;
   }
-  // R2: the map completion runs once, after the first final pass (its 1단계 delta is already applied); the pass above
-  // was billed, so the attempt stands whatever the completion does
-  if (first && (await claimCompletion(db, meetingId))) await runMapCompletion(deps, meetingId);
+  // R2: the map completion runs once, after the first final pass (its 1단계 delta is already applied), claimed in the
+  // pass's save transaction (final review Minor 2: a crash in between cannot lose it); the pass above was billed, so
+  // the attempt stands whatever the completion does
+  if (claimed) await runMapCompletion(deps, meetingId);
 }
 
 /**
@@ -615,7 +626,9 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
  * meeting is `reporting`). One attempt against MAX_FINAL_REPORTS (past it: `done` with REPORT_LIMIT_MESSAGE, no call).
  * `all`: 1단계 again on the stored final segments, human edits included (no STT, no carryReview: R-a), never with a map
  * delta (R-f), the stored transcript hash kept and the current materials hash saved; then the map completion. `map`: the
- * map completion only. Both mark `completion_ran_at` now; billing goes to the creator. Always ends with the conditional
+ * map completion only. `completion_ran_at` is marked just before the completion runs, so a failed 1단계 or a limit
+ * leaves it as it was (final review Minor 4), and never on a meeting whose stored final has no segments (Minor 3: its
+ * first real transcript still gets the first pass). Billing goes to the creator. Always ends with the conditional
  * `reporting → done` (published) that also ends the `running` marker requestReorganize set (the new outcome, else the
  * state before it); a 1단계 failure ends `done` with REPORT_FAILED_MESSAGE and the stored report stays. A run that
  * reached no model at all (the completion skipped or unbilled, and no billed 1단계 call) gives its attempt back
@@ -633,11 +646,10 @@ export async function reorganizeMeeting(deps: MeetingAiDeps, meetingId: string, 
       error = REPORT_LIMIT_MESSAGE;
       return;
     }
-    await markCompletionRan(db, meetingId);
     let billed = false;
+    const segs = await finalSegments(db, meetingId);
     if (scope === "all") {
       const rep = await reportRow(db, meetingId);
-      const segs = await finalSegments(db, meetingId);
       const mHash = await materialsHash(db, meetingId);
       if (segs.length) {
         const progress = { answered: 0 };
@@ -652,6 +664,7 @@ export async function reorganizeMeeting(deps: MeetingAiDeps, meetingId: string, 
         await db.update(meetingReport).set({ materialsHash: mHash }).where(eq(meetingReport.meetingId, meetingId));
       }
     }
+    if (segs.length) await markCompletionRan(db, meetingId);
     const reached = { model: false };
     await runMapCompletion(deps, meetingId, { reached });
     if (!billed && !reached.model) await giveBackAttempt(db, meetingId).catch((e2) => console.error(`[meetings] ${meetingId} give back`, e2));
@@ -717,8 +730,8 @@ async function runFinal(
   segs: Seg[],
   hashes: { hash: string | null; materials: string },
   progress: { answered: number },
-  o: { noMap?: boolean } = {},
-) {
+  o: { noMap?: boolean; claim?: boolean } = {},
+): Promise<{ claimed: boolean }> {
   const { db } = deps;
   const meetingId = m.id;
   const billTo = m.createdBy!;
@@ -802,7 +815,7 @@ async function runFinal(
   }
   // the review as the carry left it (and as accepts during this pass changed it): decided items stay, fresh ones are added
   // read, merge and write under the row lock: an approve or accept landing in between is not reset to open
-  await db.transaction(async (tx) => {
+  const claimed = await db.transaction(async (tx) => {
     const [cur] = await tx.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1).for("update");
     // accepted terms (also ones accepted while this pass ran) hold in the new report too
     const fixed = termsInNewReport(report, mergeTermItems(cur?.termReview ?? [], terms, MAX_TERMS));
@@ -811,6 +824,7 @@ async function runFinal(
       mergeScheduleCandidates(cur?.schedules ?? [], schedules, MAX_SCHEDULES),
       { terms: fixed.terms, materialsHash: hashes.materials },
     );
+    return o.claim ? claimCompletion(tx as unknown as DB, meetingId) : false;
   });
   // the model-made report is saved: mail the creator (best-effort, never throws; keyed by the run count)
   await notifyMeetingReport(db, meetingId);
@@ -822,6 +836,7 @@ async function runFinal(
   } catch (e) {
     console.error(`[meetings] ${meetingId} speaker names not applied after the final pass`, e);
   }
+  return { claimed };
 }
 
 /**

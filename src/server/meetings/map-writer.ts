@@ -37,10 +37,11 @@ export async function writeMeetingMap(
   const collab = deps.collab;
   if (!collab) return null;
   const row = await meetingMapRow(deps.db, meetingId);
-  if (!row || row.deletedAt) return null;
+  // a map moved to another project is no meeting map any more (same rule as schedules, terms and the completion)
+  if (!row || row.deletedAt || row.otherProject) return null;
   return deps.mapWrites.run(row.id, async () => {
     const now = await meetingMapRow(deps.db, meetingId);
-    if (!now || now.deletedAt || now.id !== row.id) return null;
+    if (!now || now.deletedAt || now.otherProject || now.id !== row.id) return null;
     let result: DeltaResult | null = null;
     await collab.editMap(row.id, { userId: MEETING_AI_USER_ID, kind: "ai" }, (doc) => {
       // an empty document (no root) has nothing to grow from: applyMeetingDelta drops every op
@@ -65,10 +66,10 @@ export async function renameSpeakersInMap(deps: MapWriterDeps, meetingId: string
   const names = await speakerNames(deps.db, meetingId);
   if (!names.size) return;
   const row = await meetingMapRow(deps.db, meetingId);
-  if (!row || row.deletedAt) return;
+  if (!row || row.deletedAt || row.otherProject) return;
   await deps.mapWrites.run(row.id, async () => {
     const now = await meetingMapRow(deps.db, meetingId);
-    if (!now || now.deletedAt || now.id !== row.id) return;
+    if (!now || now.deletedAt || now.otherProject || now.id !== row.id) return;
     await collab.editMap(row.id, { userId: MEETING_AI_USER_ID, kind: "ai" }, (doc) => {
       // plan first against the live doc, then write in one transaction that never throws
       const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;

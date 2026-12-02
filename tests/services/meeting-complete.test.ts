@@ -298,7 +298,12 @@ describe("map completion (2단계)", () => {
     await db.update(map).set({ projectId: other }).where(eq(map.id, mapId));
     await generateFinalReport(deps(), id);
     expect(completeCalls()).toHaveLength(0);
-    expect(texts(await liveDoc(mapId))).not.toContain("테스트 분류");
+    const t = texts(await liveDoc(mapId));
+    expect(t).not.toContain("테스트 분류");
+    // final review Minor 5: nor the first final's delta (the outline is not read, nothing is written)
+    expect(t).not.toContain("화자1 발언");
+    expect(completeCalls()).toHaveLength(0);
+    expect(ai.calls.find((c) => c.feature === "meeting_final")!.prompt).not.toContain("사람 가지");
     expect(await versions(mapId)).toHaveLength(0);
   });
 
@@ -480,8 +485,13 @@ describe("자료로 다시 정리 (reorganize)", () => {
     await db.update(meetingReport).set({ finalRuns: 5 }).where(eq(meetingReport.meetingId, id));
     await addMaterial(db, { api: null, cli: null }, owner, id, { name: "자료.md", bytes: new TextEncoder().encode("# 대시보드 기획\n") });
     ai = recording();
-    await requestReorganize(db, owner, id, "all");
-    await waitFor(async () => (await statusOf(id)).status === "done", 8000, "done");
+    // final review Minor 10: the page is told (no button) and the request is refused
+    expect((await getMeetingDetail(db, owner, id)).attemptsLeft).toBe(0);
+    await expect(requestReorganize(db, owner, id, "all")).rejects.toMatchObject({ code: "CONFLICT", message: "보고서를 다시 만들 수 있는 횟수를 모두 썼어요" });
+    expect((await statusOf(id)).status).toBe("done");
+    // a run that still gets there (a request made just before the bound): done with the limit message, no call
+    await db.update(meeting).set({ status: "reporting" }).where(eq(meeting.id, id));
+    await reorganizeMeeting(deps(), id, "all");
     expect(ai.calls).toHaveLength(0);
     expect((await statusOf(id)).error).toBe("보고서를 다시 만들 수 있는 횟수를 모두 썼어요");
   });
@@ -681,6 +691,106 @@ describe("자료로 다시 정리 (reorganize)", () => {
     const t = texts(await liveDoc(await mapIdOf(id)));
     expect(t).toContain("화자1 발언");
     expect(t).toContain("테스트 분류");
+  });
+
+  it("the claim is saved with the first final report (final review Minor 2: no gap a crash could fall into)", async () => {
+    const id = await doneMeeting();
+    // a db whose own (non-transaction) write of the claim fails: only a claim inside the save transaction gets through
+    const strict = new Proxy(db, {
+      get(target, key, recv) {
+        if (key === "update") {
+          return (table: unknown) => {
+            const b = target.update(table as typeof meetingReport);
+            if (table !== meetingReport) return b;
+            return new Proxy(b, {
+              get(bt, bk) {
+                if (bk === "set") {
+                  return (v: Record<string, unknown>) => {
+                    if ("completionRanAt" in v) throw new Error("claim outside the save");
+                    return bt.set(v as never);
+                  };
+                }
+                const val = Reflect.get(bt, bk);
+                return typeof val === "function" ? val.bind(bt) : val;
+              },
+            });
+          };
+        }
+        const val = Reflect.get(target, key, recv);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    }) as DB;
+    await generateFinalReport({ ...deps(), db: strict }, id);
+    const rep = await reportOf(db, id);
+    expect(rep.completionRanAt).toBeInstanceOf(Date);
+    expect(rep.completion).toMatchObject({ state: "done" });
+  });
+
+  it("reorganize over a stored final with no segments leaves completion_ran_at unset (final review Minor 3)", async () => {
+    const id = await newMeeting(db, owner, projectId, { status: "done" });
+    await generateFinalReport(deps(), id);
+    await addMaterial(db, { api: null, cli: null }, owner, id, { name: "자료.md", bytes: new TextEncoder().encode("# 대시보드 기획\n") });
+    await requestReorganize(db, owner, id, "all");
+    await waitFor(async () => (await statusOf(id)).status === "done", 8000, "done");
+    expect((await reportOf(db, id)).completionRanAt).toBeNull();
+    // its first real transcript still gets the first pass
+    await setFinals(db, id, [[0, 5_000, "테스트 문장 하나", 0]]);
+    ai = recording();
+    await generateFinalReport(deps(), id);
+    expect(features()).toEqual(["meeting_final", "meeting_complete"]);
+  });
+
+  it("a failed 1단계 in a reorganize shows only the report error, no 맵 정리 실패 (final review Minor 4)", async () => {
+    const id = await doneMeeting();
+    const mapId = (await ensureMeetingMap(db, id))!;
+    await addAs(mapId, owner.id, "사람 가지");
+    // a report made before the completion existed: no completion state, no claim
+    await saveFinal(db, id, { summary: ["예전 요약"], decisions: [], todos: [] }, [], "old-hash");
+    await addMaterial(db, { api: null, cli: null }, owner, id, { name: "자료.md", bytes: new TextEncoder().encode("# 대시보드 기획\n") });
+    ai = recording(() => {
+      throw new Error("model down");
+    });
+    await requestReorganize(db, owner, id, "all");
+    await waitFor(async () => (await statusOf(id)).status === "done", 8000, "done");
+    expect((await statusOf(id)).error).toBe("보고서를 만들지 못했어요");
+    expect((await reportOf(db, id)).completionRanAt).toBeNull();
+    expect((await getMeetingDetail(db, owner, id)).report?.completion).toBeNull();
+  });
+
+  it("a restore of the completion's version from the map's version list also records 되돌리기 (final review Minor 8)", async () => {
+    const id = await doneMeeting();
+    await generateFinalReport(deps(), id);
+    const [v] = await versions(await mapIdOf(id));
+    await restoreVersion(db, env.handle, owner.id, v.id);
+    expect((await reportOf(db, id)).completion).toMatchObject({ state: "done", versionId: v.id, undone: true });
+  });
+
+  it("seam: a manual meeting through 「자료로 다시 정리」: report again, no delta, the completion runs (final review Minor 13)", async () => {
+    const id = await doneMeeting({ mapMode: "manual" });
+    const mapId = (await ensureMeetingMap(db, id))!;
+    const root = await rootOf(mapId);
+    await addAs(mapId, owner.id, "사람 가지");
+    await generateFinalReport(deps(), id);
+    await addMaterial(db, { api: null, cli: null }, owner, id, { name: "자료.md", bytes: new TextEncoder().encode("# 대시보드 기획\n") });
+    ai = recording((req) =>
+      req.feature === "meeting_complete"
+        ? { ...NO_OPS, addCategory: [{ ref: "x", parent: root, text: "자료 분류" }] }
+        : {
+            report: { summary: ["자료로 다시 만든 요약"], decisions: [], todos: [] },
+            review: [],
+            schedules: [],
+            terms: [],
+            delta: { ...EMPTY_DELTA, add: [{ ref: "n", parent: root, text: "새 가지", lines: { from: 1, to: 1 } }] },
+          },
+    );
+    await requestReorganize(db, owner, id, "all");
+    await waitFor(async () => (await statusOf(id)).status === "done", 8000, "done");
+    expect(features()).toEqual(["meeting_final", "meeting_complete"]);
+    const t = texts(await liveDoc(mapId));
+    expect(t).not.toContain("새 가지");
+    expect(t).toContain("자료 분류");
+    expect(t).toContain("사람 가지");
+    expect((await reportOf(db, id)).final?.summary).toEqual(["자료로 다시 만든 요약"]);
   });
 
   it("undo when the version or map is gone", async () => {
