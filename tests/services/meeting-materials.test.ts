@@ -52,6 +52,7 @@ describe("meeting materials (service)", () => {
     expect(row).toMatchObject({ markdown: "# 안건\n\nKPI 대시보드 출시", terms: ["KPI 대시보드", "스테비전"], uploadedBy: editor.id });
     expect(ai.calls[0].prompt).toContain("<material>");
     expect(ai.calls[0].model).toBe("claude-haiku-5-5");
+    expect(ai.calls[0]).toMatchObject({ feature: "meeting_terms", effort: "low", timeoutMs: 30_000, maxRetries: 1 });
     const logs = await db.select().from(aiCallLog);
     expect(logs.map((l) => [l.feature, l.userId])).toEqual([["meeting_terms", owner.id]]);
   });
