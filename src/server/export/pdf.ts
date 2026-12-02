@@ -6,7 +6,7 @@ import type { TreeNode } from "@/lib/mindmap/doc";
 import { layoutMap, pathD, routeOf, sideMid, spineD, type EdgeSpec, type Point, type Rect, type Side, type SpineSpec } from "@/lib/mindmap/layouts";
 import { BASE, NODE_EXTRA, TEXT_SLACK, nodeTypography } from "@/lib/mindmap/nodeMetrics";
 import { safeLink } from "@/lib/mindmap/links";
-import { MAP_THEME, oneLine } from "./common";
+import { MAP_THEME, clean, oneLine } from "./common";
 
 /**
  * Vector PDF of the whole map: the editor's layout (same `layoutMap`, white theme), with real
@@ -139,7 +139,7 @@ export function pdfLayout(input: TreeNode): PdfLayout {
   const measured = new Map<string, Omit<PdfNode, "rect" | "inSide">>();
   for (const [id, { node, depth, hue }] of info) {
     const t = nodeTypography(depth);
-    const text = oneLine(node.text);
+    const text = clean(node.text).replace(/\s+/g, " ").trim(); // the screen's label rule
     const placeholder = !text;
     const runs = textRuns(placeholder ? (depth === 0 ? "중심 주제" : "새 생각") : text, placeholder ? 400 : t.weight);
     const textWidth = runs.reduce((s, r) => s + runWidth(r, t.size), 0);

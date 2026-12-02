@@ -10,7 +10,7 @@ import { MAX_PAGE_SIDE, mapToPdf, pdfLayout, textRuns } from "@/server/export/pd
 const HAS_MALGUN = existsSync("C:/Windows/Fonts/malgun.ttf");
 const LONG = "아주 긴 가지 글: ".concat("가나다라마바사 ABC xyz 0123 ".repeat(9)).slice(0, 199).concat("끝");
 
-type Parsed = { pages: number; text: string; width: number; height: number; links: { url: string; rect: number[] }[]; title: string; author: string };
+type Parsed = { pages: number; text: string; origins: [number, number][]; width: number; height: number; links: { url: string; rect: number[] }[]; title: string; author: string };
 
 async function parse(buf: Buffer): Promise<Parsed> {
   const task = getDocument({ data: new Uint8Array(buf), useSystemFonts: false });
@@ -18,12 +18,14 @@ async function parse(buf: Buffer): Promise<Parsed> {
   const page = await pdf.getPage(1);
   const content = await page.getTextContent();
   const text = content.items.map((i) => ("str" in i ? i.str : "")).join("");
+  const origins = content.items.flatMap((i) => ("str" in i && i.str ? [[i.transform[4], i.transform[5]] as [number, number]] : []));
   const annots = (await page.getAnnotations()) as { subtype: string; url?: string; rect: number[] }[];
   const meta = (await pdf.getMetadata()).info as { Title?: string; Author?: string };
   const [, , width, height] = page.view;
   const out = {
     pages: pdf.numPages,
     text,
+    origins,
     width,
     height,
     links: annots.filter((a) => a.subtype === "Link").map((a) => ({ url: a.url ?? "", rect: a.rect })),
@@ -35,6 +37,11 @@ async function parse(buf: Buffer): Promise<Parsed> {
 }
 
 const squash = (s: string) => s.replace(/\s+/g, "");
+/** Every text item starts on the page (pdfjs also extracts text that lies outside it). */
+function expectTextOnPage(p: Parsed) {
+  expect(p.origins.length).toBeGreaterThan(0);
+  for (const [x, y] of p.origins) expect(x >= 0 && x <= p.width && y >= 0 && y <= p.height, `text at ${x},${y}`).toBe(true);
+}
 const flat = (t: TreeNode): TreeNode[] => [t, ...t.children.flatMap(flat)];
 
 function build(outline: string, edit?: (doc: Y.Doc, t: TreeNode) => void): TreeNode {
@@ -81,6 +88,31 @@ describe("pdfLayout", () => {
       }
   });
 
+  it.each(LAYOUT_KINDS)("never overlaps boxes in the %s layout with long labels at every depth", (kind: LayoutKind) => {
+    const tree = build(SAMPLE, (doc, t) => {
+      updateNode(doc, t.id, { text: LONG });
+      addChild(doc, t.id, LONG);
+      addChild(doc, t.children[1].id, LONG);
+      addChild(doc, t.children[0].children[0].id, LONG);
+      if (kind === "both" || kind === "radial") updateNode(doc, t.id, { layout: kind });
+      else for (const c of t.children) updateNode(doc, c.id, { layout: kind });
+    });
+    const lay = pdfLayout(tree);
+    expect(lay.nodes).toHaveLength(flat(tree).length);
+    for (let i = 0; i < lay.nodes.length; i++)
+      for (let j = i + 1; j < lay.nodes.length; j++) {
+        const a = lay.nodes[i].rect;
+        const b = lay.nodes[j].rect;
+        const overlap = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+        expect(overlap, `${kind}: ${lay.nodes[i].text.slice(0, 20)} / ${lay.nodes[j].text.slice(0, 20)}`).toBe(false);
+      }
+  });
+
+  it("uses the screen's whitespace rule (tabs and runs of spaces become one space)", () => {
+    const tree = build("- 루트", (doc, t) => addChild(doc, t.id, "앞\t\t뒤   끝"));
+    expect(pdfLayout(tree).nodes.map((n) => n.text)).toContain("앞 뒤 끝");
+  });
+
   it("expands collapsed branches", () => {
     const tree = build(SAMPLE, (doc, t) => updateNode(doc, t.children[0].id, { collapsed: true }));
     const lay = pdfLayout(tree);
@@ -96,6 +128,7 @@ describe("mapToPdf", () => {
     const p = await parse(buf);
     expect(p.pages).toBe(1);
     for (const n of flat(tree)) expect(squash(p.text), n.text).toContain(squash(n.text));
+    expectTextOnPage(p);
     const lay = pdfLayout(tree);
     expect(p.width).toBeCloseTo(lay.page.width, 1);
     expect(p.height).toBeCloseTo(lay.page.height, 1);
@@ -148,10 +181,18 @@ describe("mapToPdf", () => {
     expect(Math.max(p.width, p.height)).toBeLessThanOrEqual(MAX_PAGE_SIDE + 0.5);
     expect(p.height).toBeCloseTo(MAX_PAGE_SIDE, 0);
     for (const n of flat(tree)) expect(squash(p.text)).toContain(squash(n.text));
+    expectTextOnPage(p);
     expect(p.links).toHaveLength(1);
     const [x1, y1, x2, y2] = p.links[0].rect;
     for (const v of [x1, x2]) expect(v >= 0 && v <= p.width, `x ${v}`).toBe(true);
     for (const v of [y1, y2]) expect(v >= 0 && v <= p.height, `y ${v}`).toBe(true);
+    // the link covers its (scaled) node box
+    const node = lay.nodes.find((n) => n.link)!;
+    const s = lay.page.scale;
+    expect(Math.abs(x2 - x1)).toBeCloseTo(node.rect.w * s, 1);
+    expect(Math.abs(y2 - y1)).toBeCloseTo(node.rect.h * s, 1);
+    expect(Math.min(x1, x2)).toBeCloseTo((node.rect.x - lay.bounds.x + 48) * s, 1);
+    expect(Math.min(y1, y2)).toBeCloseTo(p.height - (node.rect.y - lay.bounds.y + 48 + node.rect.h) * s, 1);
   });
 
   it("exports a 300+ node mixed-layout map quickly", async () => {
