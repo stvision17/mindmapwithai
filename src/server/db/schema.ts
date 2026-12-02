@@ -3,7 +3,7 @@ import {
   primaryKey, unique, index, uniqueIndex,
 } from "drizzle-orm/pg-core";
 
-import type { MeetingReport, ReviewItem } from "@/server/meetings/types";
+import type { MeetingReport, ReviewItem, ScheduleCandidate } from "@/server/meetings/types";
 
 const bytea = customType<{ data: Buffer; driverData: Buffer | Uint8Array }>({
   dataType: () => "bytea",
@@ -253,6 +253,8 @@ export const meetingReport = pgTable("meeting_report", {
   interim: jsonb("interim").$type<MeetingReport>(),
   final: jsonb("final").$type<MeetingReport>(),
   review: jsonb("review").$type<ReviewItem[]>().default([]).notNull(),
+  /** Schedule candidates of the final pass (일정 검토); an approved one became a schedule_item. */
+  schedules: jsonb("schedules").$type<ScheduleCandidate[]>().default([]).notNull(),
   /** Transcript time (ms from meeting start) the last interim report and map refresh covered. */
   interimThroughMs: integer("interim_through_ms").default(0).notNull(),
   /** Hash of the final transcript the final report was made from (a re-run with the same text is skipped). */

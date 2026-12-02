@@ -6,7 +6,7 @@ import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { MeetingEvent } from "@/server/meetings/events";
-import type { MeetingReport, ReviewItem } from "@/server/meetings/types";
+import type { MeetingReport, ReviewItem, ScheduleCandidate } from "@/server/meetings/types";
 import {
   applyTranscriptEvent,
   canRequestTranscription,
@@ -20,6 +20,7 @@ import { StatusBadge } from "./StatusBadge";
 import { LiveTranscript } from "./LiveTranscript";
 import { ReportPanel } from "./ReportPanel";
 import { ReviewList } from "./ReviewList";
+import { ScheduleReview } from "./ScheduleReview";
 import { SpeakerNamer } from "./SpeakerNamer";
 import { UploadPanel } from "./UploadPanel";
 import type { UploadLimits } from "@/lib/meetings/limits";
@@ -44,8 +45,9 @@ export type MeetingDetailDto = {
   };
   attendees: { id: string; name: string; userId: string | null }[];
   access: "manage" | "view";
-  report: { interim: MeetingReport | null; final: MeetingReport | null; review: ReviewItem[] } | null;
+  report: { interim: MeetingReport | null; final: MeetingReport | null; review: ReviewItem[]; schedules: ScheduleCandidate[] } | null;
   segments: SegmentDto[];
+  canAddSchedule: boolean;
 };
 
 function useWide(query = "(min-width: 1024px)"): boolean {
@@ -207,6 +209,16 @@ export function MeetingView({
       )}
       {detail.report?.review && detail.report.review.length > 0 && (
         <ReviewList<MeetingDetailDto> meetingId={id} items={detail.report.review} canEdit={manage} onDetail={applyDetail} />
+      )}
+      {detail.report?.schedules && detail.report.schedules.length > 0 && (
+        <ScheduleReview<MeetingDetailDto>
+          meetingId={id}
+          meetingTitle={m.title}
+          items={detail.report.schedules}
+          canEdit={manage}
+          canAdd={detail.canAddSchedule}
+          onDetail={applyDetail}
+        />
       )}
     </div>
   );

@@ -1,0 +1,1 @@
+ALTER TABLE "meeting_report" ADD COLUMN "schedules" jsonb DEFAULT '[]'::jsonb NOT NULL;

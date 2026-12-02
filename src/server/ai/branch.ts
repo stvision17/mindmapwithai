@@ -121,6 +121,9 @@ const MEETING_RULES = [
 const MEETING_REVIEW_RULES = [
   "Review the transcript lines: `fix` for a sentence that was clearly misheard (suggestion = the corrected words), `flag` for something to check (a word that looks misheard, a contradiction, a number to confirm). Each item names its line number; its original must quote words of that line exactly. Give a short reason.",
 ];
+const MEETING_SCHEDULE_RULES = [
+  "List schedules: promises, deadlines and next meetings with a definite date, and todos with a definite due date, as one list. Resolve relative dates against the meeting date; skip vague ones (곧, 다음에). assignee only when it is one of the attendees. line = the transcript line.",
+];
 const MEETING_MAP_RULES = [
   "Grow the meeting mind map with delta. Each map line is `[id] (ai|사람) text`, indented by depth. Add new branches under the best existing branch (add.parent = an existing id or the ref of an earlier add; lines = the first and last transcript line numbers the branch covers).",
   "Propose rewrites, removes and flags only for (ai) lines; (사람) lines are fixed. `seen` is the text exactly as shown. Never move branches.",
@@ -168,7 +171,7 @@ export const SYSTEM_PROMPTS: Record<BranchFeature, string> = {
     DATA_RULE,
   ].join("\n"),
   meeting_interim: [...MEETING_RULES, ...MEETING_MAP_RULES].join("\n"),
-  meeting_final: [...MEETING_RULES, ...MEETING_REVIEW_RULES, ...MEETING_MAP_RULES].join("\n"),
+  meeting_final: [...MEETING_RULES, ...MEETING_REVIEW_RULES, ...MEETING_MAP_RULES, ...MEETING_SCHEDULE_RULES].join("\n"),
 };
 
 /**
