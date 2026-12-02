@@ -53,6 +53,11 @@ export interface Runtime {
    * `renameSpeakersInMap` (map-writer.ts, server.ts graph only: carry-in d); unset = no map rename.
    */
   onSpeakersNamed?: (meetingId: string) => void;
+  /**
+   * Called by the material routes after a material was added or removed. server.ts sets it (meetings on only) to
+   * `meetingAudio.refreshHotwords`: a recording's live STT session is swapped for the new hotwords.
+   */
+  onMaterialsChanged?: (meetingId: string) => void;
   /** The final-pass queue, set by server.ts when meetings are on (shutdown stops it). */
   meetingQueue?: { kick(meetingId?: string): void; stop(): Promise<void> } | null;
   /** The mail worker (src/server/mail/worker.ts), set by server.ts when mail is configured (shutdown stops it). */

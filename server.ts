@@ -74,6 +74,9 @@ app.prepare().then(() => {
     },
   });
   if (runtime.meetingQueue) runtime.onRecordingFinished = runtime.meetingQueue.kick;
+  // materials added / removed → a recording's live STT session is swapped for the new hotwords (no audio lost)
+  runtime.onMaterialsChanged = (id) =>
+    void runtime.meetingAudio?.refreshHotwords(id).catch((e) => console.error(`[meetings] ${id} hotwords not refreshed`, e));
   // speaker names → `화자n` in meeting-ai nodes (no AI call); the map write stays in this module graph (carry-in d)
   if (mapWrites) {
     runtime.onSpeakersNamed = (id) => {
