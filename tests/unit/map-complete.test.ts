@@ -173,6 +173,22 @@ describe("applyMapCompletion", () => {
     expect(again.reordered).toBe(0);
   });
 
+  it("reorder ids may name addCategory refs created in the same run", () => {
+    const { doc, rootId, add, childrenOf } = setup();
+    const a = add(rootId, "가");
+    const b = add(rootId, "나");
+    const r = applyMapCompletion(
+      doc,
+      ops({ addCategory: [{ ref: "c1", parent: rootId, text: "분류" }], reorder: [{ parent: rootId, ids: ["c1", b] }] }),
+      { commented: new Set() },
+    );
+    expect(r).toMatchObject({ categories: 1, reordered: 1, dropped: [] });
+    const kids = childrenOf(rootId);
+    expect(kids).toHaveLength(3);
+    expect(kids.slice(1)).toEqual([b, a]);
+    expect(kids[0]).not.toBe("c1");
+  });
+
   it("caps", () => {
     const { doc, rootId, childrenOf } = setup();
     const many = Array.from({ length: COMPLETE_MAX_CATEGORIES + 1 }, (_, i) => ({ ref: `c${i}`, parent: rootId, text: `분류 ${i}` }));
