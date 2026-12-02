@@ -65,7 +65,8 @@ const spanOf = (v: unknown): Span | null => {
  *   (`o.commented`) is `has-comments` (R3: comments never move, so a version restore undoes everything); one whose
  *   absorb node carries content the outline never showed (a note, a link, an image, a check state) is `has-content`
  *   (nothing is carried over, so nothing hidden is deleted);
- * - a merge absorb or rename target edited after `o.readAt` (the outline the model saw was read then) is `stale`;
+ * - a merge absorb or rename target edited after `o.readAt` (the outline the model saw was read then) is `stale`; a
+ *   merge whose keep was edited after it is applied without its `text` (noted as op `merge-text`, `stale`);
  * - past COMPLETE_MAX_OPS applied ops (each absorbed node counts as one), or COMPLETE_MAX_CATEGORIES categories,
  *   `cap`; a full map, `map-full`.
  * A merge moves the absorb nodes' children under keep (their order, after keep's children), deletes the absorb nodes,
@@ -293,7 +294,11 @@ export function applyMapCompletion(doc: Y.Doc, ops: CompleteOps, o: { commented:
           nodes.delete(ab);
           absorbed.add(ab);
         }
-        if (typeof text === "string" && text !== keepNode.get("text")) setText(keepNode, text);
+        if (typeof text === "string" && text !== keepNode.get("text")) {
+          // a person retyped keep during the call: their text stays (the merge itself goes ahead)
+          if (editedSinceRead(keepNode)) drop("merge-text", keep, "stale");
+          else setText(keepNode, text);
+        }
         if (spans.length) {
           const union = { startMs: Math.min(...spans.map((s) => s.startMs)), endMs: Math.max(...spans.map((s) => s.endMs)) };
           const cur = spanOf(keepNode.get(SPAN_KEY));

@@ -38,7 +38,8 @@ function shiftYears(day: string, years: number): string {
 /**
  * One part's wire schedules as candidates. `line` is 1-based within `part` (a bad line drops the item); the dates must
  * be real days inside [meetingDay − 1 year, meetingDay + 2 years] (a bad `startDate` drops the item; a bad `endDate`,
- * or one before the start, becomes the start); an assignee that is not exactly an attendee's name is cleared.
+ * or one before the start, becomes the start); an assignee that is not exactly an attendee's name is cleared. A date
+ * followed by a time (`2026-12-08T14:00`, `2026-12-08 14:00`: real-model answers) counts as its date part.
  */
 export function cleanScheduleCandidates(
   wire: WireSchedule[],
@@ -48,8 +49,10 @@ export function cleanScheduleCandidates(
   const min = shiftYears(o.meetingDay, -1);
   const max = shiftYears(o.meetingDay, 2);
   const inRange = (d: unknown): d is string => isRealDay(d) && d >= min && d <= max;
+  const dayOf = (d: unknown) => (typeof d === "string" ? (/^(\d{4}-\d{2}-\d{2})[T ]\d{1,2}:\d{2}/.exec(d)?.[1] ?? d) : d);
   const out: ScheduleCandidate[] = [];
-  for (const w of wire) {
+  for (const raw of wire) {
+    const w = { ...raw, startDate: dayOf(raw.startDate) as string, endDate: dayOf(raw.endDate) as string | undefined };
     if (!Number.isInteger(w.line) || w.line < 1 || w.line > part.length) continue;
     if (!inRange(w.startDate)) continue;
     const title = cut(w.title, 120);

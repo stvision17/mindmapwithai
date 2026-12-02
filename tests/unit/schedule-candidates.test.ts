@@ -17,6 +17,20 @@ describe("cleanScheduleCandidates", () => {
     expect(c.id).toBeTruthy();
   });
 
+  it("a date with a time after it (T or a space) keeps the date part; other junk is still dropped", () => {
+    const wire = [
+      { title: "T", startDate: "2026-12-08T14:00", endDate: "2026-12-09T09:30:00", line: 1 },
+      { title: "space", startDate: "2026-12-08 14:00", line: 1 },
+      { title: "junk", startDate: "2026-12-08x", line: 1 },
+      { title: "no time", startDate: "2026-12-08T", line: 1 },
+    ];
+    const out = cleanScheduleCandidates(wire, part, o);
+    expect(out.map((c) => [c.title, c.startDate, c.endDate])).toEqual([
+      ["T", "2026-12-08", "2026-12-09"],
+      ["space", "2026-12-08", "2026-12-08"],
+    ]);
+  });
+
   it("drops bad dates, out-of-range dates and bad lines", () => {
     const wire = ["2026-13-01", "다음 주", "2024-12-01", "2029-01-01"].map((startDate) => ({ title: "x", startDate, line: 1 }));
     wire.push({ title: "line 0", startDate: "2026-12-08", line: 0 }, { title: "line 3", startDate: "2026-12-08", line: 3 });
