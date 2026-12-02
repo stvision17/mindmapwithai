@@ -18,15 +18,21 @@ const MAX_MAP_TITLE = 200;
 export const meetingMapTitle = (title: string) =>
   `회의: ${title}`.replace(/\s+/g, " ").trim().slice(0, MAX_MAP_TITLE).trim();
 
-/** The meeting's map row (soft-deleted ones included); null when the meeting has no map or it is gone. */
-export async function meetingMapRow(db: DB, meetingId: string): Promise<{ id: string; deletedAt: Date | null } | null> {
+/**
+ * The meeting's map row (soft-deleted ones included); null when the meeting has no map or it is gone. `otherProject`:
+ * the map was moved to another project than the meeting's.
+ */
+export async function meetingMapRow(
+  db: DB,
+  meetingId: string,
+): Promise<{ id: string; deletedAt: Date | null; otherProject: boolean } | null> {
   const [r] = await db
-    .select({ id: map.id, deletedAt: map.deletedAt })
+    .select({ id: map.id, deletedAt: map.deletedAt, mapProject: map.projectId, meetingProject: meeting.projectId })
     .from(meeting)
     .innerJoin(map, eq(map.id, meeting.mapId))
     .where(eq(meeting.id, meetingId))
     .limit(1);
-  return r ?? null;
+  return r ? { id: r.id, deletedAt: r.deletedAt, otherProject: r.mapProject !== r.meetingProject } : null;
 }
 
 /**

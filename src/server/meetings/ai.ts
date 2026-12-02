@@ -21,7 +21,7 @@ import { INTERIM_MATERIAL_CHARS, materialsForPrompt, materialsHash, NO_MATERIALS
 import { meetingSettings, REPORT_LIMIT_MESSAGE, type Meeting } from "./service";
 import { attendeeNames, mmss, renameSpeakersInReport, speakerLabel } from "./speakers";
 import type { DeltaResult, MeetingReport, ReviewItem, ScheduleCandidate, TermChange, TermReviewItem } from "./types";
-import { countTerm, mergeReviewItems, mergeTermItems, replaceTerm } from "./review-merge";
+import { countTerm, mergeReviewItems, mergeTermItems, replaceTerm, termsInNewReport } from "./review-merge";
 import { cleanScheduleCandidates, mergeScheduleCandidates, meetingDayOf } from "./schedule-review";
 
 /**
@@ -73,6 +73,8 @@ const MAX_REVIEW_ITEMS = 100;
 const MAX_SCHEDULES = 30;
 const MAX_TERMS = 30;
 const MAX_TERM_CHARS = 100;
+/** A one-character `from` would change far too much (every 대, every A). */
+const MIN_TERM_CHARS = 2;
 /** Materials in the final (1단계) prompt: at most this many characters. */
 export const FINAL_MATERIAL_CHARS = 20_000;
 const MAX_REASON = 200;
@@ -398,7 +400,8 @@ function reviewItems(w: z.infer<typeof WireReview>, part: Seg[]): ReviewItem[] {
 }
 
 /**
- * Term items of one part: `from` must be in some segment of the part, differ from `to`, and both are at most
+ * Term items of one part: `from` (at least MIN_TERM_CHARS) must have a place to change in some segment of the part
+ * (countTerm: not only inside an existing `to`, whole words for Latin terms), differ from `to`, and both are at most
  * MAX_TERM_CHARS. `seen` (the `from`s already taken, across parts) drops duplicates.
  */
 function termItems(w: z.infer<typeof WireTerms>, part: Seg[], seen: Set<string>): TermReviewItem[] {
@@ -406,8 +409,8 @@ function termItems(w: z.infer<typeof WireTerms>, part: Seg[], seen: Set<string>)
   for (const t of w) {
     const from = t.from.trim();
     const to = t.to.trim();
-    if (!from || !to || from === to || from.length > MAX_TERM_CHARS || to.length > MAX_TERM_CHARS || seen.has(from)) continue;
-    if (!part.some((g) => g.text.includes(from))) continue;
+    if (from.length < MIN_TERM_CHARS || !to || from === to || from.length > MAX_TERM_CHARS || to.length > MAX_TERM_CHARS || seen.has(from)) continue;
+    if (!part.some((g) => countTerm(g.text, from, to) > 0)) continue;
     seen.add(from);
     out.push({ id: crypto.randomUUID(), from, to, reason: cut(t.reason, MAX_REASON), state: "open" });
   }
@@ -446,9 +449,10 @@ function carryTerms(terms: TermReviewItem[], segs: Seg[], texts: Map<string, str
  * segments were replaced: each item follows its seq to the new segment id; an accepted fix is applied again to the
  * new (raw) text (any kind: a fix, or a 🔴 or 🔵 the user edited by hand); an item whose words are no longer in its
  * segment is dropped.
- * Call it only when the segments were replaced by raw STT text (a real re-STT), at most once per replacement: applying
- * a suggestion that contains its original (대시 → 대시보드) to text that already holds it would apply it twice. A run that
- * keeps the stored segments (a materials-only re-run) must not call it.
+ * generateFinalReport calls it on every run that follows an STT (it cannot tell a re-STT whose text came out the same
+ * from no re-STT at all). Over text the edits are already in it changes nothing: a suggestion already present (also as
+ * a later 🟣 term changed it) is not applied again (대시 → 대시보드 over 대시보드), and a term applies only where `from`
+ * is still found. Task 7's 「자료로 다시 정리」 runs on the stored segments with no STT and does not call it (R-a).
  * Then each accepted 🟣 term is applied again (carryTerms), after the review items (R1). The review, the terms and the
  * segments are read and written under the report row lock, so an accept landing meanwhile is neither lost nor doubled.
  */
@@ -458,16 +462,22 @@ export async function carryReview(db: DB, meetingId: string): Promise<void> {
     if (!rep || (!rep.review.length && !rep.termReview.some((t) => t.state === "accepted"))) return;
     const segs = await finalSegments(tx as unknown as DB, meetingId);
     const texts = new Map<string, string>();
-    const kept = carryItems(rep.review, segs, texts);
+    const kept = carryItems(rep.review, rep.termReview, segs, texts);
     const terms = carryTerms(rep.termReview, segs, texts);
     for (const [id, text] of texts) await tx.update(meetingSegment).set({ text }).where(eq(meetingSegment.id, id));
     await tx.update(meetingReport).set({ review: kept, termReview: terms }).where(eq(meetingReport.meetingId, meetingId));
   });
 }
 
-/** The review items over new segments (see carryReview); `texts` (segment id → text) receives the re-applied fixes. */
-function carryItems(review: ReviewItem[], segs: Seg[], texts: Map<string, string>): ReviewItem[] {
+/**
+ * The review items over new segments (see carryReview); `texts` (segment id → text) receives the re-applied fixes. An
+ * accepted fix whose words a later accepted 🟣 term changed is kept as it is.
+ */
+function carryItems(review: ReviewItem[], terms: TermReviewItem[], segs: Seg[], texts: Map<string, string>): ReviewItem[] {
   const bySeq = new Map(segs.map((g) => [g.seq, g]));
+  const accepted = terms.filter((t) => t.state === "accepted");
+  // a suggestion as accepted 🟣 terms later changed it (대쉬보드 → 대시보드 inside an accepted 🔵's words)
+  const termed = (words: string) => accepted.reduce((w, t) => replaceTerm(w, t.from, t.to), words);
   const kept: ReviewItem[] = [];
   for (const item of review) {
     const seg = typeof item.seq === "number" ? bySeq.get(item.seq) : undefined;
@@ -476,8 +486,8 @@ function carryItems(review: ReviewItem[], segs: Seg[], texts: Map<string, string
     if (item.state === "accepted" && item.suggestion) {
       const suggestion = item.suggestion;
       // already holding the suggestion (대시 → 대시보드 over 대시보드): never replace again
-      if (text.includes(suggestion)) {
-        /* applied already */
+      if (text.includes(suggestion) || text.includes(termed(suggestion))) {
+        /* applied already (a later 🟣 term may have changed its words: it stays accepted) */
       } else if (text.includes(item.original)) texts.set(seg.id, text.replace(item.original, () => suggestion));
       else continue;
     } else if (!text.includes(item.original)) continue;
@@ -526,7 +536,8 @@ export async function generateFinalReport(deps: MeetingAiDeps, meetingId: string
     await saveFinal(db, meetingId, EMPTY_REPORT, [], hash, undefined, { materialsHash: mHash });
     return;
   }
-  // a re-STT replaced the segments (raw text): the review follows them now, once, before any bound or failure path
+  // a re-STT may have replaced the segments (raw text; the same text as before when only the materials changed): the
+  // review follows them now, once, before any bound or failure path (a no-op over segments that kept their edits)
   if (rep) {
     await carryReview(db, meetingId);
     segs = await finalSegments(db, meetingId);
@@ -682,10 +693,12 @@ async function runFinal(
   // read, merge and write under the row lock: an approve or accept landing in between is not reset to open
   await db.transaction(async (tx) => {
     const [cur] = await tx.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1).for("update");
+    // accepted terms (also ones accepted while this pass ran) hold in the new report too
+    const fixed = termsInNewReport(report, mergeTermItems(cur?.termReview ?? [], terms, MAX_TERMS));
     await saveFinal(
-      tx as unknown as DB, meetingId, report, mergeReviewItems(cur?.review ?? [], review, MAX_REVIEW_ITEMS), hashes.hash,
+      tx as unknown as DB, meetingId, fixed.report, mergeReviewItems(cur?.review ?? [], review, MAX_REVIEW_ITEMS), hashes.hash,
       mergeScheduleCandidates(cur?.schedules ?? [], schedules, MAX_SCHEDULES),
-      { terms: mergeTermItems(cur?.termReview ?? [], terms, MAX_TERMS), materialsHash: hashes.materials },
+      { terms: fixed.terms, materialsHash: hashes.materials },
     );
   });
   // the model-made report is saved: mail the creator (best-effort, never throws; keyed by the run count)

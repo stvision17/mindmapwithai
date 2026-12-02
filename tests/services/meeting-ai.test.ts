@@ -848,7 +848,7 @@ describe("meeting AI: the meeting map", () => {
     expect(ev.some((e) => e.type === "status" && e.mapId === mapId)).toBe(true);
     // a second call returns the same map
     expect(await ensureMeetingMap(db, id)).toBe(mapId);
-    expect(await meetingMapRow(db, id)).toEqual({ id: mapId, deletedAt: null });
+    expect(await meetingMapRow(db, id)).toEqual({ id: mapId, deletedAt: null, otherProject: false });
 
     // a 200-character title is cut to 200
     const long = await newMeeting();

@@ -15,12 +15,13 @@ import { ensureMeetingMap } from "@/server/meetings/map";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import { applyReview, applyTerm } from "@/server/meetings/review";
 import { getMeetingDetail } from "@/server/meetings/service";
-import { mergeTermItems } from "@/server/meetings/review-merge";
+import { countTerm, mergeTermItems, replaceTerm } from "@/server/meetings/review-merge";
 import type { TermChange, TermReviewItem } from "@/server/meetings/types";
 import { createTestDb } from "../helpers/testDb";
 import { TEST_SECRET, startCollab, waitFor, type CollabTestEnv } from "../helpers/collab";
 import { signCollabToken } from "@/server/collab/auth";
-import { finals, meetingFixture, newMeeting, reportOf, scripted, setFinals } from "../helpers/meetings";
+import { blocking, finals, meetingFixture, newMeeting, reportOf, scripted, setFinals } from "../helpers/meetings";
+import { createProjectFor } from "../helpers/fixtures";
 
 // the runtime: its event bus (the collab server listens on it), the db for the route, and the map hook under test
 const hoisted = vi.hoisted(() => ({ user: null as unknown, rt: {} as Record<string, unknown> }));
@@ -204,7 +205,7 @@ describe("🟣 term review: accept, edit, skip, revert", () => {
     expect(after.report?.termReview[0]).not.toHaveProperty("applied");
   });
 
-  it("revert restores only untouched places", async () => {
+  it("revert restores only untouched places; a later review fix on a place blocks it until undone (M1)", async () => {
     const { id, item } = await seeded(["대쉬보드 첫 줄", "새 대쉬보드"], answer({
       summary: ["대쉬보드 검토"],
       review: [{ kind: "fix", line: 2, original: "새", suggestion: "헌", reason: "r" }],
@@ -222,9 +223,16 @@ describe("🟣 term review: accept, edit, skip, revert", () => {
     const [fix] = (await reportOf(db, id)).review;
     await applyReview(db, owner, id, fix.id, "accept");
     expect(await texts(id)).toEqual(["대시보드 첫 줄", "헌 대시보드"]);
+    // the later fix changed a place this term changed: refused, nothing changes
+    await expect(applyTerm(db, owner, id, item.id, "revert")).rejects.toMatchObject({
+      code: "CONFLICT", message: "나중에 바꾼 ‘새 → 헌’ 항목을 먼저 되돌려 주세요",
+    });
+    expect(await texts(id)).toEqual(["대시보드 첫 줄", "헌 대시보드"]);
+    expect((await terms(id))[0].state).toBe("accepted");
+    await applyReview(db, owner, id, fix.id, "revert");
 
     await applyTerm(db, owner, id, item.id, "revert");
-    expect(await texts(id)).toEqual(["대쉬보드 첫 줄", "헌 대시보드"]);
+    expect(await texts(id)).toEqual(["대쉬보드 첫 줄", "새 대쉬보드"]);
     expect((await reportOf(db, id)).final?.summary).toEqual(["대쉬보드 검토"]);
     expect((await rawNode(mapId, aiNode)).get("text")).toBe("대쉬보드 정리");
     expect((await rawNode(mapId, humanNode)).get("text")).toBe("사람이 고친 대시보드");
@@ -408,5 +416,100 @@ describe("🟣 term review route", () => {
   it("the route is 404 when meetings are disabled", async () => {
     delete process.env.MEETINGS_ENABLED;
     expect((await post("m1", "t1", { action: "accept" })).status).toBe(404);
+  });
+});
+
+describe("🟣 term review: fix round 1", () => {
+  const KPI = { from: "케이피아이", to: "KPI", reason: "약어" };
+
+  it("two terms in one place: the earlier revert is refused until the later one is undone (M1)", async () => {
+    const id = await newMeeting(db, owner, projectId, { status: "done" });
+    await setFinals(db, id, [[0, 4_000, "대쉬보드에서 케이피아이 확인", 0]]);
+    await generateFinalReport(deps(scripted(() => answer({ summary: ["대쉬보드와 케이피아이"], terms: [TERM, KPI] })).client), id);
+    const [a, b] = await terms(id);
+    await applyTerm(db, owner, id, a.id, "accept");
+    await applyTerm(db, owner, id, b.id, "accept");
+    expect(await texts(id)).toEqual(["대시보드에서 KPI 확인"]);
+    expect((await reportOf(db, id)).final?.summary).toEqual(["대시보드와 KPI"]);
+    await expect(applyTerm(db, owner, id, a.id, "revert")).rejects.toMatchObject({
+      code: "CONFLICT", message: "나중에 바꾼 ‘케이피아이 → KPI’ 항목을 먼저 되돌려 주세요",
+    });
+    expect(await texts(id)).toEqual(["대시보드에서 KPI 확인"]);
+    await applyTerm(db, owner, id, b.id, "revert");
+    await applyTerm(db, owner, id, a.id, "revert");
+    expect(await texts(id)).toEqual(["대쉬보드에서 케이피아이 확인"]);
+    expect((await reportOf(db, id)).final?.summary).toEqual(["대쉬보드와 케이피아이"]);
+  });
+
+  it("a meeting map moved to another project is not touched (M2)", async () => {
+    const { id, item } = await seeded(["대쉬보드 첫 줄"]);
+    const mapId = (await ensureMeetingMap(db, id))!;
+    const node = await addAs(mapId, MEETING_AI_USER_ID, "대쉬보드 정리");
+    const other = await createProjectFor(db, owner.id, "Other");
+    await db.update(map).set({ projectId: other.id }).where(eq(map.id, mapId));
+    await applyTerm(db, owner, id, item.id, "accept");
+    expect(await texts(id)).toEqual(["대시보드 첫 줄"]);
+    expect(mapCalls.apply).toBe(1);
+    expect((await rawNode(mapId, node)).get("text")).toBe("대쉬보드 정리");
+    expect((await terms(id))[0].applied?.nodes).toEqual([]);
+  });
+
+  it("a term accepted while a final pass runs holds in the new report (S1)", async () => {
+    const { id, item } = await seeded(["대쉬보드를 봅시다"], answer({ summary: ["대쉬보드 검토"] }));
+    await setFinals(db, id, [[0, 4_000, "대쉬보드를 다시 봅시다", 0]]);
+    const ai = blocking(() => answer({ summary: ["대쉬보드 새 요약"] }));
+    const run = generateFinalReport(deps(ai.client), id);
+    await ai.started;
+    await applyTerm(db, owner, id, item.id, "accept");
+    ai.release();
+    await run;
+    const rep = await reportOf(db, id);
+    expect(rep.final?.summary).toEqual(["대시보드 새 요약"]);
+    expect(rep.termReview).toHaveLength(1);
+    expect(rep.termReview[0]).toMatchObject({ state: "accepted" });
+    expect(rep.termReview[0].applied?.report).toEqual([{ key: "summary.0", before: "대쉬보드 새 요약", after: "대시보드 새 요약" }]);
+    await applyTerm(db, owner, id, item.id, "revert");
+    expect((await reportOf(db, id)).final?.summary).toEqual(["대쉬보드 새 요약"]);
+    expect(await texts(id)).toEqual(["대쉬보드를 다시 봅시다"]);
+  });
+
+  it("from guards: one character is dropped; a Latin term matches whole words only (S2)", async () => {
+    expect(countTerm("APP AP 3AP AP-x", "AP", "API")).toBe(2);
+    expect(replaceTerm("APP AP 3AP AP-x", "AP", "API")).toBe("APP API 3AP API-x");
+    expect(replaceTerm("대시보드 대시", "대시", "대시보드")).toBe("대시보드 대시보드");
+    const { id } = await seeded(["APP와 AP 그리고 대 하나"], answer({
+      terms: [{ from: "대", to: "대시", reason: "r" }, { from: "PP", to: "QQ", reason: "r" }, { from: "AP", to: "API", reason: "r" }],
+    }));
+    const items = await terms(id);
+    expect(items.map((t) => t.from)).toEqual(["AP"]);
+    await applyTerm(db, owner, id, items[0].id, "accept");
+    expect(await texts(id)).toEqual(["APP와 API 그리고 대 하나"]);
+  });
+
+  it("a re-STT with the same text and changed materials still carries the edits", async () => {
+    const { id, item } = await seeded(["대쉬보드를 봅시다"]);
+    await applyTerm(db, owner, id, item.id, "accept");
+    await db.insert(meetingMaterial).values({ meetingId: id, name: "자료.md", format: "md", markdown: "대시보드" });
+    await setFinals(db, id, [[0, 4_000, "대쉬보드를 봅시다", 0]]);
+    const ai = scripted(() => answer());
+    await generateFinalReport(deps(ai.client), id);
+    expect(ai.calls).toHaveLength(1);
+    expect(await texts(id)).toEqual(["대시보드를 봅시다"]);
+    expect((await terms(id))).toHaveLength(1);
+  });
+
+  it("an accepted fix whose words a later term changed stays accepted over a run on the edited text (S5)", async () => {
+    const { id, item } = await seeded(["새 보드 확인 대쉬보드"], answer({
+      review: [{ kind: "fix", line: 1, original: "새 보드", suggestion: "대쉬보드", reason: "r" }],
+    }));
+    const [fix] = (await reportOf(db, id)).review;
+    await applyReview(db, owner, id, fix.id, "accept");
+    await applyTerm(db, owner, id, item.id, "accept");
+    expect(await texts(id)).toEqual(["대시보드 확인 대시보드"]);
+    // a run over the stored, edited segments (boot requeue): nothing is re-applied, nothing is dropped
+    await generateFinalReport(deps(scripted(() => answer()).client), id);
+    expect(await texts(id)).toEqual(["대시보드 확인 대시보드"]);
+    const review = (await reportOf(db, id)).review;
+    expect(review.find((r) => r.id === fix.id)).toMatchObject({ state: "accepted", suggestion: "대쉬보드" });
   });
 });
