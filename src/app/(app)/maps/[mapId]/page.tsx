@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
 import { can } from "@/server/authz/permissions";
+import { getFeatures } from "@/server/authz/features";
 import { getMapSummary } from "@/server/services/maps";
 import { isMapId } from "@/server/uploads/images";
 import { MapEditor } from "@/components/mindmap/MapEditor";
@@ -25,6 +26,7 @@ export default async function MapPage({ params }: PageProps<"/maps/[mapId]">) {
   const { mapId } = await params;
   const { me, m } = await load(mapId);
   if (!m) return <NoAccess />;
+  const { ai, search, meeting } = await getFeatures(getRuntime().db, me.id);
   return (
     <MapEditor
       key={mapId}
@@ -36,6 +38,7 @@ export default async function MapPage({ params }: PageProps<"/maps/[mapId]">) {
       me={{ id: me.id, nickname: me.nickname, username: me.username }}
       canModerate={m.access.isAdmin || m.access.projectRole === "owner"}
       isAdmin={me.role === "admin"}
+      features={{ ai, search, meeting }}
     />
   );
 }

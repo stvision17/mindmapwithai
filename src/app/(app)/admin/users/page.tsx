@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Input, Select } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import { adminRowControls, type FeatureBundle, type Features } from "@/lib/features";
 
 interface Row {
   id: string;
@@ -13,13 +15,38 @@ interface Row {
   status: string;
   role: string | null;
   banned: boolean | null;
+  /** Effective paid bundles (a master reads all on). */
+  features: Features;
+  isMaster: boolean;
 }
+
+const BUNDLES: { key: FeatureBundle; label: string }[] = [
+  { key: "ai", label: "AI 기능" },
+  { key: "search", label: "웹 검색" },
+  { key: "meeting", label: "회의" },
+];
 
 export default function AdminUsersPage() {
   const [rows, setRows] = useState<Row[]>([]);
   const [status, setStatus] = useState("");
   const [query, setQuery] = useState("");
   const [notice, setNotice] = useState("");
+  // A non-master admin may not reset a master's password (the server refuses it too), so that button is hidden.
+  const [viewerIsMaster, setViewerIsMaster] = useState(false);
+  const [saving, setSaving] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/account/features", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((b: { isMaster?: boolean } | null) => {
+        if (alive) setViewerIsMaster(!!b?.isMaster);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     const p = new URLSearchParams();
@@ -44,6 +71,29 @@ export default function AdminUsersPage() {
     else if (action === "reset-password") setNotice(`임시 비밀번호: ${b.tempPassword}`);
     else setNotice("처리했습니다");
     await load();
+  }
+
+  /** One paid-bundle switch: PUT just that key; the row takes the stored switches from the answer. */
+  async function setFeature(r: Row, bundle: FeatureBundle, on: boolean) {
+    const key = `${r.id}:${bundle}`;
+    setSaving(key);
+    try {
+      const res = await fetch(`/api/admin/users/${r.id}/features`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ [bundle]: on }),
+      });
+      const b = (await res.json().catch(() => ({}))) as { features?: Features; message?: string };
+      if (!res.ok || !b.features) return setNotice(b.message ?? "권한을 바꾸지 못했어요");
+      const features = b.features;
+      setRows((rs) => rs.map((x) => (x.id === r.id ? { ...x, features } : x)));
+      const label = BUNDLES.find((x) => x.key === bundle)?.label;
+      setNotice(`${r.username ?? r.nickname}: ${label} ${on ? "켬" : "끔"}`);
+    } catch {
+      setNotice("네트워크 오류로 권한을 바꾸지 못했어요");
+    } finally {
+      setSaving(null);
+    }
   }
 
   return (
@@ -73,52 +123,73 @@ export default function AdminUsersPage() {
         </p>
       )}
       <Card className="overflow-x-auto">
-        <table className="w-full min-w-[36rem] text-left text-sm">
+        <table className="w-full min-w-[56rem] text-left text-sm">
           <thead className="border-b border-border bg-muted/60 text-[0.8125rem] text-muted-foreground">
             <tr>
               <th className="px-4 py-3 font-semibold">아이디</th>
               <th className="px-4 py-3 font-semibold">닉네임</th>
               <th className="px-4 py-3 font-semibold">상태</th>
+              <th className="px-4 py-3 font-semibold">유료 기능</th>
               <th className="px-4 py-3 font-semibold">작업</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {rows.map((r) => (
-              <tr key={r.id} data-testid={`user-row-${r.username}`}>
-                <td className="px-4 py-2 font-medium">
-                  {r.username}
-                  {r.role === "admin" && <Badge tone="primary" className="ml-2">관리자</Badge>}
-                </td>
-                <td className="px-4 py-2">{r.nickname}</td>
-                <td className="px-4 py-2">
-                  <Badge tone={r.banned ? "outline" : r.status === "pending" ? "primary" : "neutral"}>
-                    {r.banned ? "정지" : r.status === "pending" ? "승인 대기" : "활성"}
-                  </Badge>
-                </td>
-                <td className="px-4 py-1.5">
-                  <div className="flex flex-wrap gap-2">
-                    {r.status === "pending" && (
-                      <Button size="sm" onClick={() => act(r.id, "approve")}>
-                        승인
-                      </Button>
+            {rows.map((r) => {
+              const c = adminRowControls(r, viewerIsMaster);
+              return (
+                <tr key={r.id} data-testid={`user-row-${r.username}`}>
+                  <td className="px-4 py-2 font-medium">
+                    {r.username}
+                    {r.role === "admin" && <Badge tone="primary" className="ml-2">관리자</Badge>}
+                    {r.isMaster && <Badge tone="primary" className="ml-2">마스터</Badge>}
+                  </td>
+                  <td className="px-4 py-2">{r.nickname}</td>
+                  <td className="px-4 py-2">
+                    <Badge tone={r.banned ? "outline" : r.status === "pending" ? "primary" : "neutral"}>
+                      {r.banned ? "정지" : r.status === "pending" ? "승인 대기" : "활성"}
+                    </Badge>
+                  </td>
+                  <td className="px-4 py-1">
+                    {c.switches && (
+                      <div role="group" aria-label={`${r.username ?? r.nickname} 유료 기능`} className="flex flex-wrap gap-x-1">
+                        {BUNDLES.map(({ key, label }) => (
+                          <Switch
+                            key={key}
+                            label={label}
+                            checked={c.switchesLocked || !!r.features?.[key]}
+                            disabled={c.switchesLocked || saving === `${r.id}:${key}`}
+                            title={c.switchesLocked ? "마스터는 항상 모든 기능을 써요" : undefined}
+                            onCheckedChange={(on) => void setFeature(r, key, on)}
+                          />
+                        ))}
+                      </div>
                     )}
-                    {r.status === "active" && (
-                      <Button size="sm" variant="outline" onClick={() => act(r.id, "reset-password")}>
-                        비밀번호 초기화
-                      </Button>
-                    )}
-                    {r.status === "active" && r.role !== "admin" && (
-                      <Button size="sm" variant={r.banned ? "outline" : "destructive"} onClick={() => act(r.id, "ban", { banned: !r.banned })}>
-                        {r.banned ? "정지 해제" : "정지"}
-                      </Button>
-                    )}
-                  </div>
-                </td>
-              </tr>
-            ))}
+                  </td>
+                  <td className="px-4 py-1.5">
+                    <div className="flex flex-wrap gap-2">
+                      {r.status === "pending" && (
+                        <Button size="sm" onClick={() => act(r.id, "approve")}>
+                          승인
+                        </Button>
+                      )}
+                      {c.resetPassword && (
+                        <Button size="sm" variant="outline" onClick={() => act(r.id, "reset-password")}>
+                          비밀번호 초기화
+                        </Button>
+                      )}
+                      {c.ban && (
+                        <Button size="sm" variant={r.banned ? "outline" : "destructive"} onClick={() => act(r.id, "ban", { banned: !r.banned })}>
+                          {r.banned ? "정지 해제" : "정지"}
+                        </Button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">
+                <td colSpan={5} className="px-4 py-8 text-center text-muted-foreground">
                   해당하는 사용자가 없어요
                 </td>
               </tr>

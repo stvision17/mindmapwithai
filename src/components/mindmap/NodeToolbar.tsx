@@ -53,6 +53,8 @@ const MAX_IMAGE = 10 * 1024 * 1024;
 
 const toolBtn =
   "grid size-11 shrink-0 cursor-pointer place-items-center rounded-control text-foreground transition-colors duration-150 hover:bg-accent aria-pressed:bg-primary-soft aria-pressed:text-primary-soft-foreground disabled:opacity-40";
+/** An AI button whose paid bundle is off: dimmed, but still clickable so a tap shows why. */
+const featureOffBtn = "text-muted-foreground opacity-50";
 
 /**
  * Decorations for one node: colour, emoji, icon, checkbox, note, link, image. It docks at
@@ -68,6 +70,7 @@ export function NodeToolbar({
   onAi,
   hasChildren = false,
   canOrganize = hasChildren,
+  aiOff,
   layout,
   onConfirmFlag,
 }: {
@@ -82,6 +85,11 @@ export function NodeToolbar({
   hasChildren?: boolean;
   /** 정리하기 also works on a childless node with long text (it splits the text). */
   canOrganize?: boolean;
+  /**
+   * Paid bundle off: the refusal message per AI button. Such a button looks off and says why in its title; a click
+   * still reaches `onAi`, which shows the message (touch has no title).
+   */
+  aiOff?: Partial<Record<"expand" | "organize" | "reduce", string | null>>;
   /** The shape the node is drawn in (own or inherited); without it there is no 디자인 section. */
   layout?: LayoutKind;
   /** 「확인함」 on a 「확인 필요」 node: deletes its `flag` (the node becomes the person's). */
@@ -130,26 +138,35 @@ export function NodeToolbar({
         {onAi && (
           <>
             <span aria-hidden className="mx-0.5 h-6 w-px shrink-0 bg-border" />
-            <button type="button" title="AI 가지 늘리기" aria-label="AI 가지 늘리기" onClick={() => onAi("expand")} className={cn(toolBtn, "text-primary")}>
+            <button
+              type="button"
+              title={aiOff?.expand ? `AI 가지 늘리기 (${aiOff.expand})` : "AI 가지 늘리기"}
+              aria-label="AI 가지 늘리기"
+              aria-disabled={!!aiOff?.expand || undefined}
+              onClick={() => onAi("expand")}
+              className={cn(toolBtn, aiOff?.expand ? featureOffBtn : "text-primary")}
+            >
               <Sparkles aria-hidden className="size-[1.125rem]" />
             </button>
             <button
               type="button"
-              title={canOrganize ? "AI 가지 정리하기" : "AI 가지 정리하기 (하위 가지가 있어야 해요)"}
+              title={aiOff?.organize ? `AI 가지 정리하기 (${aiOff.organize})` : canOrganize ? "AI 가지 정리하기" : "AI 가지 정리하기 (하위 가지가 있어야 해요)"}
               aria-label="AI 가지 정리하기"
+              aria-disabled={!!aiOff?.organize || undefined}
               disabled={!canOrganize}
               onClick={() => onAi("organize")}
-              className={cn(toolBtn, "text-primary")}
+              className={cn(toolBtn, aiOff?.organize ? featureOffBtn : "text-primary")}
             >
               <ListTree aria-hidden className="size-[1.125rem]" />
             </button>
             <button
               type="button"
-              title={hasChildren ? "AI 가지 줄이기" : "AI 가지 줄이기 (하위 가지가 있어야 해요)"}
+              title={aiOff?.reduce ? `AI 가지 줄이기 (${aiOff.reduce})` : hasChildren ? "AI 가지 줄이기" : "AI 가지 줄이기 (하위 가지가 있어야 해요)"}
               aria-label="AI 가지 줄이기"
+              aria-disabled={!!aiOff?.reduce || undefined}
               disabled={!hasChildren}
               onClick={() => onAi("reduce")}
-              className={cn(toolBtn, "text-primary")}
+              className={cn(toolBtn, aiOff?.reduce ? featureOffBtn : "text-primary")}
             >
               <ListMinus aria-hidden className="size-[1.125rem]" />
             </button>

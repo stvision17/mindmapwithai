@@ -16,6 +16,7 @@
 import type { ChunkQueue } from "./chunk-queue";
 import { openChunkQueue } from "./chunk-queue";
 import { downsampleToPcm16 } from "./pcm";
+import { FEATURE_OFF_MESSAGES } from "@/lib/features";
 
 /** 1 s of PCM16LE 16 kHz mono. */
 export const CHUNK_BYTES = 32_000;
@@ -139,6 +140,8 @@ const CLOSE_MESSAGES: Record<string, string> = {
   REPLACED: "다른 기기(또는 탭)에서 녹음을 이어받았어요",
   NOT_RECORDING: "더 이상 녹음할 수 없는 회의예요. 보내지 못한 녹음은 이 기기에 남아 있어요",
   FORBIDDEN: "녹음할 권한이 없어요",
+  // the meeting creator's paid `meeting` bundle is off (4403 at the start of a recording)
+  FEATURE_OFF: FEATURE_OFF_MESSAGES.meeting,
   NOT_FOUND: "회의를 찾을 수 없어요",
 };
 

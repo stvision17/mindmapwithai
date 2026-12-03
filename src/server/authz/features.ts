@@ -5,29 +5,20 @@ import { AppError } from "@/server/errors";
 import { getSetting } from "@/server/services/settings";
 import type { AiFeature } from "@/server/ai/client";
 import type { BranchFeature } from "@/server/ai/branch";
+import { FEATURE_OFF_MESSAGES, type FeatureBundle, type Features } from "@/lib/features";
 
 /**
  * Paid feature bundles (spec 2026-12-03-paid-feature-permissions): `ai` = branch AI (expand, summarize, organize,
  * reduce, document), `search` = an expand that runs a web search, `meeting` = meeting STT and meeting AI.
+ * The bundle names, the Features shape and the refusal messages are shared with the client (src/lib/features.ts).
  */
-export type FeatureBundle = "ai" | "search" | "meeting";
-export interface Features {
-  ai: boolean;
-  search: boolean;
-  meeting: boolean;
-}
+export { FEATURE_OFF_MESSAGES, type FeatureBundle, type Features };
 
 /**
  * The master accounts' ids (JSON array). Seeded by drizzle/0015_feature_permissions.sql from usernames `hoons` and
  * `claude`; no API writes it. Masters have every bundle whatever their columns say.
  */
 export const MASTER_USER_IDS_KEY = "auth.masterUserIds";
-
-export const FEATURE_OFF_MESSAGES: Record<FeatureBundle, string> = {
-  ai: "AI 기능 권한이 없어요. 관리자에게 요청하세요",
-  search: "웹 검색 권한이 없어요. 관리자에게 요청하세요",
-  meeting: "회의 기능 권한이 없어요. 관리자에게 요청하세요",
-};
 
 /** The masters' ids; an absent or malformed setting reads as none (tests, fresh installs). */
 export async function getMasterUserIds(db: DB): Promise<string[]> {

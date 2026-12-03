@@ -26,6 +26,7 @@ export function NodeMenu({
   hasChildren = false,
   canOrganize = hasChildren,
   editable = true,
+  aiOff,
   onAction,
   onClose,
 }: {
@@ -37,6 +38,11 @@ export function NodeMenu({
   canOrganize?: boolean;
   /** Viewers only get 댓글 (AI items are hidden for them). */
   editable?: boolean;
+  /**
+   * Paid bundle off: the refusal message per AI item. The item looks off (aria-disabled) and says why in its title; a
+   * click still reaches `onAction`, which shows the message (touch has no title).
+   */
+  aiOff?: Partial<Record<"aiExpand" | "aiOrganize" | "aiReduce", string | null>>;
   onAction: (a: NodeMenuAction) => void;
   onClose: () => void;
 }) {
@@ -98,17 +104,20 @@ export function NodeMenu({
     >
       {items.map(({ key, label, Icon, hint }, i) => {
         const off = disabled(key);
+        const featureOff = !off && key.startsWith("ai") ? aiOff?.[key as "aiExpand" | "aiOrganize" | "aiReduce"] : null;
         return (
           <div key={key}>
             {i === items.length - 1 && <div role="separator" className="mx-2 my-1 h-px bg-border" />}
             <button
               type="button"
               role="menuitem"
-              aria-disabled={off || undefined}
+              aria-disabled={off || !!featureOff || undefined}
+              title={featureOff ?? undefined}
               onClick={() => !off && onAction(key)}
               className={cn(
                 "flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-[0.9375rem] font-medium outline-none",
                 off ? "cursor-default text-muted-foreground opacity-60" : "cursor-pointer hover:bg-accent focus-visible:bg-accent",
+                featureOff && "text-muted-foreground opacity-60",
                 key === "delete" && !off && "text-destructive hover:bg-destructive-soft focus-visible:bg-destructive-soft",
               )}
             >

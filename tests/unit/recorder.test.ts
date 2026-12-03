@@ -381,6 +381,21 @@ describe("meeting recorder", () => {
     expect(h.rec.getSnapshot().error).toMatch(/동시에/);
   });
 
+  it("4403 FEATURE_OFF at start shows the server's meeting-permission message, not a generic one", async () => {
+    const h = await harness();
+    rec = h.rec;
+    const p = h.rec.start();
+    const s = await until(() => h.sockets[0], "socket");
+    s.open();
+    s.drop(4403, "FEATURE_OFF");
+    await p;
+    await h.clock.advance(30_000);
+    expect(h.captureStarts).toBe(0);
+    expect(h.sockets).toHaveLength(1);
+    expect(h.rec.getSnapshot().state).toBe("stopped");
+    expect(h.rec.getSnapshot().error).toBe("회의 기능 권한이 없어요. 관리자에게 요청하세요");
+  });
+
   it("backs off 1 s, 2 s, 4 s, 8 s while the network is down, recording on", async () => {
     const h = await harness();
     rec = h.rec;
