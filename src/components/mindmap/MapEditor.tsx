@@ -39,6 +39,8 @@ import {
   Clock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { branchAiOffMessage, featureOffMessage, type Features } from "@/lib/features";
+import { useFeatures } from "@/lib/useFeatures";
 import { AppError } from "@/server/errors";
 import {
   addChild,
@@ -108,6 +110,11 @@ export interface MapEditorProps {
    * shortcuts only while focus is inside the canvas (never from the page around it). Toolbar and collab unchanged.
    */
   embedded?: boolean;
+  /**
+   * The user's own paid bundles (from the server page). Absent: fetched from /api/account/features. Branch AI
+   * is billed to the acting user, so the AI buttons follow these on every map (a meeting map too).
+   */
+  features?: Features | null;
 }
 
 export function MapEditor(props: MapEditorProps) {
@@ -227,8 +234,9 @@ type BoxState = {
 
 const RECENT_KEY = "mindmap.recentEdits";
 
-function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin = false, embedded = false, collab }: MapEditorProps & { collab: CollabDoc }) {
+function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin = false, embedded = false, features: givenFeatures, collab }: MapEditorProps & { collab: CollabDoc }) {
   const { doc, status, readOnly, awareness, unsynced } = collab;
+  const features = useFeatures(givenFeatures);
   const editable = !readOnly;
   const rf = useReactFlow<MindFlowNode>();
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -411,9 +419,9 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
 
   // Latest values for event handlers registered once.
   const aiOpen = !!ai;
-  const live = useRef({ sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel, pressing });
+  const live = useRef({ sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel, pressing, features });
   useLayoutEffect(() => {
-    live.current = { sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel, pressing };
+    live.current = { sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel, pressing, features };
   });
 
   const focusCanvas = useCallback(() => wrapRef.current?.focus({ preventScroll: true }), []);
@@ -592,12 +600,23 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
     [],
   );
 
+  /**
+   * The paid-bundle refusal for a branch AI action (null = allowed): a 검색 expand needs `search`, the rest `ai`.
+   * Every entry point (buttons, node menu, Q/W/E, the header menu) asks this before opening the dialog.
+   */
+  const aiOff = useCallback(
+    (kind: AiKind, id?: string) => branchAiOffMessage(live.current.features, kind, id ? live.current.index.get(id)?.node.text : null),
+    [],
+  );
+
   /** Q/W/E: opens the AI preview in its ready state (the call waits for Enter / 「실행」). */
   const openAiReady = useCallback(
     (kind: "expand" | "organize" | "reduce", id: string) => {
       if (!live.current.editable) return showToast("보기 전용 맵에서는 AI를 쓸 수 없어요");
       const info = live.current.index.get(id);
       if (!info) return;
+      const off = aiOff(kind, id);
+      if (off) return showToast(off);
       // 정리하기 on long text splits it into sub-branches, so it needs no children (spec 2.6); on a meeting
       // map a short leaf organizes its parent with the transcript (Task 7c).
       const lookup = (x: string) => live.current.index.get(x);
@@ -607,7 +626,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
       setMenu(null);
       setAi({ kind, nodeId: id, ready: true });
     },
-    [showToast],
+    [aiOff, showToast],
   );
 
   /**
@@ -618,6 +637,8 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
   const openOrganizeMany = useCallback(() => {
     const { index: idx, selIds: ids, editable: canEdit } = live.current;
     if (!canEdit) return showToast("보기 전용 맵에서는 AI를 쓸 수 없어요");
+    const off = aiOff("organize");
+    if (off) return showToast(off);
     // Long nodes first, so the MAX_BATCH cap never drops a long node for a short one; meeting leaves last.
     const { picked: usable, skipped } = organizeBatchOrder((x) => idx.get(x), ids);
     if (!usable.length) return showToast(NEEDS_CHILDREN);
@@ -626,7 +647,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
     setMenu(null);
     if (picked.length === 1 && !skipped && !over) return setAi({ kind: "organize", nodeId: picked[0].id, ready: true });
     setAi({ kind: "organize", ready: true, targets: picked.map((n) => ({ id: n.id, label: n.text })), skipped, over });
-  }, [showToast]);
+  }, [aiOff, showToast]);
 
   /**
    * Alt+up/down. Under a `both` root the children alternate right/left, so they swap within
@@ -1179,7 +1200,9 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
     else if (a === "aiExpand" || a === "aiOrganize" || a === "aiReduce") {
       setSelectedId(id);
       const kind = a === "aiExpand" ? "expand" : a === "aiOrganize" ? "organize" : "reduce";
-      if (editable) setAi({ kind, nodeId: id, ready: paidSearch(kind, id) });
+      const off = aiOff(kind, id);
+      if (off) showToast(off);
+      else if (editable) setAi({ kind, nodeId: id, ready: paidSearch(kind, id) });
     }
     else if (a === "decorate" || a === "layout") {
       setSelectedId(id);
@@ -1290,7 +1313,16 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
             <History aria-hidden className="size-5" />
           </IconButton>
           <ExportMenu mapId={mapId} title={title} />
-          {editable && <MapAiMenu onPick={(kind) => setAi({ kind })} />}
+          {editable && (
+            <MapAiMenu
+              offMessage={featureOffMessage(features, "ai")}
+              onPick={(kind) => {
+                const off = aiOff(kind);
+                if (off) showToast(off);
+                else setAi({ kind });
+              }}
+            />
+          )}
           <button
             type="button"
             aria-label="최근 수정"
@@ -1439,7 +1471,16 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
                   initialSection={decor?.id === sel ? decor.section : null}
                   onPatch={(p) => patchNode(sel, p)}
                   onDelete={() => removeNode(sel)}
-                  onAi={(kind) => setAi({ kind, nodeId: sel, ready: paidSearch(kind, sel) })}
+                  onAi={(kind) => {
+                    const off = aiOff(kind, sel);
+                    if (off) showToast(off);
+                    else setAi({ kind, nodeId: sel, ready: paidSearch(kind, sel) });
+                  }}
+                  aiOff={{
+                    expand: branchAiOffMessage(features, "expand", selInfo.node.text),
+                    organize: branchAiOffMessage(features, "organize"),
+                    reduce: branchAiOffMessage(features, "reduce"),
+                  }}
                   hasChildren={selInfo.node.children.length > 0}
                   canOrganize={canOrganizeNode((x) => index.get(x), sel)}
                   layout={selShape}
@@ -1484,6 +1525,11 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
           hasChildren={(index.get(menuFor.id)?.node.children.length ?? 0) > 0}
           canOrganize={canOrganizeNode((x) => index.get(x), menuFor.id)}
           editable={editable}
+          aiOff={{
+            aiExpand: branchAiOffMessage(features, "expand", index.get(menuFor.id)?.node.text),
+            aiOrganize: branchAiOffMessage(features, "organize"),
+            aiReduce: branchAiOffMessage(features, "reduce"),
+          }}
           onAction={onMenuAction}
           onClose={() => setMenu(null)}
         />
@@ -1633,8 +1679,8 @@ function IconButton({
   );
 }
 
-/** Header menu for whole-map AI: 요약 and 문서화. */
-function MapAiMenu({ onPick }: { onPick: (kind: "summarize" | "document") => void }) {
+/** Header menu for whole-map AI: 요약 and 문서화. `offMessage`: the user lacks `ai` (items shown off, with why). */
+function MapAiMenu({ onPick, offMessage }: { onPick: (kind: "summarize" | "document") => void; offMessage?: string | null }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1679,12 +1725,17 @@ function MapAiMenu({ onPick }: { onPick: (kind: "summarize" | "document") => voi
           aria-label="AI 정리"
           className="absolute top-12 right-0 z-50 w-52 animate-in rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-raised duration-150 fade-in zoom-in-95"
         >
-          <button type="button" role="menuitem" className={item} onClick={() => pick("summarize")}>
+          <button type="button" role="menuitem" aria-disabled={!!offMessage || undefined} title={offMessage ?? undefined} className={cn(item, offMessage && "text-muted-foreground opacity-60")} onClick={() => pick("summarize")}>
             맵 요약
           </button>
-          <button type="button" role="menuitem" className={item} onClick={() => pick("document")}>
+          <button type="button" role="menuitem" aria-disabled={!!offMessage || undefined} title={offMessage ?? undefined} className={cn(item, offMessage && "text-muted-foreground opacity-60")} onClick={() => pick("document")}>
             문서로 만들기
           </button>
+          {offMessage && (
+            <p data-testid="map-ai-off" className="px-3 pt-1 pb-1.5 text-xs text-muted-foreground">
+              {offMessage}
+            </p>
+          )}
         </div>
       )}
     </div>

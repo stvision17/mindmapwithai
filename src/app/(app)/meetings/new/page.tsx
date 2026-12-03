@@ -6,6 +6,8 @@ import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
 import { listMembers, listProjectsForUser } from "@/server/services/projects";
 import { canCreateMapInProject } from "@/server/authz/permissions";
+import { featureOffMessage } from "@/lib/features";
+import { getFeatures } from "@/server/authz/features";
 import { NewMeetingForm } from "@/components/meetings/NewMeetingForm";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +25,8 @@ export default async function NewMeetingPage({ searchParams }: PageProps<"/meeti
       members: (await listMembers(db, p.id)).map((x) => ({ userId: x.userId, name: x.nickname })),
     })),
   );
+  // reachable by URL too: without the paid `meeting` bundle the form is replaced by the notice
+  const meetingOff = featureOffMessage(await getFeatures(db, me.id), "meeting");
   const sp = await searchParams;
   const want = typeof sp.project === "string" ? sp.project : undefined;
   return (
@@ -36,7 +40,11 @@ export default async function NewMeetingPage({ searchParams }: PageProps<"/meeti
         <h1 className="text-[1.75rem]">새 회의</h1>
         <p className="mt-1 text-muted-foreground">녹음하면 받아쓰기와 회의 보고서, 회의 맵이 만들어져요.</p>
       </header>
-      {withMembers.length ? (
+      {meetingOff ? (
+        <p data-testid="meeting-off" className="rounded-tile border border-border bg-card p-6 text-center text-muted-foreground">
+          {meetingOff}
+        </p>
+      ) : withMembers.length ? (
         <NewMeetingForm
           projects={withMembers}
           defaultProjectId={withMembers.some((p) => p.id === want) ? want : withMembers[0].id}

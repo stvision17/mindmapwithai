@@ -8,6 +8,8 @@ import { getRuntime } from "@/server/runtime";
 import { listProjectsForUser } from "@/server/services/projects";
 import { listMeetings, type MeetingListItem } from "@/server/meetings/service";
 import { canCreateMapInProject } from "@/server/authz/permissions";
+import { featureOffMessage } from "@/lib/features";
+import { getFeatures } from "@/server/authz/features";
 import { buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty";
 import { StatusBadge } from "@/components/meetings/StatusBadge";
@@ -30,6 +32,8 @@ export default async function MeetingsPage({ searchParams }: PageProps<"/meeting
   const shown = want ? projects.filter((p) => p.id === want) : projects;
   const groups = await Promise.all(shown.map(async (p) => ({ p, meetings: await listMeetings(rt.db, me, p.id) })));
   const canCreate = projects.some((p) => canCreateMapInProject(me.role === "admin", p.myRole));
+  // the user's own paid `meeting` bundle gates creating one (opening others' meetings is not gated here)
+  const meetingOff = canCreate ? featureOffMessage(await getFeatures(rt.db, me.id), "meeting") : null;
   const device = (m: MeetingListItem) => {
     if (m.status !== "recording") return undefined;
     const e = rt.meetingAudio?.statusEvent({ ...m, speakerMap: {}, deletedAt: null });
@@ -56,11 +60,22 @@ export default async function MeetingsPage({ searchParams }: PageProps<"/meeting
             )}
           </p>
         </div>
-        {canCreate && (
+        {canCreate && !meetingOff && (
           <Link href={want ? `/meetings/new?project=${want}` : "/meetings/new"} className={buttonVariants()}>
             <Plus aria-hidden />
             새 회의
           </Link>
+        )}
+        {meetingOff && (
+          <div className="flex flex-col items-end gap-1">
+            <button type="button" disabled title={meetingOff} aria-describedby="meeting-off" className={buttonVariants()}>
+              <Plus aria-hidden />
+              새 회의
+            </button>
+            <p id="meeting-off" data-testid="meeting-off" className="text-sm text-muted-foreground">
+              {meetingOff}
+            </p>
+          </div>
         )}
       </header>
 
@@ -68,7 +83,7 @@ export default async function MeetingsPage({ searchParams }: PageProps<"/meeting
 
       {!all.length ? (
         <EmptyState Icon={Mic} title="아직 회의가 없어요" className="rounded-tile border border-border bg-card">
-          {canCreate ? "「새 회의」로 녹음을 시작하거나 녹음 파일을 올려 보세요." : "프로젝트의 소유자나 편집자가 회의를 시작할 수 있어요."}
+          {meetingOff ?? (canCreate ? "「새 회의」로 녹음을 시작하거나 녹음 파일을 올려 보세요." : "프로젝트의 소유자나 편집자가 회의를 시작할 수 있어요.")}
         </EmptyState>
       ) : (
         groups
