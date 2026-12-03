@@ -9,6 +9,7 @@ import { createAuth } from "../src/server/auth/auth";
 import { createActiveUser } from "../src/server/services/accounts";
 import { assertBotReusable, BOT_USERNAME } from "../src/server/services/bot";
 import { issueToken } from "../src/server/services/apiTokens";
+import { isMaster } from "../src/server/authz/features";
 
 loadEnv({ path: path.resolve(process.cwd(), process.env.ENV_FILE ?? ".env") });
 
@@ -32,7 +33,7 @@ async function main() {
       .limit(1);
     let userId: string;
     if (existing) {
-      assertBotReusable(existing, process.argv.includes("--reuse"));
+      assertBotReusable({ ...existing, isMaster: await isMaster(db, existing.id) }, process.argv.includes("--reuse"));
       userId = existing.id;
       console.log(`기존 '${USERNAME}' 계정을 사용합니다 (${userId})`);
     } else {

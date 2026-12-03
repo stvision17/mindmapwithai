@@ -157,4 +157,10 @@ describe("bot account", () => {
     expect(() => assertBotReusable(ok, false)).toThrow("--reuse");
     expect(() => assertBotReusable(ok, true)).not.toThrow();
   });
+  it("guard accepts a master admin with --reuse, still refuses a non-master admin", () => {
+    expect(() => assertBotReusable({ ...ok, role: "admin", isMaster: true }, true)).not.toThrow();
+    expect(() => assertBotReusable({ ...ok, role: "admin", isMaster: false }, true)).toThrow();
+    expect(() => assertBotReusable({ ...ok, role: "admin", isMaster: true }, false)).toThrow("--reuse");
+    expect(() => assertBotReusable({ ...ok, role: "admin", isMaster: true, banned: true }, true)).toThrow();
+  });
 });

@@ -454,6 +454,8 @@ function shownCompletion(
 export async function requestReorganize(db: DB, u: SessionUser, meetingId: string, scope: "all" | "map"): Promise<void> {
   if (scope !== "all" && scope !== "map") throw new AppError("VALIDATION", "잘못된 요청입니다");
   const m = await requireManage(db, u, meetingId);
+  // billed to the creator (no creator: the requester); refused before any status change
+  await requireFeature(db, m.createdBy ?? u.id, "meeting");
   const run = getRuntime().onReorganize;
   if (m.status !== "done" || !run) throw new AppError("CONFLICT", REORGANIZE_CONFLICT);
   const [r] = await db.select().from(meetingReport).where(eq(meetingReport.meetingId, meetingId)).limit(1);

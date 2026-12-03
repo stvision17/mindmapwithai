@@ -336,6 +336,33 @@ describe("map completion (2단계)", () => {
     await expect(requestReorganize(db, owner, id, "map")).rejects.toMatchObject({ code: "CONFLICT" });
   });
 
+  it("the creator's meeting bundle off: requestReorganize (map and all) answers FEATURE_OFF and changes nothing", async () => {
+    const id = await doneMeeting();
+    ai = recording((req) => {
+      if (req.feature === "meeting_complete") throw new Error("model down");
+      return undefined;
+    });
+    await generateFinalReport(deps(), id);
+    // eligible for both scopes: the completion failed and a material was added since the final
+    await addMaterial(db, { api: null, cli: null }, owner, id, { name: "자료.md", bytes: new TextEncoder().encode("# 기획 자료") });
+    await db.update(meeting).set({ error: "이전 오류" }).where(eq(meeting.id, id));
+    const before = await reportOf(db, id);
+    ai = recording();
+    await grantFeatures(db, owner.id, { meeting: false });
+    for (const scope of ["map", "all"] as const) {
+      await expect(requestReorganize(db, owner, id, scope)).rejects.toMatchObject({ code: "FEATURE_OFF", message: FEATURE_OFF_MESSAGES.meeting });
+    }
+    const after = await reportOf(db, id);
+    expect(await statusOf(id)).toMatchObject({ status: "done", error: "이전 오류" });
+    expect(after.finalRuns).toBe(before.finalRuns);
+    expect(after.completion).toEqual(before.completion);
+    expect(features()).toEqual([]);
+    // switched back on: allowed again
+    await grantFeatures(db, owner.id, { meeting: true });
+    await requestReorganize(db, owner, id, "map");
+    await waitFor(async () => (await statusOf(id)).status === "done", 8000, "done");
+  });
+
   it("a scripted final-shaped answer to the completion ends failed and leaves the map", async () => {
     const id = await doneMeeting();
     ai = recording((req) => (req.feature === "meeting_complete" ? { report: { summary: [], decisions: [], todos: [] }, review: [], delta: EMPTY_DELTA } : undefined));
