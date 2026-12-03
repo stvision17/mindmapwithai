@@ -1,9 +1,26 @@
+import { eq } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import { user, project, projectMember, map } from "@/server/db/schema";
 
+type Bundles = { ai: boolean; search: boolean; meeting: boolean };
+const ALL_ON: Bundles = { ai: true, search: true, meeting: true };
+
+/**
+ * Sets a test user's paid bundles (default: all on). Real accounts start with all off (column default); tests that
+ * exercise AI or meetings grant them here instead of loosening the gate.
+ */
+export async function grantFeatures(db: DB, userId: string, b: Partial<Bundles> = ALL_ON) {
+  const set: Partial<typeof user.$inferInsert> = {};
+  if (b.ai !== undefined) set.featAi = b.ai;
+  if (b.search !== undefined) set.featSearch = b.search;
+  if (b.meeting !== undefined) set.featMeeting = b.meeting;
+  if (Object.keys(set).length) await db.update(user).set(set).where(eq(user.id, userId));
+}
+
+/** A test user; `features` defaults to all bundles on (pass `{ ai: false, … }` to test the gate). */
 export async function createUser(
   db: DB,
-  o: { username: string; role?: "user" | "admin"; status?: "pending" | "active" },
+  o: { username: string; role?: "user" | "admin"; status?: "pending" | "active"; features?: Partial<Bundles> },
 ) {
   const [u] = await db
     .insert(user)
@@ -15,6 +32,9 @@ export async function createUser(
       displayUsername: o.username,
       role: o.role ?? "user",
       status: o.status ?? "active",
+      featAi: o.features?.ai ?? true,
+      featSearch: o.features?.search ?? true,
+      featMeeting: o.features?.meeting ?? true,
     })
     .returning();
   return u;

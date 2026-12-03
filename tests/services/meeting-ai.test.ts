@@ -9,7 +9,7 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import * as Y from "yjs";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { aiCallLog, mailOutbox, map, meeting, meetingAttendee, meetingReport, meetingSegment, project, projectMember, user } from "@/server/db/schema";
+import { aiCallLog, aiUsage, mailOutbox, map, meeting, meetingAttendee, meetingReport, meetingSegment, project, projectMember, user } from "@/server/db/schema";
 import { MAX_TEXT } from "@/server/mcp/mapOps";
 import { createAuth } from "@/server/auth/auth";
 import { AI_MONTHLY_LIMIT_KEY, setSetting } from "@/server/services/settings";
@@ -28,7 +28,7 @@ import { createAnthropicAiClient } from "@/server/ai/client";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { ensureMeetingMap, meetingMapRow } from "@/server/meetings/map";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
-import { MaterialTermsSchema } from "@/server/meetings/materials";
+import { MaterialTermsSchema, extractMaterialTerms } from "@/server/meetings/materials";
 import { CompleteOpsSchema } from "@/server/meetings/map-complete";
 import {
   AI_SPENT_NOTE, FINAL_MAX_RETRIES, FINAL_TIMEOUT_MS, FinalNoMapSchema, FinalSchema, InterimReportSchema, InterimSchema, MAX_FINAL_REPORTS, MergeSchema, generateFinalReport, generateInterimReport,
@@ -42,7 +42,8 @@ import { createFakeSttClient } from "@/server/meetings/stt-client";
 import { signCollabToken } from "@/server/collab/auth";
 import { POST as reviewPOST } from "@/app/api/meetings/[id]/review/[itemId]/route";
 import { createTestDb } from "../helpers/testDb";
-import { createProjectFor, createUser } from "../helpers/fixtures";
+import { createProjectFor, createUser, grantFeatures } from "../helpers/fixtures";
+import { FEATURE_OFF_MESSAGES } from "@/server/authz/features";
 import { TEST_SECRET, startCollab, waitFor, type CollabTestEnv } from "../helpers/collab";
 
 let db: DB;
@@ -421,6 +422,53 @@ describe("meeting AI: reports", () => {
     expect(finalCalls(ai.calls)).toHaveLength(1);
     expect((await reportOf(id)).finalRuns).toBe(1);
     expect((await reportOf(id)).final).not.toBeNull();
+  });
+
+  it("the creator's meeting bundle off: the final fails FEATURE_OFF before any model call and the attempt is given back", async () => {
+    const id = await newMeeting({ status: "done", source: "upload" });
+    await setFinals(id, [[0, 5_000, "예산", 0]]);
+    const ai = counted();
+    await grantFeatures(db, owner.id, { meeting: false });
+    for (let i = 0; i < MAX_FINAL_REPORTS + 1; i++) {
+      await expect(generateFinalReport(deps(ai.client), id)).rejects.toMatchObject({ code: "FEATURE_OFF", message: FEATURE_OFF_MESSAGES.meeting });
+    }
+    expect(ai.calls).toHaveLength(0);
+    expect((await reportOf(id)).finalRuns).toBe(0);
+    const [usage] = await db.select().from(aiUsage).where(eq(aiUsage.userId, owner.id));
+    expect(usage?.count ?? 0).toBe(0);
+    // switched back on: the report is made
+    await grantFeatures(db, owner.id, { meeting: true });
+    await generateFinalReport(deps(ai.client), id);
+    expect(finalCalls(ai.calls)).toHaveLength(1);
+  });
+
+  it("an attendee's own meeting bundle is never read: the creator's decides", async () => {
+    const id = await newMeeting({ status: "done", source: "upload" });
+    await setFinals(id, [[0, 5_000, "예산", 0]]);
+    await grantFeatures(db, editor.id, { ai: false, search: false, meeting: false });
+    const ai = counted();
+    await generateFinalReport(deps(ai.client), id);
+    expect(finalCalls(ai.calls)).toHaveLength(1);
+  });
+
+  it("the creator's meeting bundle off: material terms are skipped (no call), the upload is not failed", async () => {
+    await grantFeatures(db, owner.id, { meeting: false });
+    const ai = counted();
+    expect(await extractMaterialTerms({ db, api: ai.client, cli: null }, owner.id, "회의 자료 본문")).toEqual([]);
+    expect(ai.calls).toHaveLength(0);
+  });
+
+  it("the creator's meeting bundle off: the interim is skipped with the notice and recording goes on", async () => {
+    const id = await newMeeting();
+    await withMap(id);
+    await addLive(id, [[0, 40_000, "안건"]]);
+    await grantFeatures(db, owner.id, { meeting: false });
+    const ev = events(id);
+    const ai = counted();
+    expect(await generateInterimReport(deps(ai.client), id)).toBeNull();
+    expect(ai.calls).toHaveLength(0);
+    expect((await meetingRow(id)).status).toBe("recording");
+    expect(ev.some((e) => e.type === "status" && e.note === FEATURE_OFF_MESSAGES.meeting)).toBe(true);
   });
 
   it("a multi-part attempt whose later part hits AI_LIMIT is not given back (an earlier part was billed)", async () => {

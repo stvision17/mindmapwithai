@@ -365,10 +365,12 @@ export async function generateInterimReport(
           }),
     );
   } catch (e) {
-    if (e instanceof AppError && (e.code === "AI_EXHAUSTED" || e.code === "AI_LIMIT")) {
-      // recording goes on; the lines are not consumed, so the next tick covers them once AI is back
+    if (e instanceof AppError && (e.code === "AI_EXHAUSTED" || e.code === "AI_LIMIT" || e.code === "FEATURE_OFF")) {
+      // recording goes on; the lines are not consumed, so the next tick covers them once AI is back (or the creator's
+      // `meeting` bundle is switched on again)
+      const note = e.code === "FEATURE_OFF" ? e.message : AI_SPENT_NOTE;
       publish(meetingId, {
-        type: "status", status: m.status, progress: m.progress, sttLive: m.sttLiveAvailable, mapId: m.mapId, note: AI_SPENT_NOTE,
+        type: "status", status: m.status, progress: m.progress, sttLive: m.sttLiveAvailable, mapId: m.mapId, note,
       });
       return null;
     }
@@ -670,7 +672,7 @@ export async function reorganizeMeeting(deps: MeetingAiDeps, meetingId: string, 
     if (!billed && !reached.model) await giveBackAttempt(db, meetingId).catch((e2) => console.error(`[meetings] ${meetingId} give back`, e2));
   } catch (e) {
     console.error(`[meetings] ${meetingId} reorganize (${scope}) failed`, e);
-    error = REPORT_FAILED_MESSAGE;
+    error = e instanceof AppError && e.code === "FEATURE_OFF" ? e.message : REPORT_FAILED_MESSAGE;
   } finally {
     await endReorganize(db, meetingId, error).catch((e) => console.error(`[meetings] ${meetingId} reorganize status not ended`, e));
   }
@@ -697,13 +699,14 @@ async function endReorganize(db: DB, meetingId: string, error: string | null): P
 }
 
 /**
- * Errors runAiCall throws before any model is reached (quota used up, credit gone — also when the API itself answers
- * that the credit is gone, which bills nothing — or no AI configured). AI_FAILED is never one: the model may have
+ * Errors runAiCall throws before any model is reached (the creator's `meeting` bundle off, quota used up, credit gone —
+ * also when the API itself answers that the credit is gone, which bills nothing — or no AI configured). AI_FAILED is never one: the model may have
  * been reached. A process restart in the middle of a final is deliberately NOT given back: it cannot be told apart
  * from a run whose calls were billed, and boot requeues of `reporting` are exactly the loop the bound stops (I-1).
  */
 const isUnbilled = (e: unknown) =>
-  e instanceof AppError && (e.code === "AI_LIMIT" || e.code === "AI_EXHAUSTED" || e.code === "AI_UNAVAILABLE");
+  e instanceof AppError &&
+  (e.code === "AI_LIMIT" || e.code === "AI_EXHAUSTED" || e.code === "AI_UNAVAILABLE" || e.code === "FEATURE_OFF");
 
 async function giveBackAttempt(db: DB, meetingId: string): Promise<void> {
   await db

@@ -25,7 +25,7 @@ import { convertMaterial } from "@/server/meetings/material-convert";
 import { PUT as materialsPUT } from "@/app/api/meetings/[id]/materials/route";
 import { DELETE as materialDELETE } from "@/app/api/meetings/[id]/materials/[materialId]/route";
 import { createTestDb } from "../helpers/testDb";
-import { createProjectFor } from "../helpers/fixtures";
+import { createProjectFor, grantFeatures } from "../helpers/fixtures";
 import { meetingFixture, newMeeting, scripted } from "../helpers/meetings";
 
 const TOO_BIG = "파일이 너무 커요 (최대 9MB)";
@@ -283,6 +283,7 @@ describe("meeting materials (routes)", () => {
     db = await createTestDb();
     const auth = createAuth(db, { secret: "test-secret-test-secret-test-secret-1234", baseURL: "http://localhost:9194" });
     const ownerId = (await createActiveUser(db, auth, { username: "mat_owner", password: "password-1234", nickname: "mat_owner" })).userId;
+    await grantFeatures(db, ownerId);
     globalThis.__mindmapRuntime = { events: new EventEmitter(), collab: null, db, ai: { api: null, cli: null, fake: false, recheckTimer: null } } as never;
     globalThis.__mindmapAuth = auth;
     const p = await createProjectFor(db, ownerId, "자료 프로젝트");

@@ -289,7 +289,7 @@ async function requestTerms(deps: AiDeps, billTo: string | null, markdown: strin
       }),
     );
   } catch (e) {
-    if (e instanceof AppError && ["AI_EXHAUSTED", "AI_LIMIT", "AI_UNAVAILABLE"].includes(e.code)) return { terms: [], called: false };
+    if (e instanceof AppError && ["AI_EXHAUSTED", "AI_LIMIT", "AI_UNAVAILABLE", "FEATURE_OFF"].includes(e.code)) return { terms: [], called: false };
     if (e instanceof AppError && e.code === "AI_FAILED") return { terms: [], called: true };
     throw e;
   }

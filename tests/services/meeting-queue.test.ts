@@ -18,6 +18,8 @@ import {
 import { assembleWav, meetingDir, storeChunk } from "@/server/meetings/files";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { getRuntime } from "@/server/runtime";
+import { AppError } from "@/server/errors";
+import { FEATURE_OFF_MESSAGES } from "@/server/authz/features";
 import { POST } from "@/app/api/meetings/[id]/transcribe/route";
 import { createTestDb } from "../helpers/testDb";
 import { createProjectFor, createUser } from "../helpers/fixtures";
@@ -439,6 +441,15 @@ describe("meeting final-pass queue", () => {
     start(stt, { onTranscribed: async () => { throw new Error("AI exploded: sk-raw"); } });
     await statusOf(id, "done");
     expect((await row(id)).error).toBe(REPORT_FAILED_MESSAGE);
+    expect(await segs(id, "final")).toHaveLength(2);
+  });
+
+  it("a report refused with FEATURE_OFF ends done with that message (no stuck status)", async () => {
+    const { stt } = ctlStt();
+    const id = await queuedMeeting();
+    start(stt, { onTranscribed: async () => { throw new AppError("FEATURE_OFF", FEATURE_OFF_MESSAGES.meeting); } });
+    await statusOf(id, "done");
+    expect((await row(id)).error).toBe(FEATURE_OFF_MESSAGES.meeting);
     expect(await segs(id, "final")).toHaveLength(2);
   });
 

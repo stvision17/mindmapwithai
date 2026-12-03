@@ -32,6 +32,10 @@ export const user = pgTable("user", {
   contactEmail: text("contact_email"),
   phone: text("phone"),
   theme: text("theme", { enum: ["white", "dark", "mix"] }).default("white").notNull(),
+  // paid feature bundles (admin switches; a master has all regardless: src/server/authz/features.ts)
+  featAi: boolean("feat_ai").default(false).notNull(),
+  featSearch: boolean("feat_search").default(false).notNull(),
+  featMeeting: boolean("feat_meeting").default(false).notNull(),
 });
 
 export const session = pgTable("session", {

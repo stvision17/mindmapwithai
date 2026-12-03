@@ -6,6 +6,7 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { meeting, meetingSegment, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
+import { hasFeature } from "@/server/authz/features";
 import { getMeetingAccess, meetingSettings, monthlyLimitReached, type Meeting, type MeetingStatus } from "./service";
 import { ASSEMBLY_RETRY_ERROR, acceptsAudio, liveLimits, verifyMeetingToken, type LiveLimits } from "./audio-auth";
 import { BYTES_PER_SEC, assembleWav, audioStale, storeChunk, storedSeqs } from "./files";
@@ -672,6 +673,11 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     // `failed` only when it was audio assembly that failed (late chunks may complete it); never a pipeline failure
     if (!acceptsAudio(m)) {
       return { code: CLOSE.CONFLICT, reason: "NOT_RECORDING" };
+    }
+    // starting a recording needs the creator's `meeting` bundle; a recording already under way is never cut off by
+    // the switch (reconnects and late chunks go on), only its later AI stages are refused
+    if (m.status === "ready" && !(await hasFeature(db, m.createdBy ?? u.id, "meeting"))) {
+      return { code: CLOSE.FORBIDDEN, reason: "FEATURE_OFF" };
     }
     return withLock(async () => {
       const known = states.get(m.id);

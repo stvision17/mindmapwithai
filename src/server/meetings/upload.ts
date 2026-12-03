@@ -5,6 +5,7 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { meeting } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
+import { requireFeature } from "@/server/authz/features";
 import { getRuntime } from "@/server/runtime";
 import { publish } from "./events";
 import {
@@ -58,6 +59,8 @@ async function manageUpload(db: DB, u: SessionUser, id: string): Promise<Meeting
   const { meeting: m, access } = await getMeetingAccess(db, u, id);
   if (access !== "manage") throw new AppError("FORBIDDEN", "업로드할 권한이 없습니다");
   if (m.source !== "upload") throw new AppError("VALIDATION", "파일을 올릴 수 없는 회의입니다");
+  // the creator's `meeting` bundle (no creator: the uploader, as the monthly limit check does)
+  await requireFeature(db, m.createdBy ?? u.id, "meeting");
   return m;
 }
 
