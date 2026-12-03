@@ -16,6 +16,8 @@ async function freshUser(browser: Browser, nickname = "김민지") {
   const list = await (await ctx.request.get(`/api/admin/users?query=${u.username}`)).json();
   const id = list.users.find((x: { username: string }) => x.username === u.username).id;
   await ctx.request.post(`/api/admin/users/${id}/approve`, { data: {} });
+  // new accounts start with the paid bundles off
+  await ctx.request.put(`/api/admin/users/${id}/features`, { data: { ai: true, search: true, meeting: true } });
   await ctx.close();
   return u;
 }

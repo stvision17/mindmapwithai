@@ -4,6 +4,7 @@ import type { SessionUser } from "@/server/auth/session";
 import { meeting, meetingAttendee, meetingReport, meetingSegment, projectMember, user } from "@/server/db/schema";
 import { canCreateMapInProject } from "@/server/authz/permissions";
 import { AppError } from "@/server/errors";
+import { requireFeature } from "@/server/authz/features";
 import { getActiveProject, getProjectRole, type ProjectRole } from "@/server/services/projects";
 import { getSetting, setSetting } from "@/server/services/settings";
 import { getRuntime } from "@/server/runtime";
@@ -233,6 +234,8 @@ export async function createMeeting(
   const { role, ok } = await roleOf(db, u, i.projectId);
   if (!ok) throw new AppError("FORBIDDEN", "회의를 시작할 권한이 없습니다");
   if (!canCreateMapInProject(u.role === "admin", role)) throw new AppError("FORBIDDEN", "회의를 시작할 권한이 없습니다");
+  // the creator is billed for the meeting's STT and AI: their own `meeting` bundle
+  await requireFeature(db, u.id, "meeting");
   if (i.source !== "live" && i.source !== "upload") throw new AppError("VALIDATION", "잘못된 요청입니다");
   const title = typeof i.title === "string" ? i.title.trim().slice(0, 120) : "";
   if (!title) throw new AppError("VALIDATION", "회의 제목을 입력해 주세요");
@@ -396,6 +399,8 @@ export async function deleteMeeting(db: DB, u: SessionUser, meetingId: string): 
  */
 export async function requestTranscription(db: DB, u: SessionUser, meetingId: string): Promise<void> {
   const m = await requireManage(db, u, meetingId);
+  // a new STT pass is billed to the creator (no creator: the requester, as the upload's quota check does)
+  await requireFeature(db, m.createdBy ?? u.id, "meeting");
   if (m.status !== "queued") {
     if (m.status !== "done" && m.status !== "failed") throw new AppError("CONFLICT", "지금은 받아쓰기를 요청할 수 없어요");
     if (!(await hasAssembledAudio(meetingId))) throw new AppError("VALIDATION", AUDIO_MISSING_MESSAGE);

@@ -15,6 +15,7 @@ export type AppErrorCode =
   | "AI_EXHAUSTED"
   | "AI_UNAVAILABLE"
   | "AI_FAILED"
+  | "FEATURE_OFF"
   | "RATE_LIMITED"
   | "SIGNUP_CLOSED"
   | "CONFLICT"

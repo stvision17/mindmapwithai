@@ -1,8 +1,8 @@
 import * as Y from "yjs";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { createPool, type DB } from "@/server/db/client";
-import { map } from "@/server/db/schema";
+import { map, user } from "@/server/db/schema";
 import { fromOutline } from "@/lib/mindmap/outline";
 import type { LayoutKind } from "@/lib/mindmap/doc";
 import { createAuth } from "@/server/auth/auth";
@@ -27,6 +27,9 @@ export async function seedUsers(db: DB) {
       { role: u.role },
     );
   }
+  // accounts start with the paid bundles off; the e2e users exercise AI, web search and meetings
+  const names = Object.values(E2E_USERS).map((u) => u.username);
+  await db.update(user).set({ featAi: true, featSearch: true, featMeeting: true }).where(inArray(user.username, names));
 }
 
 /**

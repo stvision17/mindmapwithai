@@ -512,7 +512,9 @@ export async function runMapCompletion(
 }
 
 /** Errors runAiCall throws before any model is reached (as ai.ts isUnbilled). */
-const unbilled = (e: unknown) => e instanceof AppError && (e.code === "AI_LIMIT" || e.code === "AI_EXHAUSTED" || e.code === "AI_UNAVAILABLE");
+const unbilled = (e: unknown) =>
+  e instanceof AppError &&
+  (e.code === "AI_LIMIT" || e.code === "AI_EXHAUSTED" || e.code === "AI_UNAVAILABLE" || e.code === "FEATURE_OFF");
 
 async function complete(
   deps: MeetingAiDeps,

@@ -32,6 +32,7 @@ import { branchRefs } from "./refs";
 import type { ExpandIdea, OrganizeItem, ReduceItem } from "@/lib/mindmap/aiApply";
 import type { SearchCategory } from "@/lib/mindmap/searchCategory";
 import { checkAndRecordUsage, isSelectableModel, logAiCall, refundUsage } from "./usage";
+import { bundleFor, requireFeature, type FeatureBundle } from "@/server/authz/features";
 
 export const AI_KEYS = {
   /** `{ since: ISO string }` while the API account is out of credit; absent otherwise. */
@@ -158,8 +159,10 @@ async function organizeWithMeeting(
   return { feature: "organize", items, targetId: ctx.targetId };
 }
 
-async function execute(ai: AiClient, deps: AiDeps, userId: string, input: AiInput): Promise<AiOutput> {
-  const { tree, title } = await loadTree(deps, input.mapId);
+type LoadedTree = Awaited<ReturnType<typeof loadTree>>;
+
+async function execute(ai: AiClient, deps: AiDeps, userId: string, input: AiInput, pre: LoadedTree | null): Promise<AiOutput> {
+  const { tree, title } = pre ?? (await loadTree(deps, input.mapId));
   const model = await modelFor(deps.db, input.feature);
   if (input.feature === "expand" || input.feature === "organize" || input.feature === "reduce") {
     const found = findInTree(tree, input.nodeId);
@@ -167,6 +170,8 @@ async function execute(ai: AiClient, deps: AiDeps, userId: string, input: AiInpu
     if (input.feature === "expand") {
       // Decided from the stored node text, never from a client flag.
       if (wantsSearch(found.node.text)) {
+        // runAi decided the bundle from `pre`; without it (the state appeared only now) check here (refunded on throw)
+        if (!pre) await requireFeature(deps.db, userId, "search");
         // Privacy: only the node's path, its siblings and its children go out (no map outline).
         const parent = found.node.parentId ? findInTree(tree, found.node.parentId)?.node : undefined;
         const ideas = await searchExpandBranch(ai, {
@@ -219,7 +224,17 @@ export async function runAi(deps: AiDeps, userId: string, input: AiInput): Promi
   const access = await getMapAccess(deps.db, userId, input.mapId);
   if (!access) throw new AppError("NOT_FOUND", "맵을 찾을 수 없습니다");
   if (!can(access, "edit")) throw new AppError("FORBIDDEN", "편집 권한이 있어야 AI를 쓸 수 있어요");
-  return runAiCall(deps, userId, input.feature, (ai) => execute(ai, deps, userId, input));
+  // An expand on a node asking for a web search needs the `search` bundle (no silent fallback to a plain expand). It is
+  // decided here, before any quota is used, from the tree that execute then uses, so an edit in between cannot flip it.
+  // A missing map state or node is left for execute to report as before.
+  let pre: LoadedTree | null = null;
+  let bundle: FeatureBundle = bundleFor(input.feature);
+  if (input.feature === "expand") {
+    pre = await loadTree(deps, input.mapId).catch(() => null);
+    const found = pre ? findInTree(pre.tree, input.nodeId) : null;
+    if (found && wantsSearch(found.node.text)) bundle = bundleFor("search");
+  }
+  return runAiCall(deps, userId, input.feature, (ai) => execute(ai, deps, userId, input, pre), { bundle });
 }
 
 /** The CLI master must still be an active, unbanned administrator (checked on every request). */
@@ -233,8 +248,9 @@ async function isActiveAdmin(db: DB, userId: string): Promise<boolean> {
 }
 
 /**
- * Feature-agnostic AI call billed to `userId` (no permission check: callers do their own).
- * Order: credit state, monthly quota, `request`, log. The CLI is used only for the
+ * Feature-agnostic AI call billed to `userId` (no map permission check: callers do their own).
+ * Order: the billed user's feature bundle (`opts.bundle`, else bundleFor(feature); FEATURE_OFF before any quota is
+ * used), credit state, monthly quota, `request`, log. The CLI is used only for the
  * configured master while the API is out of credit; nobody else's request ever reaches it.
  *
  * `request` gets a logging client and may run more than once: when the API answers that the
@@ -246,9 +262,11 @@ export async function runAiCall<R>(
   userId: string,
   feature: AiFeature,
   request: (ai: AiClient) => Promise<R>,
+  opts: { bundle?: FeatureBundle } = {},
 ): Promise<R> {
   const { db } = deps;
   const now = deps.now ?? (() => new Date());
+  await requireFeature(db, userId, opts.bundle ?? bundleFor(feature));
   const cliUser = await getSetting<string | null>(db, AI_KEYS.cliUser, null);
   const isMaster = !!cliUser && cliUser === userId && !!deps.cli && (await isActiveAdmin(db, userId));
   const exhausted = await getExhausted(db);

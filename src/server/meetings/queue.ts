@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
+import { AppError } from "@/server/errors";
 import { meeting, meetingAttendee, meetingReport, meetingSegment } from "@/server/db/schema";
 import { publish, type MeetingEvent, type SegmentDto } from "./events";
 import { copyForJob, removeJobCopy, sweepUploadLeftovers } from "./files";
@@ -275,7 +276,8 @@ export function startMeetingQueue(deps: MeetingQueueDeps): MeetingQueue {
       if (r?.note) error = r.note;
     } catch (e) {
       console.error(`[meeting-queue] ${m.id} report failed:`, rawText(e));
-      error = REPORT_FAILED_MESSAGE;
+      // the creator's `meeting` bundle is off: say so instead of the generic failure (the transcript stays)
+      error = e instanceof AppError && e.code === "FEATURE_OFF" ? e.message : REPORT_FAILED_MESSAGE;
     }
     if (rerun.delete(m.id)) {
       await setOwned(m, { status: "queued", progress: 0, error: null });

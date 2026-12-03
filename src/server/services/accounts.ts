@@ -9,6 +9,7 @@ import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
 import { normalizeTheme, type Theme } from "@/lib/theme";
 import { isValidContactEmail } from "@/lib/email";
 import { ensurePersonalProject } from "@/server/services/projects";
+import { getMasterUserIds, isMaster, type Features } from "@/server/authz/features";
 import { consumeSignupInvite, isSignupInviteValid } from "@/server/services/invites";
 import { notifySignup } from "@/server/mail/notify";
 import { internalEmail, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, USERNAME_RE, type Auth } from "@/server/auth/auth";
@@ -199,6 +200,10 @@ export interface UserRow {
   phone: string | null;
   mustChangePassword: boolean;
   createdAt: Date;
+  /** Effective paid bundles (a master reads all on, whatever the columns hold). */
+  features: Features;
+  /** A master account: its switches are locked; only another master may ban it or reset its password. */
+  isMaster: boolean;
 }
 
 export async function listUsers(
@@ -225,11 +230,22 @@ export async function listUsers(
       phone: user.phone,
       mustChangePassword: user.mustChangePassword,
       createdAt: user.createdAt,
+      featAi: user.featAi,
+      featSearch: user.featSearch,
+      featMeeting: user.featMeeting,
     })
     .from(user)
     .where(and(...conds))
     .orderBy(desc(user.createdAt));
-  return rows;
+  const masters = new Set(await getMasterUserIds(db));
+  return rows.map(({ featAi, featSearch, featMeeting, ...r }) => {
+    const master = masters.has(r.id);
+    return {
+      ...r,
+      features: master ? { ai: true, search: true, meeting: true } : { ai: featAi, search: featSearch, meeting: featMeeting },
+      isMaster: master,
+    };
+  });
 }
 
 /** A manageable user; the meeting AI system user reads as missing (never approved, reset or banned). */
@@ -237,6 +253,41 @@ async function mustGetUser(db: DB, userId: string) {
   if (userId === MEETING_AI_USER_ID) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
   const [u] = await db.select().from(user).where(eq(user.id, userId)).limit(1);
   if (!u) throw new AppError("NOT_FOUND", "사용자를 찾을 수 없습니다");
+  return u;
+}
+
+/** Only a master may ban a master or reset its password. */
+async function guardMasterTarget(db: DB, actorId: string, userId: string): Promise<void> {
+  if ((await isMaster(db, userId)) && !(await isMaster(db, actorId))) {
+    throw new AppError("FORBIDDEN", "마스터 계정은 다른 마스터만 관리할 수 있어요");
+  }
+}
+
+export type FeaturesPatch = Partial<Features>;
+
+/**
+ * Switches a user's paid bundles (any admin, own account included; the route checks the admin). Omitted keys stay.
+ * A master's switches are locked; the meeting AI system user reads as missing.
+ */
+export async function setFeatures(db: DB, _actorId: string, userId: string, patch: FeaturesPatch): Promise<Features> {
+  if (!patch || typeof patch !== "object") throw new AppError("VALIDATION", "잘못된 요청입니다");
+  for (const [k, v] of Object.entries(patch)) {
+    if ((k !== "ai" && k !== "search" && k !== "meeting") || typeof v !== "boolean") {
+      throw new AppError("VALIDATION", "잘못된 요청입니다");
+    }
+  }
+  await mustGetUser(db, userId);
+  if (await isMaster(db, userId)) throw new AppError("FORBIDDEN", "마스터 계정의 기능 권한은 바꿀 수 없어요");
+  const set: Partial<typeof user.$inferInsert> = {};
+  if (patch.ai !== undefined) set.featAi = patch.ai;
+  if (patch.search !== undefined) set.featSearch = patch.search;
+  if (patch.meeting !== undefined) set.featMeeting = patch.meeting;
+  if (Object.keys(set).length) await db.update(user).set(set).where(eq(user.id, userId));
+  const [u] = await db
+    .select({ ai: user.featAi, search: user.featSearch, meeting: user.featMeeting })
+    .from(user)
+    .where(eq(user.id, userId))
+    .limit(1);
   return u;
 }
 
@@ -267,10 +318,11 @@ export function generateTempPassword(length = 12): string {
 export async function resetPassword(
   db: DB,
   auth: Auth,
-  _adminId: string,
+  adminId: string,
   userId: string,
 ): Promise<{ tempPassword: string }> {
   await mustGetUser(db, userId);
+  await guardMasterTarget(db, adminId, userId);
   const tempPassword = generateTempPassword();
   const ctx = await auth.$context;
   const hash = await ctx.password.hash(tempPassword);
@@ -298,6 +350,7 @@ export async function setBanned(
 ): Promise<void> {
   await mustGetUser(db, userId);
   if (banned && adminId === userId) throw new AppError("VALIDATION", "자기 자신은 정지할 수 없습니다");
+  if (banned) await guardMasterTarget(db, adminId, userId);
   await db
     .update(user)
     .set({ banned, banReason: banned ? (reason?.trim() || null) : null, banExpires: null })

@@ -6,7 +6,7 @@ import type { DB } from "@/server/db/client";
 import { createAuth, type Auth } from "@/server/auth/auth";
 import { createActiveUser } from "@/server/services/accounts";
 import { meeting, projectMember } from "@/server/db/schema";
-import { createProjectFor } from "../helpers/fixtures";
+import { createProjectFor, grantFeatures } from "../helpers/fixtures";
 import { createMeeting } from "@/server/meetings/service";
 import { createFakeSttClient } from "@/server/meetings/stt-client";
 import { GET as audioGET } from "@/app/api/meetings/[id]/audio/route";
@@ -29,6 +29,7 @@ beforeAll(async () => {
   const ids: Record<string, string> = {};
   for (const name of ["mt_owner", "mt_viewer", "mt_stranger"]) {
     ids[name] = (await createActiveUser(db, auth, { username: name, password: "password-1234", nickname: name })).userId;
+    await grantFeatures(db, ids[name]);
   }
   globalThis.__mindmapRuntime = { events: new EventEmitter(), collab: null, db, stt: createFakeSttClient() } as never;
   globalThis.__mindmapAuth = auth;

@@ -18,7 +18,7 @@ import { createFakeSttClient, type LiveStt, type SttClient } from "@/server/meet
 import { assembleWav, meetingDir, storeChunk } from "@/server/meetings/files";
 import { subscribe, type MeetingEvent } from "@/server/meetings/events";
 import { createTestDb } from "../helpers/testDb";
-import { createProjectFor, createUser } from "../helpers/fixtures";
+import { createProjectFor, createUser, grantFeatures } from "../helpers/fixtures";
 import { setSetting } from "@/server/services/settings";
 import { waitFor } from "../helpers/collab";
 
@@ -886,6 +886,25 @@ describe("meeting audio socket", () => {
     const fourth = await connect(ids[3]);
     expect(await fourth.closed).toEqual({ code: 4429, reason: "CONCURRENCY" });
     expect((await row(ids[3])).status).toBe("ready");
+  });
+
+  it("the creator's meeting bundle off: a ready meeting does not start, a recording under way goes on", async () => {
+    await start();
+    const ready = await newMeeting("ready");
+    const rec = await newMeeting("rec");
+    const a = await connect(rec);
+    a.chunk(0);
+    await a.waitMsg(ackOf(0));
+    a.ws.close();
+    await grantFeatures(db, owner.id, { meeting: false });
+    const refused = await connect(ready);
+    expect(await refused.closed).toEqual({ code: 4403, reason: "FEATURE_OFF" });
+    expect((await row(ready)).status).toBe("ready");
+    // reconnecting to the recording keeps it going (audio is never cut off by the switch)
+    const b = await connect(rec);
+    b.chunk(1);
+    await b.waitMsg(ackOf(1));
+    expect((await row(rec)).status).toBe("recording");
   });
 
   it("socket rejects token for another meeting", async () => {

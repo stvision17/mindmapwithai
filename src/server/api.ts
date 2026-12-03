@@ -16,6 +16,7 @@ const STATUS: Partial<Record<AppErrorCode, number>> = {
   AI_EXHAUSTED: 503,
   AI_UNAVAILABLE: 503,
   AI_FAILED: 502,
+  FEATURE_OFF: 403,
   CONFLICT: 409,
   MEETING_LIMIT: 429,
   LIMIT: 409,

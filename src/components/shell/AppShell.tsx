@@ -31,6 +31,10 @@ export interface ShellUser {
   nickname: string;
   role: "user" | "admin";
   theme: Theme;
+  /** The user's own paid bundles (server: getFeatures; a master has all). Buttons of an off bundle hide or disable. */
+  features: { ai: boolean; search: boolean; meeting: boolean };
+  /** A master account (switches locked on). */
+  isMaster: boolean;
 }
 
 export interface ShellProject {
