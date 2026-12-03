@@ -24,7 +24,8 @@ import { createTestDb } from "../helpers/testDb";
 import { TEST_SECRET, startCollab, waitFor, type CollabTestEnv } from "../helpers/collab";
 import { signCollabToken } from "@/server/collab/auth";
 import { meetingFixture, newMeeting, reportOf, setFinals } from "../helpers/meetings";
-import { createProjectFor } from "../helpers/fixtures";
+import { createProjectFor, grantFeatures } from "../helpers/fixtures";
+import { FEATURE_OFF_MESSAGES } from "@/server/authz/features";
 
 // the runtime: its event bus (the collab server listens on it), the db, and the reorganize hook under test
 const hoisted = vi.hoisted(() => ({ rt: {} as Record<string, unknown> }));
@@ -403,6 +404,23 @@ describe("map completion (2단계)", () => {
 });
 
 describe("자료로 다시 정리 (reorganize)", () => {
+  it("the creator's meeting bundle off: reorganize ends done with the FEATURE_OFF message, the attempt given back", async () => {
+    const id = await doneMeeting();
+    await generateFinalReport(deps(), id);
+    const runs = (await reportOf(db, id)).finalRuns;
+    await db.update(meeting).set({ status: "reporting" }).where(eq(meeting.id, id));
+    await grantFeatures(db, owner.id, { meeting: false });
+    ai = recording(() => {
+      throw new Error("no model call expected");
+    });
+    await reorganizeMeeting(deps(), id, "all");
+    const [m] = await db.select().from(meeting).where(eq(meeting.id, id));
+    expect(m.status).toBe("done");
+    expect(m.error).toBe(FEATURE_OFF_MESSAGES.meeting);
+    expect((await reportOf(db, id)).finalRuns).toBe(runs);
+    expect(features()).toEqual([]);
+  });
+
   it("reorganize all applies no 1단계 delta", async () => {
     const id = await doneMeeting();
     await generateFinalReport(deps(), id);

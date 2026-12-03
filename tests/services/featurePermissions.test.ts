@@ -6,7 +6,7 @@ import * as Y from "yjs";
 import { eq, sql } from "drizzle-orm";
 import { createTestDb } from "../helpers/testDb";
 import { createMapRow, createProjectFor, createUser, grantFeatures } from "../helpers/fixtures";
-import { meetingSession } from "../helpers/meetings";
+import { meetingFixture, meetingSession } from "../helpers/meetings";
 import type { DB } from "@/server/db/client";
 import { aiUsage, map, meeting, user } from "@/server/db/schema";
 import { createAuth, type Auth } from "@/server/auth/auth";
@@ -213,6 +213,25 @@ describe("meeting STT gate", () => {
     await expect(listUploadParts(db, me, m.id, q)).rejects.toMatchObject({ code: "FEATURE_OFF" });
     await grantFeatures(db, me.id, { meeting: true });
     await expect(listUploadParts(db, me, m.id, q)).resolves.toBeDefined();
+  });
+});
+
+describe("meeting gate: the creator decides, never the attendee", () => {
+  it("an editor with every bundle off works on a meeting whose creator has `meeting`; the inverse is refused", async () => {
+    const { owner, editor, projectId } = await meetingFixture(db);
+    await grantFeatures(db, editor.id, OFF);
+    const m = await createMeeting(db, owner, { projectId, title: "업로드", source: "upload", attendees: [] });
+    const q = { total: 1, name: "a.wav", size: 10, lastModified: 0 };
+    await expect(listUploadParts(db, editor, m.id, q)).resolves.toBeDefined();
+    await db.update(meeting).set({ status: "done" }).where(eq(meeting.id, m.id));
+    // past the gate: refused only because no audio was ever assembled
+    await expect(requestTranscription(db, editor, m.id)).rejects.toMatchObject({ code: "VALIDATION" });
+    // creator off, editor on
+    await grantFeatures(db, owner.id, OFF);
+    await grantFeatures(db, editor.id, { ai: true, search: true, meeting: true });
+    await expect(requestTranscription(db, editor, m.id)).rejects.toMatchObject({ code: "FEATURE_OFF" });
+    await db.update(meeting).set({ status: "ready" }).where(eq(meeting.id, m.id));
+    await expect(listUploadParts(db, editor, m.id, q)).rejects.toMatchObject({ code: "FEATURE_OFF" });
   });
 });
 
