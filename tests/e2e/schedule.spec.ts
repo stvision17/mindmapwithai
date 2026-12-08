@@ -91,7 +91,7 @@ test("dashboard shows upcoming item", async ({ page }) => {
   const title = unique("곧마감");
   await addItem(page, projectId, title, plusDays(-1), plusDays(3));
   await page.goto("/");
-  await expect(page.getByTestId("upcoming-list").getByText(title)).toBeVisible();
+  await expect(page.getByTestId("dash-calendar").getByText(title).first()).toBeVisible();
 });
 
 test("viewers see the table read-only and cannot create", async ({ page, browser }) => {
@@ -109,4 +109,27 @@ test("viewers see the table read-only and cannot create", async ({ page, browser
   const list = await bp.request.get(`/api/schedule?projectId=${projectId}&from=2000-01-01&to=2999-12-31`);
   expect((await list.json()).items).toEqual([]);
   await bob.close();
+});
+
+test("dashboard: favorites lead the recent maps, and wide screens never scroll the page", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "one layout check is enough");
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const fav = await newMap(page, projectId, unique("즐겨"));
+  const later = await newMap(page, projectId, unique("나중"));
+  expect((await page.request.put(`/api/maps/${fav.id}/favorite`, { data: { on: true } })).ok()).toBeTruthy();
+  await page.goto("/");
+  const rows = page.getByTestId("recent-maps").locator("li");
+  await expect(page.getByTestId("recent-maps")).toContainText(later.title);
+  // alice may have other favorites from other tests: only the order of these two matters
+  const texts = await rows.allTextContents();
+  const at = (t: string) => texts.findIndex((x) => x.includes(t));
+  expect(at(fav.title)).toBeGreaterThanOrEqual(0);
+  expect(at(fav.title)).toBeLessThan(at(later.title));
+  await expect(page.getByRole("heading", { name: "즐겨찾기" })).toHaveCount(0);
+  await expect(page.getByTestId("dash-calendar").getByRole("region", { name: "달력" })).toBeVisible();
+  // the page itself fits the 1440×900 viewport; panels scroll inside
+  expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBeLessThanOrEqual(0);
+  const dir = process.env.DASH_SHOTS;
+  if (dir) await page.screenshot({ path: `${dir}/dashboard-1440.png` });
 });

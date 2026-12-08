@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useId, useRef, useState, type FocusEvent } from "react";
 import { cn } from "@/lib/utils";
-import { AI_USAGE_CHANGED, creditState, monthLabel, usd2, won, wonSign, type CreditSummary, type CreditTone } from "@/lib/aiCredit";
+import { AI_USAGE_CHANGED, creditBar, creditState, monthLabel, usd2, won, wonSign, type CreditSummary, type CreditTone } from "@/lib/aiCredit";
 
 const REFRESH_MS = 60_000;
 
@@ -28,8 +28,8 @@ const TONE_CLS: Record<CreditTone, string> = {
  * names so Tailwind sees them.)
  */
 const COMPACT = {
-  md: { short: "md:hidden", wide: "max-md:hidden", pad: "md:px-2.5", skeleton: "w-14 md:w-40", pop: "max-md:fixed max-md:right-3 max-md:top-[4.25rem] max-md:w-[min(20rem,calc(100vw-1.5rem))] md:absolute md:top-full md:right-0 md:mt-2 md:w-80" },
-  xl: { short: "xl:hidden", wide: "max-xl:hidden", pad: "xl:px-2.5", skeleton: "w-14 xl:w-40", pop: "max-xl:fixed max-xl:right-3 max-xl:top-[4.25rem] max-xl:w-[min(20rem,calc(100vw-1.5rem))] xl:absolute xl:top-full xl:right-0 xl:mt-2 xl:w-80" },
+  md: { short: "md:hidden", wide: "max-md:hidden", pad: "md:px-2.5", skeleton: "w-14 md:w-48", pop: "max-md:fixed max-md:right-3 max-md:top-[4.25rem] max-md:w-[min(20rem,calc(100vw-1.5rem))] md:absolute md:top-full md:right-0 md:mt-2 md:w-80" },
+  xl: { short: "xl:hidden", wide: "max-xl:hidden", pad: "xl:px-2.5", skeleton: "w-14 xl:w-48", pop: "max-xl:fixed max-xl:right-3 max-xl:top-[4.25rem] max-xl:w-[min(20rem,calc(100vw-1.5rem))] xl:absolute xl:top-full xl:right-0 xl:mt-2 xl:w-80" },
 } as const;
 
 /**
@@ -121,12 +121,14 @@ export function CreditChip({ isAdmin, compactBelow = "md" }: { isAdmin: boolean;
   }
   const { percent, tone, spent } = creditState(data);
   const hasBudget = percent !== null;
+  const bar = creditBar(data);
   // Short label: 소진 alone when spent (no percent, no badge) so it stays narrow on phones.
   const short = spent ? "AI 소진" : hasBudget ? `AI ${percent}%` : "AI";
   const label = [
     `AI 크레딧 사용량${hasBudget ? ` ${percent}%` : ""}`,
     `총 ${won(data.totalKrw)} / 한도 ${hasBudget ? won(data.budgetKrw) : "없음"}`,
     `내 ${won(data.mineKrw)}`,
+    ...(bar ? [barText(bar)] : []),
     ...(spent ? ["소진"] : []),
   ].join(", ");
 
@@ -154,12 +156,17 @@ export function CreditChip({ isAdmin, compactBelow = "md" }: { isAdmin: boolean;
       >
         <span className={c.short}>{short}</span>
         <span className={cn("flex items-center gap-1", c.wide)}>
-          <span className="flex flex-col items-start leading-tight">
-            <span>
-              AI {wonSign(data.totalKrw)} / {hasBudget ? wonSign(data.budgetKrw) : "한도 없음"}
+          {bar ? (
+            <span className="flex w-44 flex-col gap-1 leading-tight">
+              <BudgetBar bar={bar} tone={tone} className="h-2" />
+              <span className={cn("text-xs font-medium", tone === "normal" && "text-muted-foreground")}>AI {barText(bar)}</span>
             </span>
-            <span className={cn("text-xs font-medium", tone === "normal" && "text-muted-foreground")}>내 {wonSign(data.mineKrw)}</span>
-          </span>
+          ) : (
+            <span className="flex flex-col items-start leading-tight">
+              <span>AI {wonSign(data.totalKrw)} / 한도 없음</span>
+              <span className={cn("text-xs font-medium", tone === "normal" && "text-muted-foreground")}>내 {wonSign(data.mineKrw)}</span>
+            </span>
+          )}
           {spent && <span className="rounded-sm bg-destructive px-1 text-xs font-bold text-background">소진</span>}
         </span>
       </button>
@@ -180,19 +187,14 @@ export function CreditChip({ isAdmin, compactBelow = "md" }: { isAdmin: boolean;
               AI 크레딧이 소진되었어요
             </p>
           )}
-          {hasBudget && (
-            <div
-              role="progressbar"
-              aria-label="한도 대비 총사용량"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.min(100, percent)}
-              className="mt-3 h-2 overflow-hidden rounded-full bg-muted"
-            >
-              <div
-                className={cn("h-full rounded-full", tone === "danger" ? "bg-destructive" : tone === "warning" ? "bg-warning" : "bg-primary")}
-                style={{ width: `${Math.min(100, percent)}%` }}
-              />
+          {bar && (
+            <div className="mt-3">
+              <BudgetBar bar={bar} tone={tone} className="h-3" track="bg-muted" />
+              <p className="mt-1.5 flex justify-between text-xs tabular-nums">
+                <Legend swatch={TONE_FILL[tone]} label={`내 ${bar.mine}%`} />
+                <Legend swatch={cn(TONE_FILL[tone], "opacity-40")} label={`전체 ${bar.total}%`} />
+                <Legend swatch="bg-muted border border-border" label={`남음 ${bar.left}%`} />
+              </p>
             </div>
           )}
           <dl className="mt-3 space-y-2 text-sm">
@@ -221,6 +223,39 @@ export function CreditChip({ isAdmin, compactBelow = "md" }: { isAdmin: boolean;
         </div>
       )}
     </div>
+  );
+}
+
+const TONE_FILL: Record<CreditTone, string> = { normal: "bg-primary", warning: "bg-warning", danger: "bg-destructive" };
+
+type Bar = NonNullable<ReturnType<typeof creditBar>>;
+const barText = (b: Bar) => `내 ${b.mine}% · 전체 ${b.total}% · 남음 ${b.left}%`;
+
+/** One budget bar: 내 사용 (solid), everyone else's (faded) on top of the 남은 한도 track. */
+function BudgetBar({ bar, tone, className, track = "bg-background" }: { bar: Bar; tone: CreditTone; className?: string; track?: string }) {
+  return (
+    <span
+      role="progressbar"
+      aria-label="한도 대비 총사용량"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.min(100, bar.total)}
+      aria-valuetext={barText(bar)}
+      data-testid="credit-bar"
+      className={cn("flex w-full overflow-hidden rounded-full", track, className)}
+    >
+      <span className={cn("h-full", TONE_FILL[tone])} style={{ width: `${bar.mineWidth}%` }} />
+      <span className={cn("h-full opacity-40", TONE_FILL[tone])} style={{ width: `${bar.othersWidth}%` }} />
+    </span>
+  );
+}
+
+function Legend({ swatch, label }: { swatch: string; label: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span aria-hidden className={cn("size-2.5 rounded-sm", swatch)} />
+      {label}
+    </span>
   );
 }
 

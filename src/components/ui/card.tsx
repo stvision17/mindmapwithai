@@ -11,9 +11,10 @@ export function Panel({
   description,
   action,
   className,
+  bodyClassName,
   children,
   ...props
-}: { title: string; description?: string; action?: React.ReactNode } & Omit<HTMLAttributes<HTMLElement>, "title">) {
+}: { title: string; description?: string; action?: React.ReactNode; bodyClassName?: string } & Omit<HTMLAttributes<HTMLElement>, "title">) {
   return (
     <section className={cn("rounded-xl border border-border bg-card text-card-foreground shadow-card", className)} {...props}>
       <header className="flex items-start justify-between gap-3 px-5 pt-5 pb-3">
@@ -23,7 +24,7 @@ export function Panel({
         </div>
         {action}
       </header>
-      <div className="px-5 pb-5">{children}</div>
+      <div className={cn("px-5 pb-5", bodyClassName)}>{children}</div>
     </section>
   );
 }
