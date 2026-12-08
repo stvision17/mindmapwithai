@@ -9,27 +9,27 @@
 
 ```
 [인터넷 / 사내 기기]
-      │ https://stvision.synology.me:9094
+      │ https://<your-domain>:9094
       ▼
 공유기 (외부 9094 → NAS)
       ▼
-시놀로지 NAS 192.168.0.10
+시놀로지 NAS <NAS_IP>
   DSM 역방향 프록시 (nginx) — HTTPS 종료, Let's Encrypt 인증서(자동 갱신)
   X-Forwarded-For / X-Forwarded-Proto, WebSocket(Upgrade/Connection) 헤더 전달
       │ HTTP
       ▼
-앱 PC 192.168.0.51:9094  (이 PC, Windows)
+앱 PC <APP_PC_IP>:9094  (이 PC, Windows)
   start-prod.cmd  →  node --import tsx server.ts (Next 16 + 실시간 편집 /collab)
-  Windows 방화벽: 9094는 192.168.0.10(NAS)에서 오는 접속만 허용
-  업로드 이미지: E:\webServer\StvisionMindmap\runtime\uploads\
+  Windows 방화벽: 9094는 <NAS_IP>(NAS)에서 오는 접속만 허용
+  업로드 이미지: <앱 폴더>\runtime\uploads\
       │ PostgreSQL (사내망)
       ▼
-내부 서버 192.168.0.38  ~/mindmap-db/ (Docker Compose, PostgreSQL 18, 포트 5433)
+내부 서버 <DB_SERVER_IP>  ~/mindmap-db/ (Docker Compose, PostgreSQL 18, 포트 5433)
   앱 PC만 접속 허용(pg_hba), 매일 03:00 덤프 → ~/mindmap-db/backups/ (14일 보관)
   설정 원본: 저장소 deploy/db/
 ```
 
-- 사내에서도 **같은 주소** `https://stvision.synology.me:9094`로 접속한다 (쿠키가 https 주소 기준이라 `http://192.168.0.51:9094`로는 로그인이 유지되지 않는다).
+- 사내에서도 **같은 주소** `https://<your-domain>:9094`로 접속한다 (쿠키가 https 주소 기준이라 `http://<APP_PC_IP>:9094`로는 로그인이 유지되지 않는다).
 - 클라이언트 IP: 앱은 TCP로 직접 붙은 상대가 `TRUSTED_PROXY_IPS`(기본 `192.168.0.10`)일 때만 `X-Forwarded-For`를 믿고, 그 외에는 소켓 주소를 쓴다. 로그인 시도 제한(Better Auth 레이트 리밋)은 이 주소 기준이라 한 사람의 로그인 실패가 다른 사람을 막지 않는다.
 - 인증: Better Auth `baseURL`·신뢰 출처 = `APP_URL`. `APP_URL`이 https이면 쿠키는 `Secure`(`__Secure-` 접두사). 로그인 후 이동(리다이렉트)도 `APP_URL` 기준이며 요청의 Host 헤더는 쓰지 않는다.
 
@@ -45,9 +45,9 @@
 
 | 키 | 필수 | 내용 |
 |---|---|---|
-| `DATABASE_URL` | 예 | `postgres://mindmap:…@192.168.0.38:5433/mindmap` |
+| `DATABASE_URL` | 예 | `postgres://mindmap:…@<DB_SERVER_IP>:5433/mindmap` |
 | `BETTER_AUTH_SECRET` | 예 | 운영용 무작위값(32자 이상). 바꾸면 모든 로그인·실시간 토큰이 무효 |
-| `APP_URL` | 예 | `https://stvision.synology.me:9094` (끝에 `/` 없이) |
+| `APP_URL` | 예 | `https://<your-domain>:9094` (끝에 `/` 없이) |
 | `PORT` | 아니오 | 기본 9094 |
 | `ANTHROPIC_API_KEY` | 아니오 | 없으면 AI 요청은 모두 "AI가 아직 설정되지 않았어요"(AI_UNAVAILABLE)로 거절된다. CLI 대체(관리자 지정 1인)는 **크레딧 소진 상태로 표시됐을 때만** 동작하며, 키가 없으면 그 상태가 자동으로 생기지 않는다(10장) |
 | `TRUSTED_PROXY_IPS` | 아니오 | 쉼표 구분. 기본 `192.168.0.10`. NAS IP가 바뀌면 함께 바꾼다 |
@@ -75,7 +75,7 @@
 PowerShell에서는 실행 정책 때문에 `npm`(npm.ps1)이 막힐 수 있다 → **`npm.cmd`** 를 쓴다.
 
 ```powershell
-cd E:\webServer\StvisionMindmap
+cd <앱 폴더>
 npm.cmd ci
 npm.cmd run db:migrate:prod      # .env.prod의 DB에 적용. 이미 적용됐으면 아무것도 하지 않음
 npm.cmd run build
@@ -95,13 +95,13 @@ npm.cmd run create-admin:prod -- hoons hoons
 ## 4. 시작·종료
 
 ```powershell
-cd E:\webServer\StvisionMindmap
+cd <앱 폴더>
 .\start-prod.cmd
 ```
 
 (탐색기에서 `start-prod.cmd`를 더블클릭해도 된다. `npm run start:prod`도 같은 파일을 부르지만 npm이 중간에 끼므로 권장하지 않는다.)
 
-- 확인: 이 PC에서 `http://localhost:9094/api/health` → `{"ok":true,"stt":false}`(`stt`는 회의록을 켰을 때만 STT 서비스 응답 여부, 13장), 외부(LTE)에서 `https://stvision.synology.me:9094` 로그인·실시간 편집.
+- 확인: 이 PC에서 `http://localhost:9094/api/health` → `{"ok":true,"stt":false}`(`stt`는 회의록을 켰을 때만 STT 서비스 응답 여부, 13장), 외부(LTE)에서 `https://<your-domain>:9094` 로그인·실시간 편집.
 - `start-prod.cmd`는 `NODE_ENV=production`, `ENV_FILE=.env.prod`를 설정하고 `node --import tsx server.ts`를 npm·cross-env 없이 직접 실행한다. cross-env는 Ctrl+C 때 자식 서버를 강제 종료(TerminateProcess)해 저장 절차가 실행되지 않으므로 운영 시작 경로에서 뺐다. 이 창의 Ctrl+C·Ctrl+Break·창 닫기가 서버 프로세스에 직접 전달된다.
 - 시작 로그에 `> trusted proxies (...): 192.168.0.10`이 찍힌다. `WARNING: ignored invalid TRUSTED_PROXY_IPS entries`가 보이면 `.env.prod`의 값을 IP 주소만으로 고친다(호스트 이름·CIDR 불가).
 - **종료는 `start-prod.cmd`를 실행한 그 창에서 Ctrl+C (또는 Ctrl+Break)** — `> shutdown complete`가 보여야 정상이다. 서버는 새 접속을 받지 않고, 실시간 편집 중 아직 저장되지 않은 내용(최대 약 2~10초분)을 DB에 저장한 뒤 DB 연결을 닫고 `> shutdown complete`를 출력하고 끝난다. 8초 안에 끝나지 않으면 강제 종료한다(종료 코드 1, 로그에 `forcing exit`).
@@ -111,7 +111,7 @@ cd E:\webServer\StvisionMindmap
 
 ## 5. ServerTray 등록 (제안 — 사용자 승인 후 별도 작업)
 
-`E:\webServer\ServerTray`를 읽어 본 결과, **현재 ServerTray 코드로는 이 서비스를 등록할 수 없다. 코드 수정이 필요하다.**
+`<ServerTray 폴더>`를 읽어 본 결과, **현재 ServerTray 코드로는 이 서비스를 등록할 수 없다. 코드 수정이 필요하다.**
 
 | 걸리는 곳 | 현재 동작 | 이 서비스와 맞지 않는 점 |
 |---|---|---|
@@ -157,8 +157,8 @@ ServerTray 수정과 앱 쪽 3·4번 연결은 이 작업에 포함하지 않았
 
 | 대상 | 위치 | 방식 |
 |---|---|---|
-| PostgreSQL | 192.168.0.38 `~/mindmap-db/backups/mindmap-YYYYMMDD.dump` | `backup` 컨테이너가 매일 03:00 `pg_dump -Fc`, 14일 보관 (자동) |
-| 업로드 이미지 | 앱 PC `E:\webServer\StvisionMindmap\runtime\uploads\` | **아직 자동 백업 없음 → 아래 제안** |
+| PostgreSQL | <DB_SERVER_IP> `~/mindmap-db/backups/mindmap-YYYYMMDD.dump` | `backup` 컨테이너가 매일 03:00 `pg_dump -Fc`, 14일 보관 (자동) |
+| 업로드 이미지 | 앱 PC `<앱 폴더>\runtime\uploads\` | **아직 자동 백업 없음 → 아래 제안** |
 | 설정 | 앱 PC `.env.prod`, DB 서버 `~/mindmap-db/.env` | 바뀔 때 수동으로 안전한 곳(암호 관리자 등)에 보관 |
 
 ### 업로드 폴더 백업 제안
@@ -167,24 +167,24 @@ DB 덤프 직후 시간에 맞춰 NAS 공유 폴더로 복사한다(덮어쓰기
 
 ```powershell
 # 수동 실행
-robocopy E:\webServer\StvisionMindmap\runtime\uploads \\192.168.0.10\backup\mindmap\uploads /E /XO /R:2 /W:5 /NP /LOG+:E:\webServer\StvisionMindmap\runtime\uploads-backup.log
+robocopy <앱 폴더>\runtime\uploads \\<NAS_IP>\backup\mindmap\uploads /E /XO /R:2 /W:5 /NP /LOG+:<앱 폴더>\runtime\uploads-backup.log
 
 # 매일 03:30 예약 (사용자가 직접 등록, NAS 공유 폴더 이름은 실제에 맞게)
-schtasks /Create /TN "Mindmap uploads backup" /SC DAILY /ST 03:30 /TR "robocopy E:\webServer\StvisionMindmap\runtime\uploads \\192.168.0.10\backup\mindmap\uploads /E /XO /R:2 /W:5 /NP"
+schtasks /Create /TN "Mindmap uploads backup" /SC DAILY /ST 03:30 /TR "robocopy <앱 폴더>\runtime\uploads \\<NAS_IP>\backup\mindmap\uploads /E /XO /R:2 /W:5 /NP"
 ```
 
-DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가 192.168.0.38의 `~/mindmap-db/backups`를 주기적으로 가져오기).
+DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가 <DB_SERVER_IP>의 `~/mindmap-db/backups`를 주기적으로 가져오기).
 
 ## 7. 복구
 
 1. 앱 중지(Ctrl+C).
-2. DB 서버(192.168.0.38)에서:
+2. DB 서버(<DB_SERVER_IP>)에서:
    ```bash
    cd ~/mindmap-db
    docker compose exec -T db pg_restore -U mindmap -d mindmap --clean --if-exists < backups/mindmap-YYYYMMDD.dump
    ```
    (컨테이너 안 로컬 소켓은 pg_hba에서 `trust`라 비밀번호 없이 된다. 전체를 새로 만들 때는 `docker compose down` → 볼륨 삭제는 하지 말고, 먼저 덤프 파일이 정상인지 `pg_restore -l`로 확인.)
-3. 업로드 이미지: 백업 위치에서 `runtime\uploads\`로 복사(`robocopy <백업> E:\webServer\StvisionMindmap\runtime\uploads /E`).
+3. 업로드 이미지: 백업 위치에서 `runtime\uploads\`로 복사(`robocopy <백업> <앱 폴더>\runtime\uploads /E`).
 4. 앱 PC에서 `npm.cmd run db:migrate:prod` (덤프가 예전 스키마면 최신으로 올림) → `.\start-prod.cmd`.
 5. 확인: 로그인, 맵 열기, 이미지 표시, 버전 기록.
 
@@ -201,7 +201,7 @@ DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가
 서버가 도는 동안 **다른 폴더(`.next-staging`)에 빌드**해 두고, 서버를 끈 뒤 그 내용을 `.next`에 복사해 바꿔 끼운다. 중단 시간은 종료 + 복사(약 3초) + 마이그레이션 + 시작(보통 1분 안쪽)이다.
 
 ```powershell
-cd E:\webServer\StvisionMindmap
+cd <앱 폴더>
 git pull
 git diff --stat ORIG_HEAD HEAD -- package-lock.json  # 출력이 있으면 8-2(전체 배포)로
 # 1) 서버가 도는 동안 빌드 (이 창에만 NEXT_DIST_DIR 설정)
@@ -231,7 +231,7 @@ npm.cmd run db:migrate:prod
 
 ```powershell
 # 1) 실행 중인 서버를 먼저 Ctrl+C로 끈다 ("> shutdown complete" 확인)
-cd E:\webServer\StvisionMindmap
+cd <앱 폴더>
 git pull
 npm.cmd ci
 npm.cmd run db:migrate:prod
@@ -247,14 +247,14 @@ npm.cmd run build
 |---|---|
 | 외부에서 **502 Bad Gateway** | NAS는 살아 있고 앱이 꺼져 있다. 앱 PC에서 `http://localhost:9094/api/health` 확인 → 안 되면 `.\start-prod.cmd` 후 출력 확인 |
 | 서버가 바로 꺼지며 `missing required settings` | `.env.prod`에 해당 키가 없다(2장) |
-| 502인데 앱 PC에서는 health 정상 | Windows 방화벽 인바운드 9094가 192.168.0.10만 허용인지, 앱 PC IP가 192.168.0.51 그대로인지, NAS 역방향 프록시 대상이 `http://192.168.0.51:9094`인지 |
+| 502인데 앱 PC에서는 health 정상 | Windows 방화벽 인바운드 9094가 <NAS_IP>만 허용인지, 앱 PC IP가 <APP_PC_IP> 그대로인지, NAS 역방향 프록시 대상이 `http://<APP_PC_IP>:9094`인지 |
 | 화면은 뜨는데 실시간 편집이 "연결 중"에서 멈춤 | NAS 역방향 프록시 → 해당 규칙 → 사용자 지정 헤더에 **WebSocket** 헤더(`Upgrade`, `Connection`)가 있는지. 없으면 `/collab` 연결이 실패한다 |
-| 로그인 후 다시 로그인 화면 / 쿠키 안 남음 | `http://` 주소나 IP로 접속하지 않았는지(반드시 `https://stvision.synology.me:9094`). `APP_URL`이 정확히 이 주소인지 |
+| 로그인 후 다시 로그인 화면 / 쿠키 안 남음 | `http://` 주소나 IP로 접속하지 않았는지(반드시 `https://<your-domain>:9094`). `APP_URL`이 정확히 이 주소인지 |
 | 로그인 시 `Invalid origin` | 접속 주소가 `APP_URL`과 다르다(포트·https 포함 정확히 일치해야 함) |
 | 여러 사람이 동시에 로그인 거부(429 Too Many Requests) | NAS IP가 바뀌어 `TRUSTED_PROXY_IPS`와 다르면 모든 사용자가 NAS 주소 하나로 묶인다. NAS IP 확인 후 키 수정·재시작. 사내 사용자만 막히면 사내가 공인 IP 하나로 보이는 것 → `AUTH_SIGNIN_MAX`를 올린다(2장). 초대 링크 가입이 429면 `SIGNUP_RATE_LIMIT_MAX`도 같은 이유(가입 제한은 초대 가입도 센다). 제한은 메모리에만 있어 재시작하면 풀린다 |
 | 저장·삭제 등 버튼이 403 `CROSS_ORIGIN_REQUEST` | 다른 주소(IP, http, 다른 포트)로 접속한 화면에서 보낸 요청이다. 반드시 `APP_URL`과 같은 주소로 접속 |
 | 가입 신청이 "지금은 받지 않고 있습니다" | 승인 대기 계정이 `SIGNUP_PENDING_MAX`(기본 50) 이상. `/admin/users`에서 대기 계정 승인·정리 |
-| DB 연결 실패 | 192.168.0.38에서 `docker compose ps`, pg_hba가 192.168.0.51만 허용하는지, 앱 PC IP 변경 여부 |
+| DB 연결 실패 | <DB_SERVER_IP>에서 `docker compose ps`, pg_hba가 <APP_PC_IP>만 허용하는지, 앱 PC IP 변경 여부 |
 
 ## 10. AI 크레딧·CLI 대체 운영 (`/admin/ai`)
 
@@ -276,12 +276,12 @@ npm.cmd run build
 - [ ] `.env.prod` 키 확인(2장), `AUTH_RATE_LIMIT`·`AI_FAKE` 없음
 - [ ] **`npm.cmd run db:migrate:prod`** (첫 시작 전 반드시), `npm.cmd run build` 성공, `.\start-prod.cmd`로 시작해 health 정상, 시작 로그의 `trusted proxies`가 NAS IP이고 경고 없음
 - [ ] 수동 종료 확인: 서버 창에서 Ctrl+C → `> shutdown complete` 출력 후 종료되는지(`forcing exit`가 아니어야 함). 다시 `.\start-prod.cmd`
-- [ ] 공개 후 실제 클라이언트 IP 확인: 외부(LTE)에서 로그인한 뒤 DB에서 `select ip_address, created_at from session order by created_at desc limit 5;` → NAS 주소(192.168.0.10)가 아니라 실제 공인 IP여야 한다. NAS 주소만 보이면 `TRUSTED_PROXY_IPS`/NAS X-Forwarded-For 설정 확인
+- [ ] 공개 후 실제 클라이언트 IP 확인: 외부(LTE)에서 로그인한 뒤 DB에서 `select ip_address, created_at from session order by created_at desc limit 5;` → NAS 주소(<NAS_IP>)가 아니라 실제 공인 IP여야 한다. NAS 주소만 보이면 `TRUSTED_PROXY_IPS`/NAS X-Forwarded-For 설정 확인
 - [ ] 사내 IP 확인: 사무실 PC에서 로그인한 뒤 `select ip_address, created_at from session order by created_at desc limit 5;` (또는 서버 로그) → 사무실 사용자들이 모두 같은 IP로 보이지 않는지 확인. 모두 한 IP(예: NAS 헤어핀 NAT)면 로그인·가입 제한에 같이 걸리므로 `.env.prod`의 `AUTH_SIGNIN_MAX`·`SIGNUP_RATE_LIMIT_MAX`를 올린다
 - [ ] 큰 업로드 확인: 외부에서 약 9MB 이미지를 NAS를 거쳐 업로드 → 성공해야 한다(실패하면 DSM 역방향 프록시의 본문 크기 제한 확인)
-- [ ] 교차 출처 요청 거부 확인: 외부에서 `curl.exe -s -o NUL -w "%{http_code}" -X POST -H "Origin: https://evil.example" https://stvision.synology.me:9094/api/account/logout` → `403`. 앱 화면에서 로그아웃·저장은 정상
+- [ ] 교차 출처 요청 거부 확인: 외부에서 `curl.exe -s -o NUL -w "%{http_code}" -X POST -H "Origin: https://evil.example" https://<your-domain>:9094/api/account/logout` → `403`. 앱 화면에서 로그아웃·저장은 정상
 - [ ] 첫 관리자 생성, 외부(LTE)에서 로그인·실시간 편집·이미지 업로드 확인, 사내에서도 같은 주소로 확인
-- [ ] NAS 역방향 프록시 WebSocket 헤더, 방화벽 9094 = 192.168.0.10만
+- [ ] NAS 역방향 프록시 WebSocket 헤더, 방화벽 9094 = <NAS_IP>만
 - [ ] 업로드 폴더 백업 예약(6장)
 - [ ] ServerTray 등록 여부 결정(5장)
 
@@ -299,7 +299,7 @@ npm.cmd run build
 ```
 
 - STT 서비스는 **같은 PC의 루프백(127.0.0.1:9095)에서만** 듣는다. 방화벽 규칙은 필요 없다. 브라우저가 직접 붙지 않는다(`Origin` 헤더가 있는 요청은 항상 거절).
-- 녹음 파일: `MEETING_DIR`(기본 `E:\webServer\StvisionMindmap\runtime\meetings\`).
+- 녹음 파일: `MEETING_DIR`(기본 `<앱 폴더>\runtime\meetings\`).
 - 회의 AI는 시스템 사용자 **`meeting-ai`**(마이그레이션 0006이 만듦, 정지 상태, 로그인 불가)로 맵을 고친다. **이 사용자를 지우거나 정지를 풀지 않는다** — 지우면 회의 맵 쓰기가 실패하고, 정지를 풀면 로그인할 수 있는 계정이 된다. AI 사용량은 회의를 만든 사람에게 잡힌다.
 
 ### `.env.prod`에 넣을 값 (이 문서에는 값을 적지 않는다)
@@ -316,7 +316,7 @@ npm.cmd run build
 2. 새 터미널 창을 열고 제목을 붙인다: `title mindmap stt`
 3. 실행:
    ```powershell
-   cd E:\webServer\StvisionMindmap\stt
+   cd <앱 폴더>\stt
    .\start-stt.cmd
    ```
    - 처음 실행하면 `stt\.venv`를 만들고 패키지를 설치한다(수 분). CUDA 확인에 실패하면 `torch has no CUDA` 메시지를 내고 끝난다 → `requirements.txt` 안내대로 cu128 torch를 다시 설치.
@@ -343,7 +343,7 @@ npm.cmd run build
 
 ### 백업
 
-- `MEETING_DIR` 아래 회의별 폴더(`audio.wav`, 조각)가 녹음 원본이다. 6장 업로드 폴더와 같은 방식으로 NAS에 복사한다(예: `robocopy <MEETING_DIR> \\192.168.0.10\backup\mindmap\meetings /E /XO …`). `audio.wav`는 1시간에 약 115MB(16kHz 16bit 모노)이고, 실시간 녹음은 조각(`chunks\*.pcm`)도 같은 크기로 남아 **1시간에 약 230MB** — 디스크 여유를 주기적으로 본다(Opus 압축은 2C 계획).
+- `MEETING_DIR` 아래 회의별 폴더(`audio.wav`, 조각)가 녹음 원본이다. 6장 업로드 폴더와 같은 방식으로 NAS에 복사한다(예: `robocopy <MEETING_DIR> \\<NAS_IP>\backup\mindmap\meetings /E /XO …`). `audio.wav`는 1시간에 약 115MB(16kHz 16bit 모노)이고, 실시간 녹음은 조각(`chunks\*.pcm`)도 같은 크기로 남아 **1시간에 약 230MB** — 디스크 여유를 주기적으로 본다(Opus 압축은 2C 계획).
 - 받아쓰기·보고서는 DB에 있으므로 DB 덤프로 백업된다.
 
 ### 문제 해결
