@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   // Export libraries run only on the server and are loaded from node_modules, not bundled.
   serverExternalPackages: ["pptxgenjs", "docx", "jszip", "pdfkit", "fontkit", "mammoth"],
   // e2e builds into a separate dir so it never collides with a running dev/prod server.
