@@ -11,8 +11,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       TZ: Asia/Seoul
     ports:
-      # LAN interface only; pg_hba below further limits to the app PC
-      - "192.168.0.38:5433:5432"
+      # Bind to the DB server's LAN address only (set DB_BIND_ADDRESS in this folder's .env);
+      # pg_hba.conf further limits access to the app host. Defaults to localhost when unset.
+      - "${DB_BIND_ADDRESS:-127.0.0.1}:5433:5432"
     volumes:
       - mindmap-db-data:/var/lib/postgresql
       - ./pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
