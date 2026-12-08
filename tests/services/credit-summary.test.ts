@@ -6,7 +6,7 @@ import { createAuth, type Auth } from "@/server/auth/auth";
 import { createActiveUser } from "@/server/services/accounts";
 import { AI_BUDGET_KEY, AI_EXHAUSTED_KEY, AI_KRW_PER_USD_KEY, AI_MONTHLY_LIMIT_KEY, setSetting } from "@/server/services/settings";
 import { checkAndRecordUsage, creditSummary, logAiCall, monthlyAiReport } from "@/server/ai/usage";
-import { creditState, monthLabel, won, wonSign } from "@/lib/aiCredit";
+import { creditBar, creditState, monthLabel, won, wonSign } from "@/lib/aiCredit";
 import { GET as creditGET } from "@/app/api/ai/credit/route";
 import { createTestDb } from "../helpers/testDb";
 
@@ -120,6 +120,20 @@ describe("creditSummary", () => {
     expect(s.exhausted).toBe(true);
     for (const v of [s.budgetUsd, s.totalUsd, s.mineUsd, s.budgetKrw, s.totalKrw, s.mineKrw]) expect(Number.isFinite(v)).toBe(true);
     expect(creditState(s)).toEqual({ percent: null, tone: "danger", spent: true });
+  });
+});
+
+describe("creditBar", () => {
+  it("splits the budget into 내 / others / 남음, labels floored and 전체 + 남음 = 100", () => {
+    const b = creditBar({ budgetUsd: 100, totalUsd: 42.7, mineUsd: 12.3 })!;
+    expect(b).toMatchObject({ mine: 12, total: 42, left: 58 });
+    expect(b.mineWidth).toBeCloseTo(12.3, 6);
+    expect(b.othersWidth).toBeCloseTo(30.4, 6);
+  });
+  it("caps at 100%, keeps 내 within 전체, and is null without a budget", () => {
+    expect(creditBar({ budgetUsd: 100, totalUsd: 250, mineUsd: 300 })).toMatchObject({ mineWidth: 100, othersWidth: 0, total: 250, left: 0 });
+    expect(creditBar({ budgetUsd: 0, totalUsd: 5, mineUsd: 1 })).toBeNull();
+    expect(creditBar({ budgetUsd: NaN, totalUsd: 5, mineUsd: 1 })).toBeNull();
   });
 });
 

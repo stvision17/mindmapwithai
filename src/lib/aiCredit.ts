@@ -48,6 +48,34 @@ export function creditState(s: Pick<CreditSummary, "budgetUsd" | "totalUsd" | "e
   };
 }
 
+/**
+ * One budget bar: widths (0–100, unrounded) of 내 사용 and everyone else's, and floored labels
+ * where 전체 + 남음 = 100. Null with no budget (nothing to measure against).
+ */
+export function creditBar(s: Pick<CreditSummary, "budgetUsd" | "totalUsd" | "mineUsd">): {
+  mineWidth: number;
+  othersWidth: number;
+  mine: number;
+  total: number;
+  left: number;
+} | null {
+  const num = (n: number) => (Number.isFinite(n) && n > 0 ? n : 0);
+  const budget = num(s.budgetUsd);
+  if (!budget) return null;
+  const total = num(s.totalUsd);
+  const mine = Math.min(num(s.mineUsd), total);
+  const pct = (n: number) => Math.min(100, (n / budget) * 100);
+  const floor = (n: number) => Math.floor(n + 1e-9);
+  const totalPct = floor((total / budget) * 100);
+  return {
+    mineWidth: pct(mine),
+    othersWidth: pct(total) - pct(mine),
+    mine: floor((mine / budget) * 100),
+    total: totalPct,
+    left: Math.max(0, 100 - totalPct),
+  };
+}
+
 const krwFmt = new Intl.NumberFormat("ko-KR");
 
 /** 12,345원 */

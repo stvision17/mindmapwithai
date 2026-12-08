@@ -18,6 +18,7 @@ export function CalendarGrid({
   hrefFor,
   legend,
   toolbar,
+  fill = false,
 }: {
   month: string;
   entriesByDay: ReadonlyMap<string, ReactNode[]>;
@@ -26,6 +27,8 @@ export function CalendarGrid({
   legend: ReactNode;
   /** Extra controls placed in the header, before the month buttons. */
   toolbar?: ReactNode;
+  /** Fill the parent's height: the day grid scrolls inside, header and legend stay put. */
+  fill?: boolean;
 }) {
   const grid = monthGrid(month);
   const today = toKstDay(new Date());
@@ -34,7 +37,7 @@ export function CalendarGrid({
     "grid size-11 place-items-center rounded-control border border-input bg-card text-foreground hover:bg-accent focus-visible:ring-3 focus-visible:ring-ring/35 focus-visible:outline-none";
 
   return (
-    <section aria-label="달력" className="rounded-xl border border-border bg-card shadow-card">
+    <section aria-label="달력" className={cn("rounded-xl border border-border bg-card shadow-card", fill && "flex h-full min-h-0 flex-col")}>
       <header className="flex flex-wrap items-center gap-2 px-4 pt-4 pb-3">
         <h2 className="mr-auto text-[1.0625rem] tabular-nums" aria-live="polite">
           {y}년 {m}월
@@ -59,6 +62,7 @@ export function CalendarGrid({
         ))}
       </div>
 
+      <div className={cn(fill && "min-h-0 flex-1 overflow-y-auto")}>
       <div className="grid grid-cols-7 border-t border-border">
         {grid.days.map((d, i) => {
           const items = entriesByDay.get(d.day) ?? [];
@@ -101,6 +105,7 @@ export function CalendarGrid({
             </div>
           );
         })}
+      </div>
       </div>
       <p className="border-t border-border px-4 py-2.5 text-xs text-muted-foreground">{legend}</p>
     </section>

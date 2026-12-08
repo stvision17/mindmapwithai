@@ -1,43 +1,59 @@
 import Link from "next/link";
 import { headers } from "next/headers";
-import { CalendarDays, FolderPlus, Map as MapIcon, SearchX, Star } from "lucide-react";
+import { FolderPlus, Map as MapIcon, SearchX } from "lucide-react";
 import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
 import { listProjectsForUser } from "@/server/services/projects";
 import { listMaps } from "@/server/services/maps";
-import { listUpcoming } from "@/server/services/schedule";
-import { periodLabel, STATUS_LABEL } from "@/lib/schedule";
-import { Badge } from "@/components/ui/badge";
+import { getCalendarEntries } from "@/server/services/schedule";
+import { listMeetingsForCalendar } from "@/server/meetings/service";
+import { meetingsEnabled } from "@/server/meetings/flag";
+import { monthGrid, parseMonth } from "@/lib/calendar";
 import { buttonVariants } from "@/components/ui/button";
 import { Panel } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty";
 import { ProjectCard, projectCards } from "@/components/projects/ProjectCard";
 import { MapRow } from "@/components/maps/MapRow";
+import { ScheduleCalendar } from "@/components/schedule/ScheduleCalendar";
 import { todayLabel } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+
 export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const me = await requireUser(await headers());
   const db = getRuntime().db;
-  const raw = (await searchParams).q;
-  const q = (Array.isArray(raw) ? raw[0] : raw)?.trim() ?? "";
+  const sp = await searchParams;
+  const q = first(sp.q)?.trim() ?? "";
+  const rawMonth = first(sp.month);
+  const month = parseMonth(rawMonth);
+  const { from, to } = monthGrid(month);
 
-  const [projects, maps, found, upcoming] = await Promise.all([
+  const [projects, maps, found, entries, meetings] = await Promise.all([
     listProjectsForUser(db, me.id),
     listMaps(db, me.id, { sort: "updated" }),
     q ? listMaps(db, me.id, { sort: "updated", query: q }) : Promise.resolve(null),
-    listUpcoming(db, me.id),
+    getCalendarEntries(db, me.id, { from, to, includeMapActivity: false }),
+    meetingsEnabled() ? listMeetingsForCalendar(db, me.id, from, to) : Promise.resolve(undefined),
   ]);
   // Admins see every map through listMaps; the dashboard is about "my" work.
   const mine = new Set(projects.map((p) => p.id));
   const myMaps = maps.filter((m) => mine.has(m.projectId) || m.sharedWithMe);
   const cards = projectCards(projects, myMaps);
-  const recent = myMaps.slice(0, 6);
-  const favorites = myMaps.filter((m) => m.isFavorite).slice(0, 5);
+  // Favorites first, then the rest; each by last edit.
+  const recent = [...myMaps.filter((m) => m.isFavorite), ...myMaps.filter((m) => !m.isFavorite)].slice(0, 30);
+  const monthHref = (mo: string | null) => {
+    const p = new URLSearchParams();
+    if (q) p.set("q", q);
+    if (mo) p.set("month", mo);
+    const s = p.toString();
+    return s ? `/?${s}` : "/";
+  };
 
+  // Wide screens: the page fits the viewport (app top bar 4rem + main padding 4rem); panels scroll inside.
   return (
-    <div className="space-y-8">
+    <div className="space-y-6 lg:flex lg:h-[calc(100dvh-8rem)] lg:flex-col lg:gap-5 lg:space-y-0">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-sm font-medium text-muted-foreground">{todayLabel()}</p>
@@ -53,7 +69,12 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
       </header>
 
       {found && (
-        <Panel title={`‘${q}’ 검색 결과`} description={found.length ? `맵 ${found.length}개를 찾았어요` : undefined}>
+        <Panel
+          title={`‘${q}’ 검색 결과`}
+          description={found.length ? `맵 ${found.length}개를 찾았어요` : undefined}
+          className="lg:shrink-0"
+          bodyClassName="max-h-60 overflow-y-auto"
+        >
           {found.length ? (
             <ul className="-mx-2 divide-y divide-border/70">
               {found.slice(0, 20).map((m) => (
@@ -68,8 +89,8 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
         </Panel>
       )}
 
-      <section aria-labelledby="dash-projects">
-        <div className="mb-3 flex items-baseline justify-between">
+      <section aria-labelledby="dash-projects" className="lg:shrink-0">
+        <div className="mb-2 flex items-baseline justify-between">
           <h2 id="dash-projects" className="text-lg">
             프로젝트
           </h2>
@@ -77,17 +98,28 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
             모두 보기
           </Link>
         </div>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="-mx-1 flex gap-3 overflow-x-auto px-1 pb-2" data-testid="dash-project-row">
           {cards.map((p) => (
-            <ProjectCard key={p.id} p={p} />
+            <div key={p.id} className="w-64 shrink-0">
+              <ProjectCard p={p} />
+            </div>
           ))}
         </div>
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        <Panel title="최근 맵" description="최근에 고친 순서예요">
+      <div className="grid gap-6 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[minmax(0,1fr)]">
+        <div className="lg:min-h-0" data-testid="dash-calendar">
+          <ScheduleCalendar month={month} entries={entries} meetings={meetings ?? []} hrefFor={monthHref} fill />
+        </div>
+
+        <Panel
+          title="최근 맵"
+          description="즐겨찾기한 맵이 먼저, 그다음 최근에 고친 순서예요"
+          className="lg:flex lg:min-h-0 lg:flex-col"
+          bodyClassName="lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
+        >
           {recent.length ? (
-            <ul className="-mx-2 divide-y divide-border/70">
+            <ul className="-mx-2 divide-y divide-border/70" data-testid="recent-maps">
               {recent.map((m) => (
                 <MapRow key={m.id} m={m} />
               ))}
@@ -98,54 +130,6 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
             </EmptyState>
           )}
         </Panel>
-
-        <div className="space-y-6">
-          <Panel title="다가오는 일정" description="앞으로 2주 안에 있는 일정이에요">
-            {upcoming.length ? (
-              <>
-                <ul className="-mx-2 divide-y divide-border/70" data-testid="upcoming-list">
-                  {upcoming.slice(0, 6).map((i) => (
-                    <li key={i.id}>
-                      <Link
-                        href={`/schedule?project=${i.projectId}`}
-                        className="flex min-h-12 items-center justify-between gap-3 rounded-lg px-2 py-2 hover:bg-accent"
-                      >
-                        <span className="min-w-0">
-                          <span className="block truncate text-sm font-semibold">{i.title}</span>
-                          <span className="block truncate text-xs text-muted-foreground">
-                            {periodLabel(i.startDate, i.endDate)} · {i.projectName}
-                          </span>
-                        </span>
-                        <Badge tone={i.status === "in_progress" ? "primary" : "neutral"}>{STATUS_LABEL[i.status]}</Badge>
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-                <Link href="/schedule" className="mt-1 inline-flex min-h-11 items-center px-1 text-sm font-medium text-primary hover:underline">
-                  일정 모두 보기
-                </Link>
-              </>
-            ) : (
-              <EmptyState Icon={CalendarDays} title="다가오는 일정이 없어요" className="py-6">
-                일정에 할 일을 넣으면 여기에 모아 보여 드려요.
-              </EmptyState>
-            )}
-          </Panel>
-          <Panel title="즐겨찾기">
-            {favorites.length ? (
-              <ul className="-mx-2">
-                {favorites.map((m) => (
-                  <MapRow key={m.id} m={m} />
-                ))}
-              </ul>
-            ) : (
-              <p className="flex items-center gap-2 py-2 text-sm text-muted-foreground">
-                <Star aria-hidden className="size-4" />
-                별표한 맵이 여기에 모여요.
-              </p>
-            )}
-          </Panel>
-        </div>
       </div>
     </div>
   );

@@ -64,8 +64,8 @@ test("a normal user sees 한도 / 총 / 내 in won, and 내 refreshes after an A
   await login(page, u);
 
   await expect(chip(page)).toBeVisible();
-  await expect(chip(page)).toContainText(/AI ₩[\d,]+ \/ (₩[\d,]+|한도 없음)/);
-  await expect(chip(page)).toContainText("내 ₩0");
+  await expect(chip(page)).toContainText(/AI (내 \d+% · 전체 \d+% · 남음 \d+%|₩[\d,]+ \/ 한도 없음)/);
+  await expect(chip(page)).toHaveAttribute("aria-label", /내 0원/);
 
   await chip(page).click();
   await expect(chip(page)).toHaveAttribute("aria-expanded", "true");
@@ -89,8 +89,7 @@ test("a normal user sees 한도 / 총 / 내 in won, and 내 refreshes after an A
   // The editor has its own top bar (no chip); back on a shell page the new figures load.
   const { mapId, nodeId } = await searchExpand(page);
   await page.goto("/");
-  await expect(chip(page)).not.toContainText("내 ₩0");
-  await expect(chip(page)).toContainText(/내 ₩[1-9][\d,]*/);
+  await expect(chip(page)).toHaveAttribute("aria-label", /내 [1-9][\d,]*원/);
   await chip(page).click();
   await expect(popover(page)).toContainText(/내 AI 사용 횟수1\/\d+회/);
   await page.keyboard.press("Escape");
@@ -134,7 +133,7 @@ test("narrow widths: no header overflow, the search box keeps some room, the pop
     await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
     // below md only the percent label shows (innerText skips the display:none wide label)
     if (width < 768) await expect(chip(page)).toHaveText(/^AI( \d+%| 소진)?$/, { useInnerText: true });
-    else await expect(chip(page)).toContainText(/내 ₩/, { useInnerText: true });
+    else await expect(chip(page)).toContainText(/내 (₩|\d+%)/, { useInnerText: true });
     await noOverflow(page);
     const search = (await page.getByRole("searchbox", { name: "맵 검색" }).boundingBox())!;
     expect(search.width, `search width at ${width}px`).toBeGreaterThanOrEqual(44);
@@ -169,7 +168,7 @@ test("tones: 80% warning and 소진 danger render from the figures", async ({ pa
   await login(page, u);
   const dir = process.env.CREDIT_SHOTS;
   const cases = [
-    { name: "warning", mock: { totalUsd: 85 }, tone: "warning", label: /AI ₩119,000 \/ ₩140,000/ },
+    { name: "warning", mock: { totalUsd: 85 }, tone: "warning", label: /AI 내 1% · 전체 85% · 남음 15%/ },
     { name: "spent", mock: { totalUsd: 104 }, tone: "danger", label: /소진/ },
     { name: "exhausted", mock: { totalUsd: 30, exhausted: true }, tone: "danger", label: /소진/ },
     { name: "nobudget", mock: { totalUsd: 3, budgetUsd: 0 }, tone: "normal", label: /한도 없음/ },
@@ -189,6 +188,7 @@ test("tones: 80% warning and 소진 danger render from the figures", async ({ pa
       await expect(popover(page)).not.toContainText(/NaN|Infinity/);
       if (c.name === "exhausted") await expect(popover(page)).toContainText("AI 크레딧이 소진되었어요");
       if (c.name === "nobudget") await expect(popover(page).getByRole("progressbar")).toHaveCount(0);
+      if (c.name === "warning") await expect(popover(page)).toContainText(/내 1%.*전체 85%.*남음 15%/);
       if (dir && (c.name === "warning" || c.name === "exhausted")) {
         await page.waitForTimeout(200);
         await page.screenshot({ path: path.join(dir, `chip-${c.name}-${theme}.png`), clip: { x: 640, y: 0, width: 800, height: 420 } });
