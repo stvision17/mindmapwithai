@@ -16,6 +16,7 @@ import {
   type Action,
   type MapAccess,
 } from "@/server/authz/permissions";
+import type { MeetingBadge } from "@/server/meetings/listing";
 import { ensurePersonalProject, getProjectRole } from "@/server/services/projects";
 
 /** Map row without the (large) Yjs state. */
@@ -35,6 +36,8 @@ export interface MapListItem {
   isFavorite: boolean;
   access: Access;
   sharedWithMe: boolean;
+  /** Set by withMeetings (meetings/listing.ts): this is a meeting's map and the viewer can see the meeting. */
+  meeting?: MeetingBadge;
 }
 
 export interface MapFilter {
