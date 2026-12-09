@@ -637,10 +637,13 @@ export function createMeetingAudioServer(deps: MeetingAudioDeps): MeetingAudioHa
     const at = now();
     const limits = await limitsFor();
     const limitSec = deps.limitsOverride ? deps.limitsOverride.limitSec : m.limitSec;
-    await db
+    // only a live `ready` meeting: one hidden meanwhile (its map sent to the trash) cannot start
+    const started = await db
       .update(meeting)
       .set({ status: "recording", startedAt: at, limitSec, sttLiveAvailable: true, hasGaps: false, error: null })
-      .where(eq(meeting.id, m.id));
+      .where(and(eq(meeting.id, m.id), eq(meeting.status, "ready"), isNull(meeting.deletedAt)))
+      .returning({ id: meeting.id });
+    if (!started.length) return { code: CLOSE.NOT_FOUND, reason: "NOT_FOUND" };
     const s = await newState({ ...m, status: "recording", startedAt: at, limitSec, sttLiveAvailable: true }, "recording");
     s.limits = limits;
     states.set(m.id, s);
