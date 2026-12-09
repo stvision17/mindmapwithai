@@ -3,11 +3,12 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { mapView, meeting, meetingAttendee, meetingReport, meetingSegment, project, projectMember, user } from "@/server/db/schema";
 import { toKstDay } from "@/server/time";
-import { canCreateMapInProject } from "@/server/authz/permissions";
+import { can, canCreateMapInProject, getMapAccess } from "@/server/authz/permissions";
 import { AppError } from "@/server/errors";
 import { requireFeature } from "@/server/authz/features";
 import { getActiveProject, getProjectRole, type ProjectRole } from "@/server/services/projects";
 import { getSetting, setSetting } from "@/server/services/settings";
+import { softDeleteMap } from "@/server/services/maps";
 import { getRuntime } from "@/server/runtime";
 import { publish, type SegmentDto } from "./events";
 import { meetingMapRow } from "./map";
@@ -411,6 +412,12 @@ export async function updateMeeting(
 export async function deleteMeeting(db: DB, u: SessionUser, meetingId: string): Promise<void> {
   const m = await requireManage(db, u, meetingId);
   if (m.status === "recording") throw new AppError("CONFLICT", "녹음 중인 회의는 지울 수 없어요");
+  // with a live map the user may delete, both go to the trash together (restorable)
+  const row = await meetingMapRow(db, meetingId);
+  if (row && !row.deletedAt) {
+    const access = await getMapAccess(db, u.id, row.id);
+    if (access && can(access, "deleteMap")) return softDeleteMap(db, u.id, row.id);
+  }
   await db.update(meeting).set({ deletedAt: new Date() }).where(eq(meeting.id, meetingId));
   // a file still held open (an STT job, ffmpeg) keeps the folder: the queue's maintenance sweep retries it
   await removeMeetingFiles(meetingId).catch((e) =>

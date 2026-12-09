@@ -1,9 +1,9 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import * as Y from "yjs";
 import { createTestDb } from "../helpers/testDb";
 import type { DB } from "@/server/db/client";
-import { map, mapMember, projectMember } from "@/server/db/schema";
+import { map, mapMember, meeting, projectMember } from "@/server/db/schema";
 import {
   createFolder,
   createMap,
@@ -28,6 +28,16 @@ import { onAccessChanged } from "@/server/events";
 import { toOutline } from "@/lib/mindmap/outline";
 import { TEMPLATES } from "@/lib/mindmap/templates";
 import { createProjectFor, createUser } from "../helpers/fixtures";
+import { meetingFixture, newMeeting } from "../helpers/meetings";
+import { deleteMeeting } from "@/server/meetings/service";
+import { withMeetings } from "@/server/meetings/listing";
+
+const removed = vi.hoisted(() => [] as string[]);
+vi.mock("@/server/meetings/files", async (orig) => ({
+  ...(await orig<typeof import("@/server/meetings/files")>()),
+  removeMeetingFiles: async (id: string) => void removed.push(id),
+}));
+vi.mock("@/server/meetings/flag", () => ({ meetingsEnabled: () => true }));
 
 let db: DB;
 beforeAll(async () => {
@@ -362,5 +372,105 @@ describe("recent order: edited or opened by me", () => {
     await new Promise((r) => setTimeout(r, 5));
     await recordMapView(db, u.id, m.id);
     expect((await teams())[0]).toBe(old.id);
+  });
+});
+
+describe("a meeting's map in the trash (D4)", () => {
+  const meetingRow = async (id: string) => (await db.select().from(meeting).where(eq(meeting.id, id)))[0];
+  const mapRow = async (id: string) => (await db.select({ deletedAt: map.deletedAt }).from(map).where(eq(map.id, id)))[0];
+  /** A done meeting with a map in its own project. */
+  async function meetingWithMap(status: "done" | "recording" = "done") {
+    const f = await meetingFixture(db);
+    const id = await newMeeting(db, f.owner, f.projectId, { status });
+    const m = await createMap(db, f.owner.id, { projectId: f.projectId, title: "회의 맵", templateKey: "blank" });
+    await db.update(meeting).set({ mapId: m.id }).where(eq(meeting.id, id));
+    return { ...f, id, mapId: m.id };
+  }
+
+  it("deleting a meeting map hides its meeting with the same deletedAt", async () => {
+    const { editor, id, mapId } = await meetingWithMap();
+    await softDeleteMap(db, editor.id, mapId);
+    const at = (await mapRow(mapId)).deletedAt;
+    expect(at).toBeInstanceOf(Date);
+    expect((await meetingRow(id)).deletedAt).toEqual(at);
+    expect((await listTrash(db, editor.id)).find((x) => x.id === mapId)?.hasMeeting).toBe(true);
+    // no meeting-only row left behind
+    const got = await withMeetings(db, editor.id, await listMaps(db, editor.id, { sort: "updated" }));
+    expect(got.meetingOnly.map((r) => r.id)).not.toContain(id);
+  });
+
+  it("restoring brings back only the meeting hidden with it", async () => {
+    const { owner, editor, projectId, id, mapId } = await meetingWithMap();
+    const earlier = await newMeeting(db, owner, projectId, { status: "done" });
+    await deleteMeeting(db, owner, earlier); // no map yet: deleted on its own
+    await db.update(meeting).set({ mapId, deletedAt: new Date(Date.now() - 60_000) }).where(eq(meeting.id, earlier));
+    await softDeleteMap(db, editor.id, mapId);
+    expect((await meetingRow(id)).deletedAt).not.toBeNull();
+    await restoreMap(db, editor.id, mapId);
+    expect((await mapRow(mapId)).deletedAt).toBeNull();
+    expect((await meetingRow(id)).deletedAt).toBeNull();
+    expect((await meetingRow(earlier)).deletedAt).not.toBeNull();
+  });
+
+  it("a job cut off while hidden is queued again on restore", async () => {
+    const { editor, id, mapId } = await meetingWithMap();
+    await db.update(meeting).set({ status: "transcribing", progress: 40 }).where(eq(meeting.id, id));
+    await softDeleteMap(db, editor.id, mapId);
+    await restoreMap(db, editor.id, mapId);
+    expect(await meetingRow(id)).toMatchObject({ status: "queued", progress: 0, deletedAt: null });
+  });
+
+  it("a recording meeting's map cannot be deleted", async () => {
+    const { editor, id, mapId } = await meetingWithMap("recording");
+    await expect(softDeleteMap(db, editor.id, mapId)).rejects.toMatchObject({
+      code: "CONFLICT", message: "녹음 중인 회의의 맵은 지울 수 없어요",
+    });
+    expect((await mapRow(mapId)).deletedAt).toBeNull();
+    expect((await meetingRow(id)).deletedAt).toBeNull();
+  });
+
+  it("without meeting manage rights only the map goes", async () => {
+    const { owner, viewer, id, mapId } = await meetingWithMap();
+    // the map moved to a project where the meeting's viewer is an editor
+    const other = await createProjectFor(db, owner.id, "Q");
+    await addPM(other.id, viewer.id, "editor");
+    await db.update(map).set({ projectId: other.id }).where(eq(map.id, mapId));
+    await softDeleteMap(db, viewer.id, mapId);
+    expect((await mapRow(mapId)).deletedAt).not.toBeNull();
+    expect((await meetingRow(id)).deletedAt).toBeNull();
+    expect((await listTrash(db, viewer.id)).find((x) => x.id === mapId)?.hasMeeting).toBe(false);
+    const got = await withMeetings(db, viewer.id, await listMaps(db, viewer.id, { sort: "updated" }));
+    expect(got.meetingOnly.map((r) => r.id)).toContain(id);
+  });
+
+  it("purging removes the hidden meeting's files", async () => {
+    const { owner, id, mapId } = await meetingWithMap();
+    await softDeleteMap(db, owner.id, mapId);
+    removed.length = 0;
+    await purgeMap(db, owner.id, mapId);
+    expect(removed).toEqual([id]);
+    expect(await meetingRow(id)).toMatchObject({ mapId: null });
+    expect((await meetingRow(id)).deletedAt).not.toBeNull();
+  });
+
+  it("deleting from the meeting screen sends the map to trash", async () => {
+    const { editor, id, mapId } = await meetingWithMap();
+    removed.length = 0;
+    await deleteMeeting(db, editor, id);
+    const at = (await mapRow(mapId)).deletedAt;
+    expect(at).not.toBeNull();
+    expect((await meetingRow(id)).deletedAt).toEqual(at);
+    expect(removed).toEqual([]); // reversible: files kept
+    await restoreMap(db, editor.id, mapId);
+    expect((await meetingRow(id)).deletedAt).toBeNull();
+  });
+
+  it("deleting from the meeting screen without map delete rights hides only the meeting", async () => {
+    const { owner, editor, id, mapId } = await meetingWithMap();
+    const other = await createProjectFor(db, owner.id, "Q"); // editor is not a member here
+    await db.update(map).set({ projectId: other.id }).where(eq(map.id, mapId));
+    await deleteMeeting(db, editor, id);
+    expect((await mapRow(mapId)).deletedAt).toBeNull();
+    expect((await meetingRow(id)).deletedAt).not.toBeNull();
   });
 });

@@ -12,6 +12,8 @@ export interface TrashItem {
   projectName: string;
   deletedLabel: string;
   canPurge: boolean;
+  /** A meeting was hidden with this map: restoring brings it back too. */
+  hasMeeting?: boolean;
 }
 
 export function TrashList({ items }: { items: TrashItem[] }) {
@@ -49,6 +51,7 @@ export function TrashList({ items }: { items: TrashItem[] }) {
               <p className="truncate font-medium">{m.title}</p>
               <p className="truncate text-sm text-muted-foreground">
                 {m.projectName} · {m.deletedLabel} 삭제
+                {m.hasMeeting && <span data-testid="trash-meeting"> · 🎙 회의 포함</span>}
               </p>
             </div>
             <div className="flex items-center gap-1">

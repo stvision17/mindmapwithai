@@ -7,7 +7,8 @@ import path from "node:path";
 import { eq } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meeting, projectMember } from "@/server/db/schema";
+import { map, meeting, projectMember } from "@/server/db/schema";
+import { createMap, softDeleteMap } from "@/server/services/maps";
 import { createMeeting } from "@/server/meetings/service";
 import { isBadInput, meetingDir, sweepUploadLeftovers } from "@/server/meetings/files";
 import {
@@ -329,7 +330,21 @@ describe("meeting upload (no ffmpeg needed)", () => {
     expect((await row(fresh)).status).toBe("uploading");
   });
 
-  it("deleting a meeting removes its files", async () => {
+  it("the sweep keeps the files of a meeting hidden with its map until the map is purged", async () => {
+    const id = await newMeeting();
+    const m = await createMap(db, owner.id, { projectId, title: "회의 맵", templateKey: "blank" });
+    await db.update(meeting).set({ mapId: m.id }).where(eq(meeting.id, id));
+    await put(id, Buffer.from("aa"), 0, 2, "a.mp3", owner, 4);
+    await softDeleteMap(db, owner.id, m.id);
+    await sweepAbandonedUploads(db);
+    expect(await fs.stat(meetingDir(id)).catch(() => null)).not.toBeNull();
+    // purged (mapId nulled): a folder left behind is the sweep's again
+    await db.delete(map).where(eq(map.id, m.id));
+    await sweepAbandonedUploads(db);
+    expect(await fs.stat(meetingDir(id)).catch(() => null)).toBeNull();
+  });
+
+    it("deleting a meeting removes its files", async () => {
     const id = await newMeeting();
     await put(id, Buffer.from("aa"), 0, 2, "a.mp3", owner, 4);
     await deleteMeeting(db, owner, id);

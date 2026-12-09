@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import * as Y from "yjs";
 import type { DB } from "@/server/db/client";
-import { folder, map, mapActivity, mapFavorite, mapMember, mapView, project, projectMember, scheduleItem, user } from "@/server/db/schema";
+import { folder, map, mapActivity, mapFavorite, mapMember, mapView, meeting, project, projectMember, scheduleItem, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitAccessChanged } from "@/server/events";
 import { fromOutline } from "@/lib/mindmap/outline";
@@ -17,6 +17,7 @@ import {
   type MapAccess,
 } from "@/server/authz/permissions";
 import type { MeetingBadge } from "@/server/meetings/listing";
+import { removeMeetingFiles } from "@/server/meetings/files";
 import { ensurePersonalProject, getProjectRole } from "@/server/services/projects";
 
 /** Map row without the (large) Yjs state. */
@@ -408,32 +409,69 @@ export async function moveMapToProject(db: DB, userId: string, mapId: string, ta
 
 // ---------------------------------------------------------------- trash
 
+const RECORDING_MAP_MESSAGE = "녹음 중인 회의의 맵은 지울 수 없어요";
+
+/**
+ * Sends the map to the trash. Its live meetings go with it (same `deletedAt`, so restore can match them) when the user
+ * may manage them (project owner/editor of the meeting's project, or admin); otherwise they stay as meeting-only rows.
+ */
 export async function softDeleteMap(db: DB, userId: string, mapId: string): Promise<void> {
-  await requireAccess(db, userId, mapId, "deleteMap");
+  const access = await requireAccess(db, userId, mapId, "deleteMap");
   const [m] = await db.select({ projectId: map.projectId }).from(map).where(eq(map.id, mapId)).limit(1);
   if (!m) throw notFound();
   const users = await accessUserIds(db, mapId, m.projectId);
-  await db.update(map).set({ deletedAt: new Date() }).where(eq(map.id, mapId));
+  const now = new Date();
+  await db.transaction(async (tx) => {
+    const t = tx as unknown as DB;
+    const meetings = await t
+      .select({ id: meeting.id, status: meeting.status, projectId: meeting.projectId })
+      .from(meeting)
+      .where(and(eq(meeting.mapId, mapId), isNull(meeting.deletedAt)));
+    if (meetings.some((x) => x.status === "recording")) throw new AppError("CONFLICT", RECORDING_MAP_MESSAGE);
+    const carried: string[] = [];
+    for (const x of meetings) {
+      if (canCreateMapInProject(access.isAdmin, await getProjectRole(t, userId, x.projectId))) carried.push(x.id);
+    }
+    await t.update(map).set({ deletedAt: now }).where(eq(map.id, mapId));
+    if (carried.length) await t.update(meeting).set({ deletedAt: now }).where(inArray(meeting.id, carried));
+  });
   for (const id of users) emitAccessChanged({ userId: id, mapId });
 }
 
+/** Restores the map and the meetings hidden with it (same `deletedAt`); a meeting deleted on its own stays deleted. */
 export async function restoreMap(db: DB, userId: string, mapId: string): Promise<void> {
   const { access, deleted } = await trashAccess(db, userId, mapId);
   if (!deleted) throw notFound();
   if (!can(access, "deleteMap")) throw forbidden();
-  const [m] = await db.select({ projectId: map.projectId }).from(map).where(eq(map.id, mapId)).limit(1);
-  await db.update(map).set({ deletedAt: null }).where(eq(map.id, mapId));
+  const [m] = await db.select({ projectId: map.projectId, deletedAt: map.deletedAt }).from(map).where(eq(map.id, mapId)).limit(1);
+  await db.transaction(async (tx) => {
+    const t = tx as unknown as DB;
+    await t.update(map).set({ deletedAt: null }).where(eq(map.id, mapId));
+    if (!m.deletedAt) return;
+    const back = and(eq(meeting.mapId, mapId), eq(meeting.deletedAt, m.deletedAt));
+    // a job cut off while hidden left its status behind with no job running: queue it again
+    await t
+      .update(meeting)
+      .set({ status: "queued", progress: 0 })
+      .where(and(back, inArray(meeting.status, ["transcribing", "diarizing", "reporting"])));
+    await t.update(meeting).set({ deletedAt: null }).where(back);
+  });
   for (const id of await accessUserIds(db, mapId, m.projectId)) emitAccessChanged({ userId: id, mapId });
 }
 
 /** Deleted maps in live projects the user may restore (project owner/editor, or admin). */
-export async function listTrash(db: DB, userId: string): Promise<(MapRow & { projectName: string })[]> {
+export async function listTrash(db: DB, userId: string): Promise<(MapRow & { projectName: string; hasMeeting: boolean })[]> {
   const u = await activeUser(db, userId);
   if (!u) return [];
   const conds: (SQL | undefined)[] = [isNotNull(map.deletedAt), isNull(project.deletedAt)];
   if (!u.isAdmin) conds.push(inArray(projectMember.role, ["owner", "editor"]));
   return db
-    .select({ ...mapColumns, projectName: project.name })
+    .select({
+      ...mapColumns,
+      projectName: project.name,
+      // a meeting hidden with this map (restore brings it back)
+      hasMeeting: sql<boolean>`exists (select 1 from ${meeting} where ${meeting.mapId} = ${map.id} and ${meeting.deletedAt} = ${map.deletedAt})`,
+    })
     .from(map)
     .innerJoin(project, eq(project.id, map.projectId))
     .leftJoin(projectMember, and(eq(projectMember.projectId, map.projectId), eq(projectMember.userId, userId)))
@@ -446,7 +484,16 @@ export async function purgeMap(db: DB, userId: string, mapId: string): Promise<v
   const { access, deleted } = await trashAccess(db, userId, mapId);
   if (!deleted) throw notFound();
   if (!can(access, "manageProject")) throw forbidden();
+  // the FK nulls meeting.mapId on delete: collect the hidden meetings first
+  const hidden = await db
+    .select({ id: meeting.id })
+    .from(meeting)
+    .where(and(eq(meeting.mapId, mapId), isNotNull(meeting.deletedAt)));
   await db.delete(map).where(eq(map.id, mapId));
+  for (const { id } of hidden) {
+    // a file still held open keeps the folder: the queue's maintenance sweep retries it
+    await removeMeetingFiles(id).catch((e) => console.warn(`[meetings] ${id} files not removed yet`, (e as Error).message));
+  }
 }
 
 // ---------------------------------------------------------------- people

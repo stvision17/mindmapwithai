@@ -3,7 +3,7 @@ import path from "node:path";
 import { and, eq, inArray, isNotNull, isNull, ne } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meeting } from "@/server/db/schema";
+import { map, meeting } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { requireFeature } from "@/server/authz/features";
 import { getRuntime } from "@/server/runtime";
@@ -235,13 +235,15 @@ export async function sweepAbandonedUploads(
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
-  // only folders whose meeting row says deleted: a folder with no row at all is left alone (wrong DB, restore…)
+  // only folders whose meeting row says deleted: a folder with no row at all is left alone (wrong DB, restore…);
+  // a meeting hidden with its map (same deletedAt: still in the trash) keeps its files for the restore
   const deleted: { id: string }[] = [];
   for (let i = 0; i < dirs.length; i += 500) {
     deleted.push(...(await db
       .select({ id: meeting.id })
       .from(meeting)
-      .where(and(inArray(meeting.id, dirs.slice(i, i + 500)), isNotNull(meeting.deletedAt)))));
+      .leftJoin(map, and(eq(map.id, meeting.mapId), eq(map.deletedAt, meeting.deletedAt)))
+      .where(and(inArray(meeting.id, dirs.slice(i, i + 500)), isNotNull(meeting.deletedAt), isNull(map.id)))));
   }
   for (const d of deleted) {
     await removeMeetingFiles(d.id).catch((e) => console.warn(`[meetings] ${d.id} files not removed yet`, (e as Error).message));
