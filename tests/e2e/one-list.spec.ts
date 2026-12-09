@@ -66,6 +66,7 @@ test("a meeting's map shows once with 🎙 on /maps, the dashboard and the proje
     ["/maps", "map-card"],
     ["/", "map-row"],
     [`/projects/${projectId}`, "map-card"],
+    [`/projects/${projectId}?view=list`, "map-table-row"],
   ] as const) {
     await page.goto(url);
     const rows = page.getByTestId(testId).filter({ hasText: mapTitle });
@@ -77,6 +78,8 @@ test("a meeting's map shows once with 🎙 on /maps, the dashboard and the proje
     const only = page.getByTestId("meeting-only-row").filter({ hasText: bare });
     await expect(only, url).toHaveCount(1);
     await expect(only.getByRole("link").first()).toHaveAttribute("href", `/meetings/${bareId}`);
+    const dir = process.env.DASH_SHOTS;
+    if (dir && url === "/") await page.screenshot({ path: `${dir}/one-list-dashboard.png` });
   }
 });
 

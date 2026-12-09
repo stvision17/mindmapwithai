@@ -306,8 +306,8 @@ export function MeetingView({
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
           <p className="text-sm font-medium text-muted-foreground">
-            <Link href={`/meetings?project=${m.projectId}`} className="inline-flex min-h-11 items-center hover:underline">
-              {projectName} · 회의
+            <Link href={`/projects/${m.projectId}`} className="inline-flex min-h-11 items-center hover:underline">
+              {projectName}
             </Link>
           </p>
           <h1 className="truncate text-[1.75rem]">{m.title}</h1>
