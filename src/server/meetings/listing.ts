@@ -1,10 +1,10 @@
-import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { DB } from "@/server/db/client";
 import { map, mapMember, meeting, project, projectMember, user } from "@/server/db/schema";
 import type { MapListItem } from "@/server/services/maps";
 import { meetingsEnabled } from "./flag";
-import { listMeetings, type MeetingStatus } from "./service";
+import type { MeetingStatus } from "./service";
 import type { Runtime } from "@/server/runtime";
 import type { SessionUser } from "@/server/auth/session";
 
@@ -14,6 +14,8 @@ export type MeetingOnlyRow = {
   id: string;
   title: string;
   status: MeetingStatus;
+  /** for StatusBadge: a `ready` upload meeting reads 「파일을 올려 주세요」, not 「녹음 전」 */
+  source: "live" | "upload";
   projectId: string;
   projectName: string;
   isPersonal: boolean;
@@ -43,6 +45,7 @@ export async function withMeetings(
       id: meeting.id,
       title: meeting.title,
       status: meeting.status,
+      source: meeting.source,
       mapId: meeting.mapId,
       updatedAt: meeting.updatedAt,
       projectId: project.id,
@@ -73,28 +76,32 @@ export async function withMeetings(
     if (m) {
       if (!badged.has(m.id)) badged.set(m.id, { ...m, meeting: { id: r.id, status: r.status } });
     } else if (!mapVisible && (!o.projectId || r.projectId === o.projectId)) {
-      meetingOnly.push({ id: r.id, title: r.title, status: r.status, projectId: r.projectId, projectName: r.projectName, isPersonal: r.isPersonal, updatedAt: r.updatedAt });
+      meetingOnly.push({ id: r.id, title: r.title, status: r.status, source: r.source, projectId: r.projectId, projectName: r.projectName, isPersonal: r.isPersonal, updatedAt: r.updatedAt });
     }
   }
   return { maps: maps.map((m) => badged.get(m.id) ?? m), meetingOnly };
 }
 
-
 /**
- * What PendingUploads needs to name this browser's unsent recordings (the old /meetings selection): the meetings of
- * these projects, with the device bit of a recording one (a resend would take over that recording, so it is left out).
+ * What PendingUploads needs to name this browser's unsent recordings: the live meetings of these projects the user
+ * may see (member, or admin), in one query, with the device bit of a recording one (a resend would take over that
+ * recording, so it is left out of the banner).
  */
 export async function pendingUploadMeetings(
   rt: Runtime,
   me: SessionUser,
   projectIds: string[],
 ): Promise<{ id: string; title: string; status: MeetingStatus; deviceConnected?: boolean }[]> {
-  if (!meetingsEnabled()) return [];
-  // shortcut: one query per project, as the old /meetings page did; fold into one query if project counts grow
-  const all = (await Promise.all(projectIds.map((id) => listMeetings(rt.db, me, id)))).flat();
-  return all.map((m) => {
+  if (!meetingsEnabled() || !projectIds.length) return [];
+  const rows = await rt.db
+    .select({ m: meeting })
+    .from(meeting)
+    .innerJoin(project, and(eq(project.id, meeting.projectId), isNull(project.deletedAt)))
+    .leftJoin(projectMember, and(eq(projectMember.projectId, meeting.projectId), eq(projectMember.userId, me.id)))
+    .where(and(inArray(meeting.projectId, projectIds), isNull(meeting.deletedAt), me.role === "admin" ? undefined : isNotNull(projectMember.role)));
+  return rows.map(({ m }) => {
     if (m.status !== "recording") return { id: m.id, title: m.title, status: m.status };
-    const e = rt.meetingAudio?.statusEvent({ ...m, speakerMap: {}, deletedAt: null });
+    const e = rt.meetingAudio?.statusEvent(m);
     return { id: m.id, title: m.title, status: m.status, deviceConnected: e?.type === "status" ? e.deviceConnected : undefined };
   });
 }

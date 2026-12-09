@@ -24,11 +24,12 @@ export function MeetingOnlyRows({ rows, view, showProject = true }: { rows: Meet
             <MicGlyph />
             <div className="min-w-0">
               <Link href={`/meetings/${r.id}`} className="inline-flex min-h-11 max-w-full items-center truncate font-medium hover:underline">
+                <span className="sr-only">회의 </span>
                 <span className="truncate">{r.title}</span>
               </Link>
               <p className="-mt-1.5 flex items-center gap-1.5 text-sm text-muted-foreground">
                 {showProject && <span className="truncate">{r.projectName}</span>}
-                <StatusBadge status={r.status} className="h-6" />
+                <StatusBadge status={r.status} source={r.source} className="h-6" />
               </p>
             </div>
           </div>
@@ -50,13 +51,14 @@ export function MeetingOnlyRows({ rows, view, showProject = true }: { rows: Meet
               href={`/meetings/${r.id}`}
               className="line-clamp-2 font-semibold outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:rounded-xl focus-visible:after:ring-3 focus-visible:after:ring-ring/35"
             >
+              <span className="sr-only">회의 </span>
               {r.title}
             </Link>
             {showProject && <p className="mt-0.5 truncate text-sm text-muted-foreground">{r.projectName}</p>}
           </div>
         </div>
         <div className="mt-auto flex items-center justify-between gap-2 pt-4 text-sm text-muted-foreground tabular-nums">
-          <StatusBadge status={r.status} />
+          <StatusBadge status={r.status} source={r.source} />
           <span title={`수정 ${formatDateTime(r.updatedAt)}`}>{relativeTime(r.updatedAt)} 수정</span>
         </div>
       </li>
@@ -65,10 +67,13 @@ export function MeetingOnlyRows({ rows, view, showProject = true }: { rows: Meet
         <Link href={`/meetings/${r.id}`} className="flex min-h-14 items-center gap-3 rounded-lg px-2 py-2 transition-colors duration-150 hover:bg-accent">
           <MicGlyph />
           <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium">{r.title}</span>
+            <span className="block truncate font-medium">
+              <span className="sr-only">회의 </span>
+              {r.title}
+            </span>
             <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
               {showProject && <span className="truncate">{r.projectName}</span>}
-              <StatusBadge status={r.status} className="h-6" />
+              <StatusBadge status={r.status} source={r.source} className="h-6" />
             </span>
           </span>
           <span className="shrink-0 text-sm text-muted-foreground tabular-nums">{relativeTime(r.updatedAt)}</span>

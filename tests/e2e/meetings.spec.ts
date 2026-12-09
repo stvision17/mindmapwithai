@@ -229,7 +229,8 @@ test.describe("meeting pages", () => {
     await expect(row.getByLabel("일정 제목")).toHaveValue("일정 검토 회의 · 테스트 일정");
     await row.getByRole("button", { name: "승인", exact: true }).click();
     await expect(row).toHaveAttribute("data-state", "approved");
-    await page.goto("/schedule");
+    // only this project's items: other tests leave their own 「제목」 boxes on alice's schedule
+    await page.goto(`/schedule?project=${projectId}`);
     // the schedule table keeps each title in a text box, so check its value, not page text
     await expect(page.getByRole("textbox", { name: "제목", exact: true })).toHaveValue("일정 검토 회의 · 테스트 일정");
   });

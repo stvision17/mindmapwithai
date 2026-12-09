@@ -70,7 +70,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         </div>
       </header>
 
-      {meetingsEnabled() && <PendingUploads meetings={pending} />}
+      {meetingsEnabled() && <PendingUploads meetings={pending} onlyKnown />}
 
       {role && (
         <nav aria-label="프로젝트 화면" className="inline-flex rounded-control border border-input bg-card p-0.5">
@@ -90,7 +90,9 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">{everything.length || meetingOnly.length ? `맵 ${maps.length + meetingOnly.length}개 · 최근에 고치거나 연 순서` : "맵이 아직 없어요"}</p>
+        <p className="text-sm text-muted-foreground">{everything.length || meetingOnly.length
+            ? `맵 ${maps.length}개${meetingOnly.length ? ` · 회의 ${meetingOnly.length}개` : ""} · 최근에 고치거나 연 순서`
+            : "맵이 아직 없어요"}</p>
         <ViewSwitch view={view} basePath={basePath} month={month} extra={extra} />
       </div>
 

@@ -24,14 +24,14 @@ export function canDeleteMap(m: { access: string; sharedWithMe: boolean }): bool
 export type FolderMap = Record<string, { id: string; name: string }[]>;
 
 /**
- * Maps in their own order (listMaps: edited or opened by me, latest first) with meeting-only rows slotted in
- * before the first map edited earlier than the row. Both inputs newest first.
+ * Maps in their own order (listMaps: `recentAt` = edited or opened by me, latest first) with each meeting-only row
+ * slotted in before the first map whose `recentAt` is older than the meeting's `updatedAt`. Both inputs newest first.
  */
-export function mergeMeetingRows<M extends { updatedAt: Date }, R extends { updatedAt: Date }>(maps: M[], rows: R[]): ({ map: M } | { meeting: R })[] {
+export function mergeMeetingRows<M extends { recentAt: Date }, R extends { updatedAt: Date }>(maps: M[], rows: R[]): ({ map: M } | { meeting: R })[] {
   const out: ({ map: M } | { meeting: R })[] = [];
   let i = 0;
   for (const m of maps) {
-    while (i < rows.length && rows[i].updatedAt >= m.updatedAt) out.push({ meeting: rows[i++] });
+    while (i < rows.length && rows[i].updatedAt >= m.recentAt) out.push({ meeting: rows[i++] });
     out.push({ map: m });
   }
   while (i < rows.length) out.push({ meeting: rows[i++] });
