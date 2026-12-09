@@ -3,26 +3,13 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
-import {
-  FolderClosed,
-  House,
-  Map as MapIcon,
-  LogOut,
-  Menu,
-  Search,
-  Settings,
-  ShieldCheck,
-  Trash2,
-  User,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { FolderClosed, House, Menu, Search, User, X, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { branchFor } from "@/lib/branch";
-import { Avatar } from "@/components/ui/avatar";
 import { Logo } from "./Logo";
 import { ThemeSwitch, type Theme } from "./ThemeSwitch";
 import { CreditChip } from "./CreditChip";
+import { LogoutForm, ProfileMenu, profileLinks } from "./ProfileMenu";
 
 export interface ShellUser {
   username: string;
@@ -41,25 +28,7 @@ export interface ShellProject {
   isPersonal: boolean;
 }
 
-interface NavItem {
-  href: string;
-  label: string;
-  Icon: LucideIcon;
-  match: (p: string) => boolean;
-}
-
 const under = (p: string, base: string) => p === base || p.startsWith(base + "/");
-
-function navItems(isAdmin: boolean): NavItem[] {
-  const items: NavItem[] = [
-    { href: "/", label: "대시보드", Icon: House, match: (p) => p === "/" },
-    { href: "/projects", label: "프로젝트", Icon: FolderClosed, match: (p) => under(p, "/projects") },
-    { href: "/maps", label: "맵", Icon: MapIcon, match: (p) => p === "/maps" },
-    { href: "/trash", label: "휴지통", Icon: Trash2, match: (p) => under(p, "/trash") },
-  ];
-  if (isAdmin) items.push({ href: "/admin/users", label: "관리자", Icon: ShieldCheck, match: (p) => under(p, "/admin") });
-  return items;
-}
 
 export function AppShell({
   user,
@@ -72,6 +41,7 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  const isAdmin = user.role === "admin";
 
   // Marks the page interactive (e2e waits on it before clicking client controls).
   useEffect(() => {
@@ -96,6 +66,7 @@ export function AppShell({
       )}
       <aside
         id="app-sidebar"
+        onClick={(e) => (e.target as HTMLElement).closest("a") && setOpen(false)}
         className={cn(
           "w-64 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground",
           "lg:sticky lg:top-0 lg:flex lg:h-dvh",
@@ -103,7 +74,7 @@ export function AppShell({
         )}
       >
         <div className="flex h-16 items-center justify-between px-5">
-          <Link href="/" aria-label="대시보드로" className="inline-flex min-h-11 items-center rounded-md">
+          <Link href="/" aria-label="홈으로" className="inline-flex min-h-11 items-center rounded-md">
             <Logo />
           </Link>
           <button
@@ -116,25 +87,16 @@ export function AppShell({
           </button>
         </div>
 
-        <nav
-          aria-label="주 메뉴"
-          onClick={(e) => (e.target as HTMLElement).closest("a") && setOpen(false)}
-          className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-3 pt-2 pb-4">
-          <ul className="space-y-0.5">
-            {navItems(user.role === "admin").map((it) => (
-              <li key={it.href}>
-                <NavLink href={it.href} active={it.match(pathname)} Icon={it.Icon}>
-                  {it.label}
-                </NavLink>
-              </li>
-            ))}
-          </ul>
+        <nav aria-label="주 메뉴" className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-3 pt-2 pb-4">
+          <NavLink href="/" active={pathname === "/"} Icon={House}>
+            홈
+          </NavLink>
 
           {projects.length > 0 && (
             <div>
               <p className="px-3 pb-1.5 text-xs font-semibold tracking-wide text-muted-foreground">내 프로젝트</p>
               <ul className="space-y-0.5">
-                {projects.slice(0, 8).map((p) => (
+                {projects.map((p) => (
                   <li key={p.id}>
                     <Link
                       href={`/projects/${p.id}`}
@@ -154,12 +116,20 @@ export function AppShell({
             </div>
           )}
 
-          <div className="mt-auto">
-            <NavLink href="/settings" active={under(pathname, "/settings")} Icon={Settings}>
-              내 설정
-            </NavLink>
-          </div>
+          <NavLink href="/projects" active={pathname === "/projects"} Icon={FolderClosed}>
+            프로젝트 모두 보기
+          </NavLink>
         </nav>
+
+        {/* the drawer (below lg) repeats the profile menu's items */}
+        <div className="space-y-0.5 border-t border-sidebar-border px-3 py-3 lg:hidden">
+          {profileLinks(isAdmin).map((it) => (
+            <NavLink key={it.href} href={it.href} active={under(pathname, it.href)} Icon={it.Icon}>
+              {it.label}
+            </NavLink>
+          ))}
+          <LogoutForm className="flex min-h-11 w-full cursor-pointer items-center gap-3 rounded-control px-3 text-[0.9375rem] font-medium hover:bg-accent" />
+        </div>
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -174,7 +144,7 @@ export function AppShell({
           >
             <Menu aria-hidden className="size-5" />
           </button>
-          <Link href="/" aria-label="대시보드로" className="grid size-11 shrink-0 place-items-center rounded-md lg:hidden">
+          <Link href="/" aria-label="홈으로" className="grid size-11 shrink-0 place-items-center rounded-md lg:hidden">
             <Logo compact />
           </Link>
 
@@ -183,21 +153,10 @@ export function AppShell({
           </Suspense>
 
           <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
-            <CreditChip isAdmin={user.role === "admin"} />
+            <CreditChip isAdmin={isAdmin} />
             {/* phones: the theme lives in 내 설정 (ThemeCards), leaving room for the credit chip */}
             <ThemeSwitch current={user.theme} className="max-sm:hidden" />
-            <Link
-              href="/settings"
-              className="flex h-11 items-center gap-2.5 rounded-lg py-1 pr-2 pl-1 hover:bg-accent"
-              aria-label={`내 설정 (${user.nickname})`}
-            >
-              <Avatar name={user.nickname} seed={user.username} />
-              <span data-testid="whoami" className="hidden min-w-0 leading-tight sm:block">
-                <span className="block max-w-32 truncate text-sm font-semibold">{user.nickname}</span>
-                <span className="block max-w-32 truncate text-xs text-muted-foreground">@{user.username}</span>
-              </span>
-            </Link>
-            <LogoutButton />
+            <ProfileMenu user={user} isAdmin={isAdmin} />
           </div>
         </header>
 
@@ -249,22 +208,6 @@ function SearchBox() {
         placeholder="맵 제목이나 태그로 찾기"
         className="h-11 w-full rounded-control border border-transparent bg-muted pr-3 pl-10 text-[0.9375rem] placeholder:text-muted-foreground focus-visible:border-ring focus-visible:bg-card focus-visible:ring-3 focus-visible:ring-ring/25 focus-visible:outline-none"
       />
-    </form>
-  );
-}
-
-function LogoutButton() {
-  // A real form so it works even before hydration.
-  return (
-    <form action="/api/account/logout" method="post">
-      <button
-        type="submit"
-        aria-label="로그아웃"
-        title="로그아웃"
-        className="grid size-11 cursor-pointer place-items-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground"
-      >
-        <LogOut aria-hidden className="size-5" />
-      </button>
     </form>
   );
 }

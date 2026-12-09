@@ -120,7 +120,7 @@ test("/meetings?project=X redirects to the project page; /meetings to /maps", as
 test("the sidebar has no 회의 item", async ({ page }) => {
   await login(page, E2E_USERS.alice);
   const nav = page.getByRole("navigation", { name: "주 메뉴" });
-  await expect(nav.getByRole("link", { name: "맵", exact: true })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "홈", exact: true })).toBeVisible();
   await expect(nav.getByRole("link", { name: "회의", exact: true })).toHaveCount(0);
 });
 
