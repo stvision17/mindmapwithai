@@ -19,6 +19,9 @@ import { MapRow } from "@/components/maps/MapRow";
 import { MeetingOnlyRows } from "@/components/maps/MeetingOnlyRows";
 import { ScheduleCalendar } from "@/components/schedule/ScheduleCalendar";
 import { ProjectFilter } from "@/components/dashboard/ProjectFilter";
+import { NewItemMenu } from "@/components/maps/NewItemMenu";
+import { featureOffMessage } from "@/lib/features";
+import { getFeatures } from "@/server/authz/features";
 
 export const dynamic = "force-dynamic";
 
@@ -50,6 +53,8 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const meetingOnly = listed.meetingOnly.filter((r) => mine.has(r.projectId));
   // listProjectsForUser: personal first, then most recently edited or opened
   const personal = projects.find((p) => p.isPersonal);
+  const creatable = projects.filter((p) => me.role === "admin" || p.myRole !== "viewer");
+  const meeting = { enabled: meetingsEnabled(), offReason: meetingsEnabled() ? featureOffMessage(await getFeatures(db, me.id), "meeting") : null };
   const cards = projectCards(projects.filter((p) => !p.isPersonal), myMaps).slice(0, 4);
   // Favorites first, then the rest (meeting-only rows slotted in); each by last edit or my last open (listMaps order).
   const shown = projectFilter ? myMaps.filter((m) => m.projectId === projectFilter) : myMaps;
@@ -109,6 +114,13 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
               <Link href="/projects#new" className={buttonVariants({ variant: "outline", size: "sm" })}>
                 <FolderPlus aria-hidden />새 프로젝트
               </Link>
+              {creatable.length > 0 && (
+                <NewItemMenu
+                  projects={creatable.map((p) => ({ id: p.id, name: p.name, isPersonal: p.isPersonal }))}
+                  defaultProjectId={creatable[0].id}
+                  meeting={meeting}
+                />
+              )}
             </span>
           </div>
           <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4" data-testid="dash-project-row">

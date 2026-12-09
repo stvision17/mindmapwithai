@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Plus, X } from "lucide-react";
 import { TEMPLATES, type TemplateKey } from "@/lib/mindmap/templates";
 import { cn } from "@/lib/utils";
@@ -20,11 +20,14 @@ export function NewMapDialog({
   projects,
   lockedProjectId,
   defaultProjectId,
+  trigger,
 }: {
   projects: NewMapProject[];
   /** On a project page the map always goes into that project. */
   lockedProjectId?: string;
   defaultProjectId?: string;
+  /** Renders what opens the dialog instead of the 새 맵 button (e.g. a menu item). */
+  trigger?: (open: () => void) => ReactNode;
 }) {
   const router = useRouter();
   const ref = useRef<HTMLDialogElement>(null);
@@ -34,10 +37,15 @@ export function NewMapDialog({
   const [template, setTemplate] = useState<TemplateKey>("blank");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [show, setShow] = useState(false);
 
+  // open() only sets state, so a trigger can be handed it during render
+  useEffect(() => {
+    if (show) ref.current?.showModal();
+  }, [show]);
   const open = () => {
     setError("");
-    ref.current?.showModal();
+    setShow(true);
   };
   const close = () => ref.current?.close();
 
@@ -67,12 +75,17 @@ export function NewMapDialog({
 
   return (
     <>
-      <Button type="button" onClick={open}>
-        <Plus aria-hidden />새 맵
-      </Button>
+      {trigger ? (
+        trigger(open)
+      ) : (
+        <Button type="button" onClick={open}>
+          <Plus aria-hidden />새 맵
+        </Button>
+      )}
       <dialog
         ref={ref}
         aria-labelledby={titleId}
+        onClose={() => setShow(false)}
         onClick={(e) => e.target === ref.current && close()}
         className="m-auto max-h-[92dvh] w-[min(42rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-border bg-card p-0 text-card-foreground shadow-raised backdrop:bg-foreground/35 backdrop:backdrop-blur-[2px]"
       >

@@ -13,7 +13,9 @@ import { meetingsEnabled } from "@/server/meetings/flag";
 import { MapListView, ViewSwitch } from "@/components/maps/MapListView";
 import { MapCards } from "@/components/maps/MapCards";
 import { MapTable } from "@/components/maps/MapTable";
-import { NewMapDialog } from "@/components/maps/NewMapDialog";
+import { NewItemMenu } from "@/components/maps/NewItemMenu";
+import { featureOffMessage } from "@/lib/features";
+import { getFeatures } from "@/server/authz/features";
 import { fieldClass } from "@/components/ui/input";
 
 export const dynamic = "force-dynamic";
@@ -43,6 +45,7 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
   const { view, month, activity } = await loadViewData(db, me.id, sp, new Set(all.map((m) => m.id)));
   const extra = { query: query || undefined, tag: filters.tag, fav: filters.fav ? "1" : undefined };
   const pending = await pendingUploadMeetings(getRuntime(), me, projects.map((p) => p.id));
+  const meeting = { enabled: meetingsEnabled(), offReason: meetingsEnabled() ? featureOffMessage(await getFeatures(db, me.id), "meeting") : null };
 
   return (
     <div className="space-y-6">
@@ -52,7 +55,11 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
           <p className="mt-1 text-muted-foreground">내 프로젝트의 맵과 공유받은 맵을 한곳에서 봐요.</p>
         </div>
         {creatable.length > 0 && (
-          <NewMapDialog projects={creatable.map((p) => ({ id: p.id, name: p.name, isPersonal: p.isPersonal }))} defaultProjectId={creatable[0].id} />
+          <NewItemMenu
+            projects={creatable.map((p) => ({ id: p.id, name: p.name, isPersonal: p.isPersonal }))}
+            defaultProjectId={creatable[0].id}
+            meeting={meeting}
+          />
         )}
       </header>
 
@@ -83,7 +90,7 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
           basePath="/maps"
           extra={extra}
           emptyTitle={query || filters.tag || filters.fav ? "찾는 맵이 없어요" : "아직 맵이 없어요"}
-          emptyHint={query || filters.tag || filters.fav ? "검색어나 필터를 바꿔 보세요." : "‘새 맵’으로 첫 맵을 만들어 보세요."}
+          emptyHint={query || filters.tag || filters.fav ? "검색어나 필터를 바꿔 보세요." : "‘새로 만들기’로 첫 맵을 만들어 보세요."}
         />
       </section>
 
