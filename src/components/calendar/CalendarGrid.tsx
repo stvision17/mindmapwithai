@@ -23,11 +23,14 @@ function popoverAt(i: number, rows: number) {
   const down = r < rows / 2;
   return {
     className:
-      "lg:absolute lg:z-20 lg:w-56 lg:top-(--pt) lg:bottom-(--pb) lg:left-(--pl) lg:right-(--pr) lg:max-h-(--pm) lg:group-open/more:overflow-y-auto lg:rounded-md lg:border lg:border-border lg:bg-card lg:p-1 lg:shadow-card",
+      "lg:absolute lg:z-20 lg:w-56 lg:top-(--pt) lg:bottom-(--pb) lg:left-(--pl) lg:right-(--pr) lg:max-h-(--pm) lg:pointer-coarse:top-(--ptc) lg:pointer-coarse:max-h-(--pmc) lg:group-open/more:overflow-y-auto lg:rounded-md lg:border lg:border-border lg:bg-card lg:p-1 lg:shadow-card",
     style: {
+      // below the cell's padding, day number and summary (2.75rem tall on coarse pointers): 「접기」 stays clear
       "--pt": down ? `calc(${pct(r)} + 3.5rem)` : "auto",
+      "--ptc": down ? `calc(${pct(r)} + 5rem)` : "auto",
       "--pb": down ? "auto" : pct(rows - r),
       "--pm": down ? `calc(${pct(rows - r)} - 3.75rem)` : `calc(${pct(r)} - 0.25rem)`,
+      "--pmc": down ? `calc(${pct(rows - r)} - 5.25rem)` : `calc(${pct(r)} - 0.25rem)`,
       "--pl": c <= 4 ? `${(c * 100) / 7}%` : "auto",
       "--pr": c <= 4 ? "auto" : `${((6 - c) * 100) / 7}%`,
     } as CSSProperties,
