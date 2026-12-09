@@ -40,10 +40,10 @@ test("capture schedule screenshots", async ({ page }) => {
   ];
   for (const it of items) await req.post("/api/schedule", { data: { projectId, ...it } });
 
-  await page.goto(`/schedule?project=${projectId}`);
+  await page.goto(`/?project=${projectId}&view=table`);
   await settle(page);
   await shot(page, "table-desktop");
-  await page.goto(`/schedule?project=${projectId}&view=calendar`);
+  await page.goto(`/?project=${projectId}`);
   await settle(page);
   await shot(page, "calendar-desktop");
   await page.goto("/");
@@ -51,10 +51,10 @@ test("capture schedule screenshots", async ({ page }) => {
   await shot(page, "dashboard-desktop");
 
   await page.setViewportSize({ width: 800, height: 1280 });
-  await page.goto(`/schedule?project=${projectId}&view=calendar`);
+  await page.goto(`/?project=${projectId}`);
   await settle(page);
   await shot(page, "calendar-tablet-portrait");
-  await page.goto(`/schedule?project=${projectId}`);
+  await page.goto(`/?project=${projectId}&view=table`);
   await settle(page);
   await shot(page, "table-tablet-portrait");
 });

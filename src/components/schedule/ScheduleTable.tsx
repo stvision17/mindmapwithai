@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { ArrowUpDown, ExternalLink, Plus, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -188,6 +188,10 @@ function AddForm({ projects, defaultProjectId, onError, onAdded }: { projects: T
   const [start, setStart] = useState(today);
   const [end, setEnd] = useState(today);
   const [busy, setBusy] = useState(false);
+  // 「+ 일정」 from the calendar lands here with #schedule-add: start typing right away
+  useEffect(() => {
+    if (location.hash === "#schedule-add") document.getElementById("schedule-add-title")?.focus();
+  }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -216,7 +220,7 @@ function AddForm({ projects, defaultProjectId, onError, onAdded }: { projects: T
       )}
       <label className="block min-w-48 flex-1 space-y-1.5">
         <span className="block text-sm font-medium">새 일정 제목</span>
-        <Input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required placeholder="예: 기획안 제출" />
+        <Input id="schedule-add-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} required placeholder="예: 기획안 제출" />
       </label>
       <label className="block space-y-1.5">
         <span className="block text-sm font-medium">시작일</span>
@@ -234,8 +238,38 @@ function AddForm({ projects, defaultProjectId, onError, onAdded }: { projects: T
   );
 }
 
-/** 관리표: edit cells in place, filter by status, sort. */
-export function ScheduleTable({ items, projects, defaultProjectId }: { items: TableItem[]; projects: TableProject[]; defaultProjectId?: string }) {
+/** 「+ 일정」: brings the add form's title box into focus (in place on the table, via #schedule-add from elsewhere). */
+export function AddScheduleLink({ href, className }: { href: string; className: string }) {
+  return (
+    <Link
+      href={href}
+      className={className}
+      onClick={(e) => {
+        const input = document.getElementById("schedule-add-title");
+        if (!input) return;
+        e.preventDefault();
+        input.scrollIntoView({ block: "nearest" });
+        input.focus();
+      }}
+    >
+      <Plus aria-hidden />
+      일정
+    </Link>
+  );
+}
+
+/** 관리표: edit cells in place, filter by status, sort. `canAdd` false hides the add form (e.g. a viewer's project is picked). */
+export function ScheduleTable({
+  items,
+  projects,
+  defaultProjectId,
+  canAdd = true,
+}: {
+  items: TableItem[];
+  projects: TableProject[];
+  defaultProjectId?: string;
+  canAdd?: boolean;
+}) {
   const router = useRouter();
   const [, startTransition] = useTransition();
   const [status, setStatus] = useState<ScheduleStatus | "">("");
@@ -243,13 +277,13 @@ export function ScheduleTable({ items, projects, defaultProjectId }: { items: Ta
   const [error, setError] = useState("");
   const refresh = () => startTransition(() => router.refresh());
   const byId = new Map(projects.map((p) => [p.id, p]));
-  const editable = projects.filter((p) => p.canEdit);
+  const addable = canAdd ? projects.filter((p) => p.canEdit) : [];
 
   const shown = sortItems(items.filter((i) => !status || i.status === status), sort);
 
   return (
     <div className="space-y-4">
-      {editable.length > 0 && <AddForm projects={editable} defaultProjectId={defaultProjectId} onError={setError} onAdded={refresh} />}
+      {addable.length > 0 && <AddForm projects={addable} defaultProjectId={defaultProjectId} onError={setError} onAdded={refresh} />}
 
       <div className="flex flex-wrap items-center gap-3">
         <div role="group" aria-label="상태 필터" className="inline-flex rounded-control border border-input bg-card p-0.5">
@@ -287,7 +321,7 @@ export function ScheduleTable({ items, projects, defaultProjectId }: { items: Ta
 
       {shown.length === 0 ? (
         <EmptyState Icon={CalendarDays} title={items.length ? "조건에 맞는 일정이 없어요" : "아직 일정이 없어요"} className="rounded-xl border border-dashed border-border bg-card py-12">
-          {items.length === 0 && editable.length > 0 ? "위에서 제목과 기간을 넣어 첫 일정을 추가해 보세요." : undefined}
+          {items.length === 0 && addable.length > 0 ? "위에서 제목과 기간을 넣어 첫 일정을 추가해 보세요." : undefined}
         </EmptyState>
       ) : (
         <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-card">

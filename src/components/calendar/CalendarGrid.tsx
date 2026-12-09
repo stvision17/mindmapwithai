@@ -1,14 +1,38 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import Link from "next/link";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { monthGrid, shiftMonth } from "@/lib/calendar";
 import { toKstDay } from "@/server/time";
+import { CalendarMore } from "./CalendarMore";
 
 const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 const VISIBLE = 3;
-/** Fill mode: a week row is about a sixth of the panel, room for two entries and the "+N개 더" line. */
+/** Fill mode, narrow screens (cells grow): two entries, then "+N개 더". Wide screens use the popover below. */
 const VISIBLE_FILL = 2;
+
+/**
+ * Fill mode's day popover, placed inside the grid (its containing block) so it never leaves the calendar:
+ * the top half of the weeks open downward under the cell's "+N개 더", the bottom half upward from the cell's
+ * top; the two right-most columns align right. Max height is what's left of the grid that way.
+ */
+function popoverAt(i: number, rows: number) {
+  const r = Math.floor(i / 7);
+  const c = i % 7;
+  const pct = (n: number) => `${(n * 100) / rows}%`;
+  const down = r < rows / 2;
+  return {
+    className:
+      "lg:absolute lg:z-20 lg:w-56 lg:top-(--pt) lg:bottom-(--pb) lg:left-(--pl) lg:right-(--pr) lg:max-h-(--pm) lg:group-open/more:overflow-y-auto lg:rounded-md lg:border lg:border-border lg:bg-card lg:p-1 lg:shadow-card",
+    style: {
+      "--pt": down ? `calc(${pct(r)} + 3.5rem)` : "auto",
+      "--pb": down ? "auto" : pct(rows - r),
+      "--pm": down ? `calc(${pct(rows - r)} - 3.75rem)` : `calc(${pct(r)} - 0.25rem)`,
+      "--pl": c <= 4 ? `${(c * 100) / 7}%` : "auto",
+      "--pr": c <= 4 ? "auto" : `${((6 - c) * 100) / 7}%`,
+    } as CSSProperties,
+  };
+}
 
 /**
  * Shared month grid (KST). Callers hand in the already-rendered entries per day
@@ -66,15 +90,16 @@ export function CalendarGrid({
 
       <div className={cn(fill && "min-h-0 flex-1")}>
       <div
-        className={cn("grid grid-cols-7 border-t border-border", fill && "h-full")}
+        className={cn("grid grid-cols-7 border-t border-border", fill && "h-full lg:relative")}
         // fill: the weeks share the height evenly (no scrolling); a busy day shows "+N개 더"
         style={fill ? { gridTemplateRows: `repeat(${grid.days.length / 7}, minmax(0, 1fr))` } : undefined}
       >
         {grid.days.map((d, i) => {
           const items = entriesByDay.get(d.day) ?? [];
           const visible = fill ? VISIBLE_FILL : VISIBLE;
-          const shown = items.slice(0, visible);
           const rest = items.slice(visible);
+          // fill on wide screens: a busy day shows one entry and "+N개 더", whose popover lists the whole day
+          const pop = fill && items.length > 1;
           const isToday = d.day === today;
           return (
             <div
@@ -84,14 +109,14 @@ export function CalendarGrid({
               data-today={isToday ? "true" : undefined}
               className={cn(
                 "min-h-24 min-w-0 space-y-0.5 border-border p-1 sm:min-h-28 sm:p-1.5",
-                // fill: "+N개 더" moves up under the day number so a short cell never clips it
-                fill && "lg:flex lg:min-h-0 lg:flex-col lg:gap-0.5 lg:space-y-0 lg:overflow-hidden",
+                // fill: a column that wraps, so whatever doesn't fit wholly moves out of the clipped cell
+                fill && "lg:flex lg:min-h-0 lg:flex-col lg:flex-wrap lg:content-start lg:gap-0.5 lg:space-y-0 lg:overflow-hidden lg:[&>*]:w-full lg:[&>*]:shrink-0",
                 i % 7 !== 0 && "border-l",
                 i >= 7 && "border-t",
                 !d.inMonth && "bg-muted/50",
               )}
             >
-              <p className={cn("flex justify-end sm:justify-start", fill && "lg:order-first")}>
+              <p className="flex justify-end sm:justify-start">
                 <span
                   className={cn(
                     "grid min-w-6 place-items-center rounded-full px-1 text-xs tabular-nums",
@@ -101,19 +126,20 @@ export function CalendarGrid({
                   {Number(d.day.slice(8))}
                 </span>
               </p>
-              {shown}
+              {pop && (
+                <CalendarMore label={`+${items.length - 1}개 더`} className="hidden lg:block" popover={popoverAt(i, grid.days.length / 7)}>
+                  {items}
+                </CalendarMore>
+              )}
+              {items.slice(0, visible).map((node, k) => (
+                <div key={k} className={cn(pop && k > 0 && "lg:hidden")}>
+                  {node}
+                </div>
+              ))}
               {rest.length > 0 && (
-                <details className={cn("group/more", fill && "lg:order-[-1]")}>
-                  <summary className="flex min-h-7 cursor-pointer list-none items-center rounded-md px-1.5 text-xs font-medium text-primary hover:bg-accent pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
-                    <span className="group-open/more:hidden">+{rest.length}개 더</span>
-                    <span className="hidden group-open/more:inline">접기</span>
-                  </summary>
-                  {/* fill: the cell can't grow on wide screens, so the rest opens as a popover over the grid
-                      (absolute with no positioned ancestor in the cell escapes the cell's overflow clip) */}
-                  <div className={cn("space-y-0.5 pt-0.5", fill && "lg:absolute lg:z-20 lg:max-h-64 lg:w-56 lg:group-open/more:overflow-y-auto lg:rounded-md lg:border lg:border-border lg:bg-card lg:p-1 lg:shadow-card")}>
-                    {rest}
-                  </div>
-                </details>
+                <CalendarMore label={`+${rest.length}개 더`} className={cn(fill && "lg:hidden")}>
+                  {rest}
+                </CalendarMore>
               )}
             </div>
           );
