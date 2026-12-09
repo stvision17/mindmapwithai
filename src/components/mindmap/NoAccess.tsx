@@ -15,7 +15,7 @@ export function NoAccess() {
           권한이 바뀌었거나 맵이 지워졌을 수 있어요. 계속 보려면 맵을 만든 사람에게 초대를 부탁해 주세요.
         </p>
         <Link href="/" className={buttonVariants({ variant: "outline", className: "mt-6" })}>
-          대시보드로 가기
+          홈으로 가기
         </Link>
       </div>
     </div>
