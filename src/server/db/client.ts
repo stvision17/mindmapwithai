@@ -12,7 +12,9 @@ export type DB = PgDatabase<PgQueryResultHKT, typeof schema>;
  * whole process exits. The next query simply opens a fresh connection.
  */
 export function createPool(url: string): Pool {
-  const pool = new Pool({ connectionString: url });
+  // Columns are `timestamp` (no zone) read and written as UTC; the session zone must be UTC too, or
+  // `defaultNow()`/`now()` store the server's local wall time (KST here: +9h, e.g. a 15:12 meeting lands on tomorrow).
+  const pool = new Pool({ connectionString: url, options: "-c TimeZone=UTC" });
   pool.on("error", (e) => console.error("[db] idle client error:", e instanceof Error ? e.message : e)); // message only: pg attaches the whole client
   // pg-pool removes its idle listener while a client is checked out (e.g. inside db.transaction);
   // a connection drop then emits 'error' on the client itself, which would be unhandled.
