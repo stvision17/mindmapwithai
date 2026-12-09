@@ -88,7 +88,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">{everything.length ? `맵 ${maps.length}개 · 최근에 고친 순서` : "맵이 아직 없어요"}</p>
+        <p className="text-sm text-muted-foreground">{everything.length ? `맵 ${maps.length}개 · 최근에 고치거나 연 순서` : "맵이 아직 없어요"}</p>
         <ViewSwitch view={view} basePath={basePath} month={month} extra={extra} />
       </div>
 

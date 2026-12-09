@@ -349,4 +349,18 @@ describe("recent order: edited or opened by me", () => {
     expect(ps[0].isPersonal).toBe(true);
     expect(ps.map((p) => p.id)).toContain(p2.id);
   });
+
+  it("projects: opening a map in the older team moves it ahead of a newer one", async () => {
+    const u = await mk("porder");
+    const old = await createProjectFor(db, u.id, "옛팀");
+    const m = await createMap(db, u.id, { projectId: old.id, title: "옛맵", templateKey: "blank" });
+    await db.update(map).set({ updatedAt: new Date(Date.now() - 86_400_000) }).where(eq(map.id, m.id));
+    await new Promise((r) => setTimeout(r, 5));
+    const fresh = await createProjectFor(db, u.id, "새팀");
+    const teams = async () => (await listProjectsForUser(db, u.id)).filter((p) => !p.isPersonal).map((p) => p.id);
+    expect((await teams())[0]).toBe(fresh.id);
+    await new Promise((r) => setTimeout(r, 5));
+    await recordMapView(db, u.id, m.id);
+    expect((await teams())[0]).toBe(old.id);
+  });
 });

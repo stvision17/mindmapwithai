@@ -12,7 +12,7 @@ export function MapTable({ maps, showProject = true, folders }: { maps: MapListI
   return (
     <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-card">
       <table className="w-full min-w-[34rem] border-collapse text-left">
-        <caption className="sr-only">맵 목록 (최근 수정한 순서)</caption>
+        <caption className="sr-only">맵 목록 (최근에 고치거나 연 순서)</caption>
         <thead>
           <tr className="border-b border-border text-sm text-muted-foreground">
             <th scope="col" className="px-4 py-3 font-medium">

@@ -12,7 +12,7 @@ export function ProjectFilter({ projects, value }: { projects: { id: string; nam
     <Select
       aria-label="최근 맵 프로젝트"
       data-testid="recent-project"
-      className="h-9 w-36 text-sm pointer-coarse:h-11"
+      className="h-9 w-32 text-sm pointer-coarse:h-11"
       value={value}
       onChange={(e) => {
         const p = new URLSearchParams(sp.toString());
