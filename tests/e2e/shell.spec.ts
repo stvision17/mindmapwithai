@@ -34,8 +34,10 @@ async function freshUser(browser: Browser): Promise<{ username: string; password
   return { username, password };
 }
 
-test("dashboard: 개인 is a button, the newest team leads the four project cards", async ({ page }) => {
-  await login(page, E2E_USERS.alice.username, E2E_USERS.alice.password);
+test("dashboard: 개인 is a button, the newest team leads the four project cards", async ({ page, browser }) => {
+  // a fresh user: alice's parallel tests keep making other projects more recent
+  const u = await freshUser(browser);
+  await login(page, u.username, u.password);
   const name = unique("팀");
   expect((await page.request.post("/api/projects", { data: { name } })).status()).toBe(201);
   await page.goto("/");
