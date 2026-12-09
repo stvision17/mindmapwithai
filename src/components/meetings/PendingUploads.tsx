@@ -11,11 +11,15 @@ import { pendingBanner, type MeetingStatus } from "@/lib/meetings/view";
  * "보내지 못한 녹음이 있어요" on the meetings list: meetings with recorded chunks left in this browser. 「보내기」
  * opens the meeting (its page sends them); 「버리기」 deletes them here, dropped or conflicting chunks included.
  * A meeting being recorded with a device connected is left out (a resend would take over that recording).
+ * `onlyKnown` (a project page given only its own meetings) hides ids not in `meetings`: they belong to other
+ * projects, and offering only 버리기 for them would invite throwing away a recording.
  */
 export function PendingUploads({
   meetings,
+  onlyKnown = false,
 }: {
   meetings: { id: string; title: string; status: MeetingStatus; deviceConnected?: boolean }[];
+  onlyKnown?: boolean;
 }) {
   const [ids, setIds] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -26,7 +30,7 @@ export function PendingUploads({
       alive = false;
     };
   }, []);
-  const items = ids ? pendingBanner(ids, meetings) : [];
+  const items = ids ? pendingBanner(ids, meetings).filter((it) => !onlyKnown || it.title !== null) : [];
   if (!items.length) return null;
 
   async function discard(id: string) {

@@ -78,9 +78,12 @@ test("a meeting's map shows once with 🎙 on /maps, the dashboard and the proje
     const only = page.getByTestId("meeting-only-row").filter({ hasText: bare });
     await expect(only, url).toHaveCount(1);
     await expect(only.getByRole("link").first()).toHaveAttribute("href", `/meetings/${bareId}`);
-    const dir = process.env.DASH_SHOTS;
-    if (dir && url === "/") await page.screenshot({ path: `${dir}/one-list-dashboard.png` });
   }
+
+  // the 🎙 badge sits above the row's stretched link: clicking it opens the meeting, not the map
+  await page.goto("/");
+  await page.getByTestId("map-row").filter({ hasText: mapTitle }).getByTestId("meeting-badge").click();
+  await expect(page).toHaveURL(new RegExp(`/meetings/${id}$`));
 });
 
 test("clicking a recording meeting's row opens the meeting", async ({ page, context }) => {
@@ -96,17 +99,20 @@ test("clicking a recording meeting's row opens the meeting", async ({ page, cont
     await expect(card).toHaveCount(1);
     await expect(card.getByRole("link", { name: `회의: ${title}`, exact: true })).toHaveAttribute("href", `/meetings/${id}`);
     await expect(card.getByTestId("meeting-badge")).toHaveAttribute("href", `/meetings/${id}`);
+    await other.goto("/");
+    const row = other.getByTestId("map-row").filter({ hasText: `회의: ${title}` });
+    await expect(row.getByRole("link", { name: `회의: ${title}`, exact: true })).toHaveAttribute("href", `/meetings/${id}`);
     await other.close();
   } finally {
     await endRecording(page);
   }
 });
 
-test("/meetings?project=X redirects to /maps?project=X", async ({ page }) => {
+test("/meetings?project=X redirects to the project page; /meetings to /maps", async ({ page }) => {
   await login(page, E2E_USERS.alice);
   const projectId = await newProject(page);
   await page.goto(`/meetings?project=${projectId}`);
-  await expect(page).toHaveURL(new RegExp(`/maps\\?project=${projectId}$`));
+  await expect(page).toHaveURL(new RegExp(`/projects/${projectId}$`));
   await page.goto("/meetings");
   await expect(page).toHaveURL(/\/maps$/);
 });

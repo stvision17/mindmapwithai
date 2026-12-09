@@ -33,6 +33,8 @@ export interface MapListItem {
   tags: string[];
   createdAt: Date;
   updatedAt: Date;
+  /** The "updated" sort key: greatest(edited, my last view). */
+  recentAt: Date;
   isFavorite: boolean;
   access: Access;
   sharedWithMe: boolean;
@@ -227,6 +229,7 @@ export async function listMaps(db: DB, userId: string, filter: MapFilter): Promi
       tags: map.tags,
       createdAt: map.createdAt,
       updatedAt: map.updatedAt,
+      recentAt: recentAt(map.updatedAt, mapView.viewedAt).mapWith(map.updatedAt),
       favorite: mapFavorite.mapId,
       projectRole: projectMember.role,
       mapRole: mapMember.role,
@@ -253,6 +256,7 @@ export async function listMaps(db: DB, userId: string, filter: MapFilter): Promi
       tags: r.tags,
       createdAt: r.createdAt,
       updatedAt: r.updatedAt,
+      recentAt: r.recentAt,
       isFavorite: r.favorite !== null,
       access: access.level,
       sharedWithMe: r.projectRole === null && r.mapRole !== null,

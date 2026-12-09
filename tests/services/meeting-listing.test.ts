@@ -3,10 +3,11 @@ import { eq } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import { map, mapMember, meeting, project } from "@/server/db/schema";
 import { listMaps } from "@/server/services/maps";
-import { withMeetings } from "@/server/meetings/listing";
+import { pendingUploadMeetings, withMeetings } from "@/server/meetings/listing";
+import type { Runtime } from "@/server/runtime";
 import { createTestDb } from "../helpers/testDb";
 import { createMapRow, createProjectFor, createUser } from "../helpers/fixtures";
-import { meetingFixture, newMeeting } from "../helpers/meetings";
+import { meetingFixture, meetingSession, newMeeting } from "../helpers/meetings";
 
 let flagOn = true;
 vi.mock("@/server/meetings/flag", () => ({ meetingsEnabled: () => flagOn }));
@@ -143,5 +144,24 @@ describe("withMeetings", () => {
     await db.update(meeting).set({ mapId: null }).where(eq(meeting.id, id));
     const stranger = await createUser(db, { username: "stranger" });
     expect((await list(stranger.id)).meetingOnly).toEqual([]);
+  });
+});
+
+describe("pendingUploadMeetings", () => {
+  const rt = () => ({ db, meetingAudio: null }) as unknown as Runtime;
+
+  it("one query over the given projects: members and admins see them, others don't", async () => {
+    const { owner, viewer, projectId } = await meetingFixture(db);
+    const other = await meetingFixture(db);
+    const a = await newMeeting(db, owner, projectId);
+    const b = await newMeeting(db, other.owner, other.projectId);
+    const ids = async (u: Parameters<typeof pendingUploadMeetings>[1], p: string[]) => (await pendingUploadMeetings(rt(), u, p)).map((m) => m.id).sort();
+    expect(await ids(viewer, [projectId, other.projectId])).toEqual([a]);
+    expect(await ids(owner, [projectId])).toEqual([a]);
+    const admin = { ...meetingSession(await createUser(db, { username: "adm", role: "admin" })), role: "admin" as const };
+    expect(await ids(admin, [projectId, other.projectId])).toEqual([a, b].sort());
+    expect(await ids(viewer, [])).toEqual([]);
+    flagOn = false;
+    expect(await ids(owner, [projectId])).toEqual([]);
   });
 });

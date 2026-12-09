@@ -37,7 +37,8 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const [projects, maps, found, entries, meetings] = await Promise.all([
     listProjectsForUser(db, me.id),
     listMaps(db, me.id, { sort: "updated" }),
-    q ? listMaps(db, me.id, { sort: "updated", query: q }) : Promise.resolve(null),
+    // search results get the 🎙 badge (and D3's row target) too; meeting-only rows are not searched here
+    q ? listMaps(db, me.id, { sort: "updated", query: q }).then(async (f) => (await withMeetings(db, me.id, f)).maps) : Promise.resolve(null),
     getCalendarEntries(db, me.id, { from, to, includeMapActivity: false }),
     meetingsEnabled() ? listMeetingsForCalendar(db, me.id, from, to) : Promise.resolve(undefined),
   ]);
