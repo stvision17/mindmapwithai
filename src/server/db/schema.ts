@@ -122,6 +122,13 @@ export const mapFavorite = pgTable("map_favorite", {
   mapId: text("map_id").notNull().references(() => map.id, { onDelete: "cascade" }),
 }, (t) => [primaryKey({ columns: [t.userId, t.mapId] })]);
 
+/** When each user last opened a map (one row per user and map), for "recently edited or viewed" order. */
+export const mapView = pgTable("map_view", {
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  mapId: text("map_id").notNull().references(() => map.id, { onDelete: "cascade" }),
+  viewedAt: timestamp("viewed_at").defaultNow().notNull(),
+}, (t) => [primaryKey({ columns: [t.userId, t.mapId] })]);
+
 export const mapActivity = pgTable("map_activity", {
   id: id(),
   mapId: text("map_id").notNull().references(() => map.id, { onDelete: "cascade" }),

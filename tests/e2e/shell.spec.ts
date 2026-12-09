@@ -34,15 +34,16 @@ async function freshUser(browser: Browser): Promise<{ username: string; password
   return { username, password };
 }
 
-test("dashboard shows project cards with 개인 first", async ({ page }) => {
+test("dashboard: 개인 is a button, the newest team leads the four project cards", async ({ page }) => {
   await login(page, E2E_USERS.alice.username, E2E_USERS.alice.password);
   const name = unique("팀");
   expect((await page.request.post("/api/projects", { data: { name } })).status()).toBe(201);
   await page.goto("/");
+  await expect(page.getByTestId("dash-personal")).toBeVisible();
   const cards = page.getByTestId("project-card");
-  await expect(cards.first()).toContainText("개인");
-  await expect(cards.filter({ hasText: name })).toHaveCount(1);
-  await expect(page.getByRole("heading", { name: "다가오는 일정" })).toBeVisible();
+  await expect(cards.first()).toContainText(name);
+  expect(await cards.count()).toBeLessThanOrEqual(4);
+  await expect(cards.filter({ hasText: "개인" })).toHaveCount(0);
 });
 
 test("theme switch sets data-theme for white, dark and mix and persists after reload", async ({ page, browser }) => {

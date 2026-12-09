@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import * as Y from "yjs";
 import type { DB } from "@/server/db/client";
-import { folder, map, mapActivity, mapFavorite, mapMember, project, projectMember, scheduleItem, user } from "@/server/db/schema";
+import { folder, map, mapActivity, mapFavorite, mapMember, mapView, project, projectMember, scheduleItem, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitAccessChanged } from "@/server/events";
 import { fromOutline } from "@/lib/mindmap/outline";
@@ -233,8 +233,10 @@ export async function listMaps(db: DB, userId: string, filter: MapFilter): Promi
     .leftJoin(projectMember, and(eq(projectMember.projectId, map.projectId), eq(projectMember.userId, userId)))
     .leftJoin(mapMember, and(eq(mapMember.mapId, map.id), eq(mapMember.userId, userId)))
     .leftJoin(mapFavorite, and(eq(mapFavorite.mapId, map.id), eq(mapFavorite.userId, userId)))
+    .leftJoin(mapView, and(eq(mapView.mapId, map.id), eq(mapView.userId, userId)))
     .where(and(...conds))
-    .orderBy(filter.sort === "created" ? desc(map.createdAt) : desc(map.updatedAt), asc(map.id));
+    // "updated" = recently edited (by anyone) or opened by me, whichever is later
+    .orderBy(filter.sort === "created" ? desc(map.createdAt) : desc(recentAt(map.updatedAt, mapView.viewedAt)), asc(map.id));
 
   return rows.map((r) => {
     const access = resolveMapAccess({ isAdmin: u.isAdmin, projectRole: r.projectRole, mapRole: r.mapRole })!;
@@ -492,4 +494,18 @@ export async function listMapPeople(
     : [];
   peopleCache.set(mapId, { at: Date.now(), people });
   return people;
+}
+
+/** greatest(edited, my last view); a never-viewed row counts by its edit time. */
+export const recentAt = (edited: SQL | typeof map.updatedAt, viewed: typeof mapView.viewedAt) =>
+  sql`greatest(${edited}, coalesce(${viewed}, ${edited}))`;
+
+/** Stamps the user's last open of a map (best effort: a failure never blocks opening). */
+export async function recordMapView(db: DB, userId: string, mapId: string): Promise<void> {
+  try {
+    const now = new Date();
+    await db.insert(mapView).values({ userId, mapId, viewedAt: now }).onConflictDoUpdate({ target: [mapView.userId, mapView.mapId], set: { viewedAt: now } });
+  } catch (e) {
+    console.error("[maps] recordMapView failed", e);
+  }
 }

@@ -1,6 +1,6 @@
-import { and, desc, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { map, mapMember, project, projectMember, user } from "@/server/db/schema";
+import { map, mapMember, mapView, project, projectMember, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitAccessChanged } from "@/server/events";
 import { MEETING_AI_USER_ID } from "@/server/meetings/system-user";
@@ -123,7 +123,16 @@ export async function listProjectsForUser(db: DB, userId: string): Promise<(Proj
     .from(projectMember)
     .innerJoin(project, eq(project.id, projectMember.projectId))
     .where(and(eq(projectMember.userId, userId), isNull(project.deletedAt)))
-    .orderBy(desc(project.isPersonal), desc(project.createdAt));
+    // personal first, then by the latest of: project made, any map edited, a map I opened
+    .orderBy(
+      desc(project.isPersonal),
+      desc(sql`greatest(${project.createdAt}, (
+        select max(greatest(${map.updatedAt}, coalesce(${mapView.viewedAt}, ${map.updatedAt})))
+        from ${map} left join ${mapView} on ${mapView.mapId} = ${map.id} and ${mapView.userId} = ${userId}
+        where ${map.projectId} = ${project.id} and ${map.deletedAt} is null
+      ))`),
+      desc(project.createdAt),
+    );
   return rows.map((r) => ({ ...r.p, myRole: r.myRole }));
 }
 

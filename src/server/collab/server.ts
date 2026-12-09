@@ -10,7 +10,7 @@ import { AppError } from "@/server/errors";
 import type { Auth } from "@/server/auth/auth";
 import type { CollabHandle } from "@/server/runtime";
 import { onAccessChanged, onUserBanned, onUserRevoked } from "@/server/events";
-import { recordMapEdited } from "@/server/services/maps";
+import { recordMapEdited, recordMapView } from "@/server/services/maps";
 import { AUTO_VERSION_LABEL, insertVersion } from "@/server/services/versions";
 import { authenticateCollab, parseDocumentName } from "./auth";
 import { installStamper, type EditActor } from "./stamps";
@@ -179,6 +179,8 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
       const { userId, authSeq } = context;
       if (!userId || authSeq === undefined) return;
       if ((revokedAt.get(userId) ?? -1) > authSeq) cut(connection);
+      // a real open (not a prefetch): feeds the "recently edited or viewed" order
+      if (context.mapId) void recordMapView(db, userId, context.mapId);
     },
 
     async onLoadDocument({ documentName }) {
