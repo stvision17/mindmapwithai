@@ -14,9 +14,31 @@ export interface ProjectCardData {
   lastActive: Date | null;
 }
 
-export function ProjectCard({ p }: { p: ProjectCardData }) {
+export function ProjectCard({ p, compact = false }: { p: ProjectCardData; compact?: boolean }) {
   const hue = p.isPersonal ? "var(--primary)" : `var(--branch-${branchFor(p.id)})`;
   const Icon = p.isPersonal ? User : Users;
+  if (compact) {
+    // One line: icon, name, map count (the dashboard strip).
+    return (
+      <Link
+        href={`/projects/${p.id}`}
+        data-testid="project-card"
+        title={`${p.name} · ${p.isPersonal ? "나만 보는 공간" : ROLE_LABEL[p.myRole]}`}
+        className="relative flex h-14 items-center gap-2.5 overflow-hidden rounded-xl border border-border bg-card pr-3 pl-3.5 shadow-card transition-[box-shadow,border-color] duration-200 hover:border-input hover:shadow-raised"
+      >
+        <span aria-hidden className="absolute inset-y-0 left-0 w-1" style={{ background: hue }} />
+        <span
+          aria-hidden
+          className="grid size-8 shrink-0 place-items-center rounded-tile"
+          style={{ background: `color-mix(in oklab, ${hue} 14%, var(--card))`, color: `color-mix(in oklab, ${hue}, black 30%)` }}
+        >
+          <Icon className="size-4" />
+        </span>
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold">{p.name}</span>
+        <Badge tone={p.mapCount ? "primary" : "neutral"}>맵 {p.mapCount}</Badge>
+      </Link>
+    );
+  }
   return (
     <Link
       href={`/projects/${p.id}`}

@@ -96,6 +96,7 @@ export function ScheduleCalendar({
       hrefFor={hrefFor}
       toolbar={toolbar}
       fill={fill}
+      moreHref={fill ? `/schedule?view=calendar&month=${month}` : undefined}
       legend={
         meetings ? (
           <>
