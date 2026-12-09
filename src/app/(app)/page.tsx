@@ -119,6 +119,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
                   projects={creatable.map((p) => ({ id: p.id, name: p.name, isPersonal: p.isPersonal }))}
                   defaultProjectId={creatable[0].id}
                   meeting={meeting}
+                  size="sm"
                 />
               )}
             </span>

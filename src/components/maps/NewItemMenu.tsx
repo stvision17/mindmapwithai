@@ -20,11 +20,14 @@ export function NewItemMenu({
   lockedProjectId,
   defaultProjectId,
   meeting,
+  size,
 }: {
   projects: NewMapProject[];
   lockedProjectId?: string;
   defaultProjectId?: string;
   meeting: { enabled: boolean; offReason: string | null };
+  /** Match the neighbouring buttons (the dashboard's row is "sm"). */
+  size?: "sm";
 }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -56,6 +59,12 @@ export function NewItemMenu({
       close();
       return;
     }
+    // Space activates a link item too, as it does a button
+    if (e.key === " " && e.target instanceof HTMLAnchorElement) {
+      e.preventDefault();
+      e.target.click();
+      return;
+    }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
     const items = [...(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])];
@@ -83,57 +92,55 @@ export function NewItemMenu({
             aria-expanded={open}
             aria-controls={open ? menuId : undefined}
             onClick={() => setOpen(!open)}
-            className={buttonVariants()}
+            className={buttonVariants({ size })}
           >
             <Plus aria-hidden />
             새로 만들기
           </button>
           {open && (
             <div
-              ref={menuRef}
-              id={menuId}
-              role="menu"
-              aria-label="새로 만들기"
               // phones: a sheet along the bottom edge, so it never runs off whichever side the button wrapped to
               className="z-50 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-raised max-sm:fixed max-sm:inset-x-3 max-sm:bottom-3 sm:absolute sm:top-full sm:right-0 sm:mt-2 sm:w-60"
             >
-              <button
-                type="button"
-                role="menuitem"
-                className={item}
-                onClick={() => {
-                  close(); // the dialog hands focus back to the button when it closes
-                  openMap();
-                }}
-              >
-                <MapIcon aria-hidden />빈 맵
-              </button>
-              {meeting.enabled &&
-                (
-                  [
-                    ["live", "녹음으로 시작", Mic],
-                    ["upload", "파일 올리기", Upload],
-                  ] as const
-                ).map(([source, label, Icon]) =>
-                  off ? (
-                    <button
-                      key={source}
-                      type="button"
-                      role="menuitem"
-                      aria-disabled="true"
-                      aria-describedby={reasonId}
-                      className={cn(item, "cursor-default text-muted-foreground opacity-60 hover:bg-transparent")}
-                    >
-                      <Icon aria-hidden />
-                      {label}
-                    </button>
-                  ) : (
-                    <Link key={source} href={href(source)} role="menuitem" className={item} onClick={() => setOpen(false)}>
-                      <Icon aria-hidden />
-                      {label}
-                    </Link>
-                  ),
-                )}
+              <div ref={menuRef} id={menuId} role="menu" aria-label="새로 만들기">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={item}
+                  onClick={() => {
+                    close(); // the dialog hands focus back to the button when it closes
+                    openMap();
+                  }}
+                >
+                  <MapIcon aria-hidden />빈 맵
+                </button>
+                {meeting.enabled &&
+                  (
+                    [
+                      ["live", "녹음으로 시작", Mic],
+                      ["upload", "파일 올리기", Upload],
+                    ] as const
+                  ).map(([source, label, Icon]) =>
+                    off ? (
+                      <button
+                        key={source}
+                        type="button"
+                        role="menuitem"
+                        aria-disabled="true"
+                        aria-describedby={reasonId}
+                        className={cn(item, "cursor-default text-muted-foreground opacity-60 hover:bg-transparent")}
+                      >
+                        <Icon aria-hidden />
+                        {label}
+                      </button>
+                    ) : (
+                      <Link key={source} href={href(source)} role="menuitem" className={item} onClick={() => setOpen(false)}>
+                        <Icon aria-hidden />
+                        {label}
+                      </Link>
+                    ),
+                  )}
+              </div>
               {meeting.enabled && off && (
                 <p id={reasonId} data-testid="meeting-off" className="px-3 pt-1 pb-1.5 text-xs text-muted-foreground">
                   {off}
