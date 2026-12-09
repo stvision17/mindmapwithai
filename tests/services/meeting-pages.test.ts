@@ -25,10 +25,16 @@ async function digestOf(p: Promise<unknown>): Promise<string> {
   return "rendered";
 }
 
-describe("meetings pages are 404 when meetings are disabled", () => {
-  it("list, new and detail call notFound() first", async () => {
+describe("meetings pages when meetings are disabled", () => {
+  it("the list still redirects: /meetings to /maps, ?project=X to the project page", async () => {
+    const id = "6e0379fe-506b-4280-814f-08bdbf20947a";
+    const list = (q: Record<string, string>) => digestOf(MeetingsPage({ params: Promise.resolve({}), searchParams: Promise.resolve(q) } as never));
+    expect(await list({})).toMatch(/^NEXT_REDIRECT;replace;\/maps;/);
+    expect(await list({ project: id })).toMatch(new RegExp(`^NEXT_REDIRECT;replace;/projects/${id};`));
+  });
+
+  it("new and detail call notFound() first", async () => {
     const sp = Promise.resolve({});
-    expect(await digestOf(MeetingsPage({ params: Promise.resolve({}), searchParams: sp } as never))).toMatch(/404/);
     expect(await digestOf(NewMeetingPage({ params: Promise.resolve({}), searchParams: sp } as never))).toMatch(/404/);
     expect(await digestOf(MeetingPage({ params: Promise.resolve({ id: "x" }), searchParams: sp } as never))).toMatch(/404/);
   });
