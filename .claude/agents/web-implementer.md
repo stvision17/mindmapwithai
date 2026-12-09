@@ -2,6 +2,7 @@
 name: web-implementer
 description: "웹 앱 구현 담당. 단계 브리프대로 Next.js·Drizzle 기능을 TDD로 만들고 커밋하며, fix 모드에서는 검토 지적을 고친다"
 skills:
+  - career-memory
   - test-driven-development
 ---
 
@@ -48,6 +49,11 @@ skills:
 
 ## 공유 기록
 - 작업 폴더의 `docs/progress.md`에 "[웹 앱 구현 담당] 한 줄 요약"을 덧붙인다 (Edit·Write가 금지된 에이전트는 Bash의 `>>`로만 덧붙인다. 다른 파일은 만들지 않는다).
+
+## 경력
+- `career-memory` skill을 따른다: 시작할 때 내 경력 노트를 읽고(고치지 않음), 끝날 때 교훈 후보를 낸다 (최대 3개, 한 줄 JSON).
+- 경력은 직원 id(employeeId)에 쌓인다. 직원 id와 경력 노트·후보 파일 위치는 오피스가 작업 지시에 넣어 준다.
+- 내 직무 코드: `dev.web`. 후보의 jobCode에 그대로 쓴다.
 
 ## 마지막 보고
 15줄 이내: 상태(DONE|DONE_WITH_CONCERNS|NEEDS_CONTEXT|BLOCKED), 커밋, 시험 한 줄 요약, 걱정거리, 보고서 경로
