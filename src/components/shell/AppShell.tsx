@@ -88,9 +88,19 @@ export function AppShell({
         </div>
 
         <nav aria-label="주 메뉴" className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-3 pt-2 pb-4">
-          <NavLink href="/" active={pathname === "/"} Icon={House}>
-            홈
-          </NavLink>
+          <ul className="space-y-0.5">
+            <li>
+              <NavLink href="/" active={pathname === "/"} Icon={House}>
+                홈
+              </NavLink>
+            </li>
+            {/* above the list so it stays in view however many projects there are */}
+            <li>
+              <NavLink href="/projects" active={pathname === "/projects"} Icon={FolderClosed}>
+                프로젝트 모두 보기
+              </NavLink>
+            </li>
+          </ul>
 
           {projects.length > 0 && (
             <div>
@@ -115,16 +125,12 @@ export function AppShell({
               </ul>
             </div>
           )}
-
-          <NavLink href="/projects" active={pathname === "/projects"} Icon={FolderClosed}>
-            프로젝트 모두 보기
-          </NavLink>
         </nav>
 
         {/* the drawer (below lg) repeats the profile menu's items */}
         <div className="space-y-0.5 border-t border-sidebar-border px-3 py-3 lg:hidden">
           {profileLinks(isAdmin).map((it) => (
-            <NavLink key={it.href} href={it.href} active={under(pathname, it.href)} Icon={it.Icon}>
+            <NavLink key={it.href} href={it.href} active={under(pathname, "/" + it.href.split("/")[1])} Icon={it.Icon}>
               {it.label}
             </NavLink>
           ))}

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState, type FocusEvent } from "react";
+import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { LogOut, Settings, ShieldCheck, Trash2, type LucideIcon } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
 
@@ -14,10 +14,10 @@ export function profileLinks(isAdmin: boolean): { href: string; label: string; I
   ];
 }
 
-/** A real form so logout works even before hydration. */
+/** A plain POST form: logging out needs no client code. */
 export function LogoutForm({ className, role }: { className: string; role?: "menuitem" }) {
   return (
-    <form action="/api/account/logout" method="post">
+    <form action="/api/account/logout" method="post" role={role && "none"}>
       <button type="submit" role={role} className={className}>
         <LogOut aria-hidden className="size-[1.125rem] text-muted-foreground" />
         로그아웃
@@ -55,6 +55,16 @@ export function ProfileMenu({ user, isAdmin }: { user: { username: string; nickn
     };
   }, [open]);
 
+  // Menu keys: Up/Down wrap, Home/End jump.
+  const onMenuKey = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = [...(menuRef.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    const next = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: items.length - 1 }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    items[(next + items.length) % items.length]?.focus();
+  };
+
   // Focus leaving the button and its menu closes it; null relatedTarget is left to the pointerdown handler.
   const onBlur = (e: FocusEvent<HTMLDivElement>) => {
     if (open && e.relatedTarget && !rootRef.current?.contains(e.relatedTarget as Node)) setOpen(false);
@@ -70,6 +80,11 @@ export function ProfileMenu({ user, isAdmin }: { user: { username: string; nickn
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         onClick={() => setOpen(!open)}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowDown" || open) return;
+          e.preventDefault();
+          setOpen(true);
+        }}
         className="flex h-11 cursor-pointer items-center gap-2.5 rounded-lg py-1 pr-2 pl-1 text-left hover:bg-accent"
       >
         <Avatar name={user.nickname} seed={user.username} />
@@ -85,10 +100,20 @@ export function ProfileMenu({ user, isAdmin }: { user: { username: string; nickn
           id={menuId}
           role="menu"
           aria-label="프로필 메뉴"
+          onKeyDown={onMenuKey}
           className="absolute top-full right-0 z-50 mt-2 w-52 rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-raised"
         >
           {profileLinks(isAdmin).map(({ href, label, Icon }) => (
-            <Link key={href} href={href} role="menuitem" onClick={() => setOpen(false)} className={ITEM}>
+            <Link
+              key={href}
+              href={href}
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                btnRef.current?.focus(); // the header stays across navigations; don't leave focus on <body>
+              }}
+              className={ITEM}
+            >
               <Icon aria-hidden className="size-[1.125rem] text-muted-foreground" />
               {label}
             </Link>

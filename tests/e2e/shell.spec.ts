@@ -135,7 +135,7 @@ test("sidebar shows only 홈 and projects", async ({ page, browser }) => {
   await page.goto("/");
   await hydrated(page);
   const nav = await openNav(page);
-  await expect(nav.getByRole("link")).toHaveText(["홈", "개인", team, "프로젝트 모두 보기"]);
+  await expect(nav.getByRole("link")).toHaveText(["홈", "프로젝트 모두 보기", "개인", team]);
   await nav.getByRole("link", { name: "프로젝트 모두 보기" }).click();
   await expect(page).toHaveURL(/\/projects$/);
 });
@@ -182,6 +182,57 @@ test("admins also see 관리자 in the profile menu", async ({ page }) => {
   const menu = page.getByRole("menu");
   await expect(menu.getByRole("menuitem")).toHaveText(["내 설정", "휴지통", "관리자", "로그아웃"]);
   await menu.getByRole("menuitem", { name: "관리자" }).click();
+  await expect(page).toHaveURL(/\/admin\/users$/);
+});
+
+test("profile menu works by keyboard alone", async ({ page, browser }) => {
+  const u = await freshUser(browser);
+  await login(page, u.username, u.password);
+  const btn = profileButton(page);
+  await page.getByRole("searchbox", { name: "맵 검색" }).focus();
+  for (let i = 0; i < 15 && !(await btn.evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press("Tab");
+  await expect(btn).toBeFocused();
+
+  const menu = page.getByRole("menu");
+  const item = (name: string) => menu.getByRole("menuitem", { name });
+  await page.keyboard.press("Enter");
+  await expect(item("내 설정")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(item("휴지통")).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(item("로그아웃")).toBeFocused();
+  await page.keyboard.press("ArrowDown"); // wraps
+  await expect(item("내 설정")).toBeFocused();
+  await page.keyboard.press("ArrowUp"); // wraps back
+  await expect(item("로그아웃")).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(item("내 설정")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(menu).toHaveCount(0);
+  await expect(btn).toBeFocused(); // not left on <body>
+
+  // ArrowDown on the button opens too; then keyboard logout
+  await page.keyboard.press("ArrowDown");
+  await expect(item("내 설정")).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/login$/);
+});
+
+test("tablet-portrait: an admin's drawer has 관리자, marked current on any /admin page", async ({ page }, info) => {
+  test.skip(info.project.name !== "tablet-portrait", "tablet-portrait only");
+  await login(page, E2E_USERS.admin.username, E2E_USERS.admin.password);
+  await page.goto("/admin/ai");
+  await hydrated(page);
+  await openNav(page);
+  const admin = page.locator("#app-sidebar").getByRole("link", { name: "관리자" });
+  await expect(admin).toHaveAttribute("aria-current", "page");
+  await page.goto("/settings");
+  await hydrated(page);
+  await openNav(page);
+  await expect(admin).not.toHaveAttribute("aria-current", "page");
+  await admin.click();
   await expect(page).toHaveURL(/\/admin\/users$/);
 });
 
