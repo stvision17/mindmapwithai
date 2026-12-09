@@ -260,6 +260,36 @@ test("wide calendar: a busy day's popover lists the whole day and stays inside t
   await expect(page.getByTestId("calendar-more-popover").filter({ visible: true })).toHaveCount(0);
 });
 
+test("narrow calendar: +N개 더 opens in place and taps land where they're aimed", async ({ page }, info) => {
+  test.skip(info.project.name !== "tablet-portrait", "the in-place list is the narrow layout");
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const maps = [];
+  for (let i = 0; i < 5; i++) maps.push(await newMap(page, projectId));
+  const linked = async (title: string, day: string, mapId: string) => {
+    const res = await page.request.post("/api/schedule", { data: { projectId, title, startDate: day, endDate: day, mapId } });
+    expect(res.status()).toBe(201);
+  };
+  // 2030-03-12: four entries (two inline, two behind 「+2개 더」); 03-19, a week below: one entry
+  for (let i = 0; i < 4; i++) await linked(`바쁜날${i}`, "2030-03-12", maps[i].id);
+  await linked("아랫날", "2030-03-19", maps[4].id);
+  await page.goto(`/?project=${projectId}&month=2030-03`);
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  const cell = (day: string) => page.getByTestId("dash-calendar").locator(`[data-testid="calendar-day"][data-day="${day}"]`);
+  const more = cell("2030-03-12").locator("summary:visible");
+  await more.tap();
+  await expect(more).toContainText("접기");
+  // a tap below the open list: it stays open (no collapse shifting the rows), so the tap hits its target
+  await cell("2030-03-19").getByTestId("schedule-entry").filter({ hasText: "아랫날" }).filter({ visible: true }).tap();
+  await page.waitForURL(new RegExp(`/maps/${maps[4].id}`));
+  await page.goBack();
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  // an entry inside the opened list
+  await cell("2030-03-12").locator("summary:visible").tap();
+  await cell("2030-03-12").getByTestId("schedule-entry").filter({ hasText: "바쁜날3" }).filter({ visible: true }).tap();
+  await page.waitForURL(new RegExp(`/maps/${maps[3].id}`));
+});
+
 test("dashboard shows upcoming item", async ({ page }) => {
   await login(page, E2E_USERS.alice);
   const projectId = await newProject(page);

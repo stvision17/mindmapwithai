@@ -5,7 +5,8 @@ import { cn } from "@/lib/utils";
 
 /**
  * A day's "+N개 더" disclosure. One open at a time (shared `name`); Esc closes it and returns focus to
- * its summary, a click outside closes it. `popover` places the list over the grid (see CalendarGrid).
+ * its summary. As a popover (wide screens, over the grid) a click outside closes it too; in place (narrow
+ * screens, the cell grows) it doesn't, or the collapse would shift the rows under a tap elsewhere.
  */
 export function CalendarMore({
   label,
@@ -20,6 +21,7 @@ export function CalendarMore({
 }) {
   const ref = useRef<HTMLDetailsElement>(null);
   const [open, setOpen] = useState(false);
+  const isPopover = !!popover;
   useEffect(() => {
     const el = ref.current;
     if (!open || !el) return;
@@ -32,12 +34,12 @@ export function CalendarMore({
       if (!el.contains(e.target as Node)) el.open = false;
     };
     document.addEventListener("keydown", onKey);
-    document.addEventListener("pointerdown", onDown);
+    if (isPopover) document.addEventListener("pointerdown", onDown);
     return () => {
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onDown);
     };
-  }, [open]);
+  }, [open, isPopover]);
 
   return (
     <details ref={ref} name="cal-more" onToggle={(e) => setOpen(e.currentTarget.open)} className={cn("group/more", className)}>
