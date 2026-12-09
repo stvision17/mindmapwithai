@@ -10,7 +10,6 @@ import {
   Map as MapIcon,
   LogOut,
   Menu,
-  Mic,
   Search,
   Settings,
   ShieldCheck,
@@ -52,14 +51,12 @@ interface NavItem {
 
 const under = (p: string, base: string) => p === base || p.startsWith(base + "/");
 
-function navItems(isAdmin: boolean, meetings: boolean): NavItem[] {
+function navItems(isAdmin: boolean): NavItem[] {
   const items: NavItem[] = [
     { href: "/", label: "대시보드", Icon: House, match: (p) => p === "/" },
     { href: "/projects", label: "프로젝트", Icon: FolderClosed, match: (p) => under(p, "/projects") },
     { href: "/maps", label: "맵", Icon: MapIcon, match: (p) => p === "/maps" },
     { href: "/schedule", label: "일정", Icon: CalendarDays, match: (p) => under(p, "/schedule") },
-    // meetings ship dark: the server layout passes meetingsEnabled() (this client file cannot read the env)
-    ...(meetings ? [{ href: "/meetings", label: "회의", Icon: Mic, match: (p: string) => under(p, "/meetings") }] : []),
     { href: "/trash", label: "휴지통", Icon: Trash2, match: (p) => under(p, "/trash") },
   ];
   if (isAdmin) items.push({ href: "/admin/users", label: "관리자", Icon: ShieldCheck, match: (p) => under(p, "/admin") });
@@ -69,13 +66,10 @@ function navItems(isAdmin: boolean, meetings: boolean): NavItem[] {
 export function AppShell({
   user,
   projects,
-  meetingsEnabled = false,
   children,
 }: {
   user: ShellUser;
   projects: ShellProject[];
-  /** From the server layout (`meetingsEnabled()`): shows the 회의 nav item. */
-  meetingsEnabled?: boolean;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -129,7 +123,7 @@ export function AppShell({
           onClick={(e) => (e.target as HTMLElement).closest("a") && setOpen(false)}
           className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-3 pt-2 pb-4">
           <ul className="space-y-0.5">
-            {navItems(user.role === "admin", meetingsEnabled).map((it) => (
+            {navItems(user.role === "admin").map((it) => (
               <li key={it.href}>
                 <NavLink href={it.href} active={it.match(pathname)} Icon={it.Icon}>
                   {it.label}

@@ -484,7 +484,8 @@ test.describe("meeting pages", () => {
       dialogs.push(d.type());
       void d.accept();
     });
-    await page.goto(`/meetings?project=${projectId}`);
+    // the banner sits on top of the map lists (the project page and /maps)
+    await page.goto(`/projects/${projectId}`);
     const listBanner = page.getByTestId("pending-uploads");
     await expect(listBanner).toContainText("남은 녹음 회의");
     await listBanner.getByRole("link", { name: "보내기" }).click();
@@ -495,8 +496,8 @@ test.describe("meeting pages", () => {
     await expect(page.getByRole("button", { name: "녹음 시작" })).toBeVisible();
     await expect(page.getByTestId("pending-banner")).toHaveCount(0);
     expect(dialogs).toEqual(["confirm"]);
-    await page.goto(`/meetings?project=${projectId}`);
-    await expect(page.getByTestId("meeting-row").first()).toBeVisible();
+    await page.goto(`/maps`);
+    await expect(page.getByTestId("meeting-only-row").filter({ hasText: "남은 녹음 회의" })).toBeVisible();
     await expect(page.getByTestId("pending-uploads")).toHaveCount(0);
   });
 
@@ -531,18 +532,15 @@ test.describe("meeting pages", () => {
     await expect(page.getByRole("button", { name: "녹음 시작" })).toBeVisible();
   });
 
-  test("meetings nav, list and project link", async ({ page }) => {
+  test("a meeting without a map is a 🎙 row on its project page", async ({ page }) => {
     await login(page, E2E_USERS.alice);
     const projectId = await newProject(page, "목록회의");
-    await newMeeting(page, projectId, "목록에 보일 회의");
+    const id = await newMeeting(page, projectId, "목록에 보일 회의");
     await page.goto(`/projects/${projectId}`);
-    await page.getByRole("navigation", { name: "프로젝트 화면" }).getByRole("link", { name: "회의" }).click();
-    await expect(page).toHaveURL(new RegExp(`/meetings\\?project=${projectId}`));
-    await expect(page.getByTestId("meeting-row").filter({ hasText: "목록에 보일 회의" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "새 회의" })).toBeVisible();
-    if (test.info().project.name !== "tablet-portrait") {
-      await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "회의", exact: true })).toBeVisible();
-    }
+    await expect(page.getByRole("navigation", { name: "프로젝트 화면" }).getByRole("link", { name: "회의" })).toHaveCount(0);
+    const row = page.getByTestId("meeting-only-row").filter({ hasText: "목록에 보일 회의" });
+    await expect(row).toBeVisible();
+    await expect(row.getByRole("link").first()).toHaveAttribute("href", `/meetings/${id}`);
   });
 
   test("materials: upload a .docx and an .md", async ({ page }) => {

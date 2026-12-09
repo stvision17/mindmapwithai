@@ -21,6 +21,13 @@ export function filterMaps<T extends Filterable>(maps: T[], f: MapFilters): T[] 
   );
 }
 
+/** Meeting-only rows have no tags, favorite or folder: any of those filters hides them; a search matches their title. */
+export function filterMeetingRows<T extends { title: string }>(rows: T[], f: MapFilters, query = ""): T[] {
+  if (f.tag || f.fav || f.folder) return [];
+  const q = query.trim().toLowerCase();
+  return q ? rows.filter((r) => r.title.toLowerCase().includes(q)) : rows;
+}
+
 /** Distinct tags (case-insensitive), most used first. */
 export function tagsOf(maps: { tags: string[] }[]): string[] {
   const n = new Map<string, { label: string; count: number }>();

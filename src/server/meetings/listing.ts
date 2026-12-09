@@ -4,7 +4,9 @@ import type { DB } from "@/server/db/client";
 import { map, mapMember, meeting, project, projectMember, user } from "@/server/db/schema";
 import type { MapListItem } from "@/server/services/maps";
 import { meetingsEnabled } from "./flag";
-import type { MeetingStatus } from "./service";
+import { listMeetings, type MeetingStatus } from "./service";
+import type { Runtime } from "@/server/runtime";
+import type { SessionUser } from "@/server/auth/session";
 
 export type MeetingBadge = { id: string; status: MeetingStatus };
 
@@ -75,4 +77,24 @@ export async function withMeetings(
     }
   }
   return { maps: maps.map((m) => badged.get(m.id) ?? m), meetingOnly };
+}
+
+
+/**
+ * What PendingUploads needs to name this browser's unsent recordings (the old /meetings selection): the meetings of
+ * these projects, with the device bit of a recording one (a resend would take over that recording, so it is left out).
+ */
+export async function pendingUploadMeetings(
+  rt: Runtime,
+  me: SessionUser,
+  projectIds: string[],
+): Promise<{ id: string; title: string; status: MeetingStatus; deviceConnected?: boolean }[]> {
+  if (!meetingsEnabled()) return [];
+  // shortcut: one query per project, as the old /meetings page did; fold into one query if project counts grow
+  const all = (await Promise.all(projectIds.map((id) => listMeetings(rt.db, me, id)))).flat();
+  return all.map((m) => {
+    if (m.status !== "recording") return { id: m.id, title: m.title, status: m.status };
+    const e = rt.meetingAudio?.statusEvent({ ...m, speakerMap: {}, deletedAt: null });
+    return { id: m.id, title: m.title, status: m.status, deviceConnected: e?.type === "status" ? e.deviceConnected : undefined };
+  });
 }

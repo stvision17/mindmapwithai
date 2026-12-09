@@ -3,6 +3,7 @@ import { Star, Users } from "lucide-react";
 import { branchFor } from "@/lib/branch";
 import { relativeTime } from "@/lib/format";
 import type { MapListItem } from "@/server/services/maps";
+import { MeetingBadge, mapHref } from "@/components/meetings/MeetingBadge";
 
 /** Small mind-map glyph tinted by the map's project. */
 export function MapGlyph({ seed }: { seed: string }) {
@@ -23,17 +24,20 @@ export function MapGlyph({ seed }: { seed: string }) {
 }
 
 export function MapRow({ m, showProject = true }: { m: MapListItem; showProject?: boolean }) {
+  // The title link stretches over the row; the 🎙 badge is a second link above it (no nested anchors).
+  // min-height sits on the inner box: the dashboard collapses extra <li>s to 0-high rows.
   return (
-    <li>
-      <Link
-        href={`/maps/${m.id}`}
-        data-testid="map-row"
-        className="flex min-h-14 items-center gap-3 rounded-lg px-2 py-2 transition-colors duration-150 hover:bg-accent"
-      >
+    <li data-testid="map-row" className="relative">
+      <div className="flex min-h-14 items-center gap-3 rounded-lg px-2 py-2 transition-colors duration-150 focus-within:bg-accent hover:bg-accent">
         <MapGlyph seed={m.projectId} />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5">
-            <span className="truncate font-medium">{m.title}</span>
+            <Link
+              href={mapHref(m)}
+              className="truncate font-medium outline-none after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:after:ring-3 focus-visible:after:ring-ring/35"
+            >
+              {m.title}
+            </Link>
             {m.isFavorite && <Star aria-label="즐겨찾기" className="size-3.5 shrink-0 fill-star text-star" />}
           </span>
           <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -51,8 +55,9 @@ export function MapRow({ m, showProject = true }: { m: MapListItem; showProject?
             ))}
           </span>
         </span>
+        {m.meeting && <MeetingBadge m={m.meeting} />}
         <span className="shrink-0 text-sm text-muted-foreground tabular-nums">{relativeTime(m.updatedAt)}</span>
-      </Link>
+      </div>
     </li>
   );
 }
