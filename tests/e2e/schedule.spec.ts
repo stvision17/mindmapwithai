@@ -207,6 +207,10 @@ test("calendar 🎙 meetings follow the project pick", async ({ page }) => {
   const meet = async (projectId: string, title: string) => {
     const res = await page.request.post("/api/meetings", { data: { projectId, title, source: "live", attendees: [{ name: "김철수" }] } });
     expect(res.status()).toBe(201);
+    // the stored instant is now, whatever the DB server's zone (a KST session once stored it 9h ahead)
+    const id = (await res.json()).meeting.id as string;
+    const createdAt = (await (await page.request.get(`/api/meetings/${id}`)).json()).meeting.createdAt as string;
+    expect(Math.abs(Date.parse(createdAt) - Date.now())).toBeLessThan(5 * 60_000);
   };
   const [ta, tb] = [unique("가회의"), unique("나회의")];
   await meet(a, ta);

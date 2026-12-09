@@ -36,6 +36,26 @@ describe("listMeetingsForCalendar", () => {
     expect(await listMeetingsForCalendar(db, stranger.id, "2026-12-01", "2026-12-31")).toEqual([]);
   });
 
+  it("buckets by the KST day at any hour: 00:30, 15:30 and 23:30 KST", async () => {
+    const { owner, projectId } = await meetingFixture(db);
+    const cases: [string, string, string][] = [
+      ["새벽", "2026-12-09T15:30:00Z", "2026-12-10"], // 00:30 KST next day
+      ["오후", "2026-12-09T06:30:00Z", "2026-12-09"], // 15:30 KST
+      ["밤", "2026-12-09T14:30:00Z", "2026-12-09"], // 23:30 KST
+    ];
+    for (const [title, iso] of cases) {
+      const started = await newMeeting(db, owner, projectId, { title: `시작 ${title}` });
+      await at(started, { startedAt: new Date(iso) });
+      const created = await newMeeting(db, owner, projectId, { title: `생성 ${title}` });
+      await at(created, { startedAt: null, createdAt: new Date(iso) });
+    }
+    const got = new Map((await listMeetingsForCalendar(db, owner.id, "2026-12-01", "2026-12-31")).map((m) => [m.title, m.day]));
+    for (const [title, , day] of cases) {
+      expect(got.get(`시작 ${title}`)).toBe(day);
+      expect(got.get(`생성 ${title}`)).toBe(day);
+    }
+  });
+
   it("skips deleted meetings and meetings of deleted projects", async () => {
     const { owner, projectId } = await meetingFixture(db);
     const gone = await newMeeting(db, owner, projectId, { title: "지운 회의" });
