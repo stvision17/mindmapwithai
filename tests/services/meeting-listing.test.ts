@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
-import { map, mapMember, meeting } from "@/server/db/schema";
+import { map, mapMember, meeting, project } from "@/server/db/schema";
 import { listMaps } from "@/server/services/maps";
 import { withMeetings } from "@/server/meetings/listing";
 import { createTestDb } from "../helpers/testDb";
@@ -96,5 +96,52 @@ describe("withMeetings", () => {
     const got = await list(owner.id);
     expect(got.maps.find((m) => m.id === mapId)!.meeting).toBeUndefined();
     expect(got.meetingOnly).toEqual([]);
+  });
+
+  it("a map moved to another project the viewer is also in is not a meeting-only row", async () => {
+    const { owner, projectId } = await meetingFixture(db);
+    const b = await createProjectFor(db, owner.id, "B");
+    const id = await newMeeting(db, owner, projectId);
+    await db.update(map).set({ projectId: b.id }).where(eq(map.id, await mapIdOf(id)));
+    const maps = (await listMaps(db, owner.id, { sort: "updated", projectId })).filter((m) => m.projectId === projectId);
+    expect((await withMeetings(db, owner.id, maps, { projectId })).meetingOnly).toEqual([]);
+  });
+
+  it("a visible map left out of a filtered input gives no row", async () => {
+    const { owner, projectId } = await meetingFixture(db);
+    await mapIdOf(await newMeeting(db, owner, projectId));
+    expect((await withMeetings(db, owner.id, [])).meetingOnly).toEqual([]);
+  });
+
+  it("an admin outside the project sees the badge and the mapless meeting", async () => {
+    const { owner, projectId } = await meetingFixture(db);
+    const withMap = await newMeeting(db, owner, projectId);
+    const mapId = await mapIdOf(withMap);
+    const bare = await newMeeting(db, owner, projectId, { title: "맵 없음" });
+    await db.update(meeting).set({ mapId: null }).where(eq(meeting.id, bare));
+    const admin = await createUser(db, { username: "adm", role: "admin" });
+    const got = await list(admin.id);
+    expect(got.maps.find((m) => m.id === mapId)!.meeting?.id).toBe(withMap);
+    expect(got.meetingOnly.map((r) => r.id)).toEqual([bare]);
+  });
+
+  it("meetings of a deleted project give neither", async () => {
+    const { owner, projectId } = await meetingFixture(db);
+    const mapId = await mapIdOf(await newMeeting(db, owner, projectId));
+    const bare = await newMeeting(db, owner, projectId);
+    await db.update(meeting).set({ mapId: null }).where(eq(meeting.id, bare));
+    const maps = await listMaps(db, owner.id, { sort: "updated" });
+    await db.update(project).set({ deletedAt: new Date() }).where(eq(project.id, projectId));
+    const got = await withMeetings(db, owner.id, maps);
+    expect(got.maps.find((m) => m.id === mapId)!.meeting).toBeUndefined();
+    expect(got.meetingOnly).toEqual([]);
+  });
+
+  it("a non-member gets no row for a mapless meeting", async () => {
+    const { owner, projectId } = await meetingFixture(db);
+    const id = await newMeeting(db, owner, projectId);
+    await db.update(meeting).set({ mapId: null }).where(eq(meeting.id, id));
+    const stranger = await createUser(db, { username: "stranger" });
+    expect((await list(stranger.id)).meetingOnly).toEqual([]);
   });
 });
