@@ -41,7 +41,7 @@ export function NewMapDialog({
 
   // open() only sets state, so a trigger can be handed it during render
   useEffect(() => {
-    if (show) ref.current?.showModal();
+    if (show && !ref.current?.open) ref.current?.showModal();
   }, [show]);
   const open = () => {
     setError("");

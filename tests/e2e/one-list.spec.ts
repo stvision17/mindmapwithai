@@ -138,6 +138,7 @@ test("새로 만들기 offers 빈 맵, 녹음으로 시작, 파일 올리기", a
   // on a project page the meeting items keep the project
   await expect(menu.getByRole("menuitem", { name: "녹음으로 시작" })).toHaveAttribute("href", `/meetings/new?source=live&project=${projectId}`);
   await expect(menu.getByRole("menuitem", { name: "파일 올리기" })).toHaveAttribute("href", `/meetings/new?source=upload&project=${projectId}`);
+  await expect(menu.locator("a[href]")).toHaveCount(2);
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(button).toBeFocused();
@@ -161,7 +162,46 @@ test("새로 만들기 offers 빈 맵, 녹음으로 시작, 파일 올리기", a
   await page.goto(`/meetings/new?source=upload&project=${projectId}`);
   await expect(page.getByRole("button", { name: "녹음 파일 올리기" })).toBeVisible();
   await expect(page.getByRole("button", { name: "녹음 시작" })).toHaveCount(0);
-  await expect(page.getByRole("combobox", { name: "프로젝트" })).toHaveValue(projectId);
+});
+
+test("/meetings/new?project= fixes that project; a project you can't use shows the notice", async ({ page, browser }) => {
+  await login(page, E2E_USERS.alice);
+  const name = unique("고정");
+  const res = await page.request.post("/api/projects", { data: { name } });
+  expect(res.status()).toBe(201);
+  const projectId = (await res.json()).project.id as string;
+  await page.goto(`/meetings/new?source=upload&project=${projectId}`);
+  await expect(page.getByTestId("meeting-project")).toHaveText(name);
+  await expect(page.getByRole("combobox", { name: "프로젝트" })).toHaveCount(0);
+
+  // an admin who isn't a member may start one there (the API allows it): fixed to it, not another project
+  const admin = await browser.newPage();
+  await login(admin, E2E_USERS.admin);
+  await admin.goto(`/meetings/new?project=${projectId}`);
+  await expect(admin.getByTestId("meeting-project")).toHaveText(name);
+  await admin.close();
+
+  // a non-member gets the notice, never someone else's project
+  const bob = await browser.newPage();
+  await login(bob, E2E_USERS.bob);
+  await bob.goto(`/meetings/new?project=${projectId}`);
+  await expect(bob.getByTestId("meeting-no-project")).toContainText("이 프로젝트에서는 회의를 시작할 수 없어요");
+  await expect(bob.getByRole("button", { name: "녹음 시작" })).toHaveCount(0);
+  await bob.close();
+});
+
+test("Enter in the title starts the chosen source", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  for (const source of ["upload", "live"] as const) {
+    await page.goto(`/meetings/new?source=${source}&project=${projectId}`);
+    await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+    await page.getByPlaceholder("예: 주간 기획 회의").fill(unique("엔터"));
+    const req = page.waitForRequest((r) => r.url().endsWith("/api/meetings") && r.method() === "POST");
+    await page.getByPlaceholder("예: 주간 기획 회의").press("Enter");
+    expect((await req).postDataJSON().source).toBe(source);
+    await page.waitForURL(/\/meetings\/[0-9a-f-]{36}$/);
+  }
 });
 
 test("a user without the meeting bundle sees the two meeting items disabled with the reason", async ({ page, browser }) => {
@@ -181,7 +221,8 @@ test("a user without the meeting bundle sees the two meeting items disabled with
   for (const name of ["녹음으로 시작", "파일 올리기"]) {
     await expect(menu.getByRole("menuitem", { name })).toHaveAttribute("aria-disabled", "true");
   }
-  await expect(menu.getByRole("link")).toHaveCount(0);
-  await expect(menu.getByTestId("meeting-off")).toHaveText("회의 기능 권한이 없어요. 관리자에게 요청하세요");
+  // no working link anywhere in the menu (enabled items are <a href>)
+  await expect(menu.locator("a[href]")).toHaveCount(0);
+  await expect(page.getByTestId("meeting-off")).toHaveText("회의 기능 권한이 없어요. 관리자에게 요청하세요");
   await expect(menu.getByRole("menuitem", { name: "빈 맵" })).not.toHaveAttribute("aria-disabled", "true");
 });

@@ -61,7 +61,8 @@ test("without the bundles: AI buttons say why and open nothing; 새 회의 is of
   await login(page, u);
   const res = await page.request.post("/api/maps", { data: { title: unique("맵"), templateKey: "blank" } });
   expect(res.status()).toBe(201);
-  const mapId = (await res.json()).map.id as string;
+  const created = (await res.json()).map;
+  const mapId = created.id as string;
   await page.goto(`/maps/${mapId}`);
   await expect(page.getByTestId("collab-status")).toHaveAttribute("data-status", "connected", { timeout: 15_000 });
   const root = page.locator('[data-testid="mind-node"][data-root="true"]');
@@ -94,9 +95,13 @@ test("without the bundles: AI buttons say why and open nothing; 새 회의 is of
   await page.goto("/maps");
   await page.getByRole("button", { name: "새로 만들기" }).click();
   const menu = page.getByRole("menu", { name: "새로 만들기" });
-  await expect(menu.getByTestId("meeting-off")).toHaveText(MEETING_OFF);
+  await expect(page.getByTestId("meeting-off")).toHaveText(MEETING_OFF);
   await expect(menu.getByRole("menuitem", { name: "녹음으로 시작" })).toHaveAttribute("aria-disabled", "true");
-  await expect(menu.getByRole("link")).toHaveCount(0);
+  await expect(menu.locator("a[href]")).toHaveCount(0);
+  // and the server refuses a meeting directly
+  const meeting = await page.request.post("/api/meetings", { data: { projectId: created.projectId, title: unique("회의"), source: "live", attendees: [] } });
+  expect(meeting.status()).toBe(403);
+  expect((await meeting.json()).code).toBe("FEATURE_OFF");
   await page.goto("/meetings/new");
   await expect(page.getByTestId("meeting-off")).toHaveText(MEETING_OFF);
   await expect(page.getByRole("button", { name: "녹음 시작" })).toHaveCount(0);

@@ -17,17 +17,18 @@ type Project = { id: string; name: string; members: { userId: string; name: stri
  */
 export function NewMeetingForm({
   projects,
-  defaultProjectId,
+  locked,
   me,
   source,
 }: {
   projects: Project[];
-  defaultProjectId?: string;
+  /** Opened from a project page: its one project, shown but not changeable. */
+  locked?: boolean;
   me: { id: string; name: string };
   source?: "live" | "upload";
 }) {
   const router = useRouter();
-  const [projectId, setProjectId] = useState(defaultProjectId ?? projects[0]?.id ?? "");
+  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
   const [title, setTitle] = useState("");
   const [picked, setPicked] = useState<Set<string>>(() => new Set([me.id]));
   const [names, setNames] = useState<string[]>([]);
@@ -83,22 +84,31 @@ export function NewMeetingForm({
       }}
       className="space-y-5 rounded-tile border border-border bg-card p-5 shadow-card"
     >
-      <label className="block">
-        <span className="mb-1.5 block text-sm font-semibold">프로젝트</span>
-        <Select
-          value={projectId}
-          onChange={(e) => {
-            setProjectId(e.target.value);
-            setPicked(new Set([me.id]));
-          }}
-        >
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </Select>
-      </label>
+      {locked ? (
+        <div>
+          <span className="mb-1.5 block text-sm font-semibold">프로젝트</span>
+          <p data-testid="meeting-project" className="flex min-h-11 items-center rounded-control bg-muted px-3 text-[0.9375rem]">
+            {project?.name}
+          </p>
+        </div>
+      ) : (
+        <label className="block">
+          <span className="mb-1.5 block text-sm font-semibold">프로젝트</span>
+          <Select
+            value={projectId}
+            onChange={(e) => {
+              setProjectId(e.target.value);
+              setPicked(new Set([me.id]));
+            }}
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </Select>
+        </label>
+      )}
       <label className="block">
         <span className="mb-1.5 block text-sm font-semibold">회의 제목</span>
         <Input value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} placeholder="예: 주간 기획 회의" />
@@ -194,7 +204,13 @@ export function NewMeetingForm({
       )}
       <div className="flex flex-wrap justify-end gap-2">
         {source !== "live" && (
-          <Button type="button" variant={source ? "default" : "outline"} disabled={!!busy} onClick={() => void create("upload")}>
+          // upload only: it is the form's submit button, so Enter starts the upload flow
+          <Button
+            type={source === "upload" ? "submit" : "button"}
+            variant={source ? "default" : "outline"}
+            disabled={!!busy}
+            onClick={source === "upload" ? undefined : () => void create("upload")}
+          >
             <Upload aria-hidden />
             녹음 파일 올리기
           </Button>
