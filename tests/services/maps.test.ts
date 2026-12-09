@@ -15,6 +15,7 @@ import {
   moveMapToFolder,
   moveMapToProject,
   purgeMap,
+  recordMapView,
   recordMapEdited,
   renameMap,
   restoreMap,
@@ -22,7 +23,7 @@ import {
   setMapTags,
   softDeleteMap,
 } from "@/server/services/maps";
-import { ensurePersonalProject } from "@/server/services/projects";
+import { ensurePersonalProject, listProjectsForUser } from "@/server/services/projects";
 import { onAccessChanged } from "@/server/events";
 import { toOutline } from "@/lib/mindmap/outline";
 import { TEMPLATES } from "@/lib/mindmap/templates";
@@ -326,5 +327,26 @@ describe("listMapPeople", () => {
     expect((await listMapPeople(db, collab, owner.id, m.id)).map((x) => x.id)).not.toContain(bot.id);
     clearPeopleCache();
     expect((await listMapPeople(db, collab, owner.id, m.id)).map((x) => x.id)).toContain(bot.id);
+  });
+});
+
+describe("recent order: edited or opened by me", () => {
+  it("a map I just opened jumps ahead of a newer edit; its project follows", async () => {
+    const u = await mk("viewer");
+    const a = await createMap(db, u.id, { title: "오래된", templateKey: "blank" });
+    const p2 = await createProjectFor(db, u.id, "두번째");
+    const b = await createMap(db, u.id, { projectId: p2.id, title: "새것", templateKey: "blank" });
+    await db.update(map).set({ updatedAt: new Date(Date.now() - 86_400_000) }).where(eq(map.id, a.id));
+    expect((await listMaps(db, u.id, { sort: "updated" })).map((m) => m.id)).toEqual([b.id, a.id]);
+    await new Promise((r) => setTimeout(r, 5));
+    await recordMapView(db, u.id, a.id);
+    expect((await listMaps(db, u.id, { sort: "updated" })).map((m) => m.id)).toEqual([a.id, b.id]);
+    // another user's view never reorders mine
+    const other = await mk("other");
+    await recordMapView(db, other.id, b.id);
+    expect((await listMaps(db, u.id, { sort: "updated" }))[0].id).toBe(a.id);
+    const ps = await listProjectsForUser(db, u.id);
+    expect(ps[0].isPersonal).toBe(true);
+    expect(ps.map((p) => p.id)).toContain(p2.id);
   });
 });

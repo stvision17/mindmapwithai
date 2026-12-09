@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meeting, meetingAttendee, meetingReport, meetingSegment, project, projectMember, user } from "@/server/db/schema";
+import { mapView, meeting, meetingAttendee, meetingReport, meetingSegment, project, projectMember, user } from "@/server/db/schema";
 import { toKstDay } from "@/server/time";
 import { canCreateMapInProject } from "@/server/authz/permissions";
 import { AppError } from "@/server/errors";
@@ -260,11 +260,13 @@ export async function listMeetings(db: DB, u: SessionUser, projectId: string): P
   const { ok } = await roleOf(db, u, projectId);
   if (!ok) throw new AppError("NOT_FOUND", "프로젝트를 찾을 수 없습니다");
   const rows = await db
-    .select()
+    .select({ m: meeting })
     .from(meeting)
+    .leftJoin(mapView, and(eq(mapView.mapId, meeting.mapId), eq(mapView.userId, u.id)))
     .where(and(eq(meeting.projectId, projectId), isNull(meeting.deletedAt)))
-    .orderBy(desc(meeting.createdAt));
-  return rows.map(({ speakerMap: _s, deletedAt: _d, ...rest }) => rest);
+    // recently changed, or its map opened by me, whichever is later
+    .orderBy(desc(sql`greatest(${meeting.updatedAt}, coalesce(${mapView.viewedAt}, ${meeting.updatedAt}))`), desc(meeting.createdAt));
+  return rows.map(({ m: { speakerMap: _s, deletedAt: _d, ...rest } }) => rest);
 }
 
 export type CalendarMeeting = { id: string; title: string; status: (typeof meeting.$inferSelect)["status"]; day: string };

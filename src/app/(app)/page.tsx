@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { headers } from "next/headers";
-import { FolderPlus, Map as MapIcon, SearchX } from "lucide-react";
+import { FolderPlus, Map as MapIcon, SearchX, User } from "lucide-react";
 import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
 import { listProjectsForUser } from "@/server/services/projects";
@@ -15,6 +15,7 @@ import { EmptyState } from "@/components/ui/empty";
 import { ProjectCard, projectCards } from "@/components/projects/ProjectCard";
 import { MapRow } from "@/components/maps/MapRow";
 import { ScheduleCalendar } from "@/components/schedule/ScheduleCalendar";
+import { ProjectFilter } from "@/components/dashboard/ProjectFilter";
 
 export const dynamic = "force-dynamic";
 
@@ -26,6 +27,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const sp = await searchParams;
   const q = first(sp.q)?.trim() ?? "";
   const rawMonth = first(sp.month);
+  const projectFilter = first(sp.project) ?? "";
   const month = parseMonth(rawMonth);
   const { from, to } = monthGrid(month);
 
@@ -39,12 +41,16 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   // Admins see every map through listMaps; the dashboard is about "my" work.
   const mine = new Set(projects.map((p) => p.id));
   const myMaps = maps.filter((m) => mine.has(m.projectId) || m.sharedWithMe);
-  const cards = projectCards(projects, myMaps);
-  // Favorites first, then the rest; each by last edit.
-  const recent = [...myMaps.filter((m) => m.isFavorite), ...myMaps.filter((m) => !m.isFavorite)].slice(0, 30);
+  // listProjectsForUser: personal first, then most recently edited or opened
+  const personal = projects.find((p) => p.isPersonal);
+  const cards = projectCards(projects.filter((p) => !p.isPersonal), myMaps).slice(0, 4);
+  // Favorites first, then the rest; each by last edit or my last open (listMaps order).
+  const shown = projectFilter ? myMaps.filter((m) => m.projectId === projectFilter) : myMaps;
+  const recent = [...shown.filter((m) => m.isFavorite), ...shown.filter((m) => !m.isFavorite)].slice(0, 30);
   const monthHref = (mo: string | null) => {
     const p = new URLSearchParams();
     if (q) p.set("q", q);
+    if (projectFilter) p.set("project", projectFilter);
     if (mo) p.set("month", mo);
     const s = p.toString();
     return s ? `/?${s}` : "/";
@@ -85,16 +91,19 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
               <Link href="/projects" className="inline-flex min-h-11 items-center px-2 text-sm font-medium text-primary hover:underline">
                 모두 보기
               </Link>
+              {personal && (
+                <Link href={`/projects/${personal.id}`} data-testid="dash-personal" className={buttonVariants({ variant: "outline", size: "sm" })}>
+                  <User aria-hidden />개인
+                </Link>
+              )}
               <Link href="/projects#new" className={buttonVariants({ variant: "outline", size: "sm" })}>
                 <FolderPlus aria-hidden />새 프로젝트
               </Link>
             </span>
           </div>
-          <div className="-mx-1 flex gap-2.5 overflow-x-auto px-1 pb-1" data-testid="dash-project-row">
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4" data-testid="dash-project-row">
             {cards.map((p) => (
-              <div key={p.id} className="w-52 shrink-0">
-                <ProjectCard p={p} compact />
-              </div>
+              <ProjectCard key={p.id} p={p} compact />
             ))}
           </div>
         </section>
@@ -106,12 +115,17 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
 
       <Panel
         title="최근 맵"
-        description="즐겨찾기한 맵이 먼저, 그다음 최근에 고친 순서예요"
+        description="즐겨찾기 먼저 · 최근 고치거나 연 순"
+        action={<ProjectFilter projects={projects.map((p) => ({ id: p.id, name: p.name }))} value={projectFilter} />}
         className="lg:flex lg:min-h-0 lg:flex-col"
-        bodyClassName="lg:min-h-0 lg:flex-1 lg:overflow-y-auto"
+        bodyClassName="lg:min-h-0 lg:flex-1 lg:overflow-hidden"
       >
         {recent.length ? (
-          <ul className="-mx-2 divide-y divide-border/70" data-testid="recent-maps">
+          // No scrolling: wide screens show as many whole rows as fit (extra rows collapse to 0); narrow ones show 8.
+          <ul
+            className="-mx-2 divide-y divide-border/70 max-lg:[&>li:nth-child(n+9)]:hidden lg:grid lg:h-full lg:auto-rows-[0] lg:[&>li]:overflow-hidden lg:grid-rows-[repeat(auto-fill,4.25rem)] lg:overflow-hidden"
+            data-testid="recent-maps"
+          >
             {recent.map((m) => (
               <MapRow key={m.id} m={m} />
             ))}

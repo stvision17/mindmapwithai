@@ -140,6 +140,19 @@ test("dashboard: favorites lead the recent maps, and wide screens never scroll t
   const top = async (id: string) => (await page.getByTestId(id).boundingBox())!.y;
   expect(Math.abs((await page.getByRole("heading", { name: "최근 맵" }).boundingBox())!.y - (await page.getByRole("heading", { name: "프로젝트", exact: true }).boundingBox())!.y)).toBeLessThan(40);
   expect(await top("dash-calendar")).toBeGreaterThan(await top("dash-project-row"));
+  // recent maps never scroll; every row shown sits wholly inside the list
+  const list = page.getByTestId("recent-maps");
+  expect(await list.evaluate((el) => getComputedStyle(el).overflowY)).toBe("hidden");
+  const box = (await list.boundingBox())!;
+  for (const r of await rows.all()) {
+    const b = await r.boundingBox();
+    if (b && b.height > 2) expect(b.y + b.height).toBeLessThanOrEqual(box.y + box.height + 1);
+  }
   const dir = process.env.DASH_SHOTS;
   if (dir) await page.screenshot({ path: `${dir}/dashboard-1440.png` });
+  // the project dropdown narrows the list to that project
+  await page.getByTestId("recent-project").selectOption(projectId);
+  await expect(page).toHaveURL(new RegExp(`project=${projectId}`));
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText(fav.title);
 });
