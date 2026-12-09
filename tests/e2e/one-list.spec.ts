@@ -226,3 +226,21 @@ test("a user without the meeting bundle sees the two meeting items disabled with
   await expect(page.getByTestId("meeting-off")).toHaveText("회의 기능 권한이 없어요. 관리자에게 요청하세요");
   await expect(menu.getByRole("menuitem", { name: "빈 맵" })).not.toHaveAttribute("aria-disabled", "true");
 });
+
+test("the dashboard has no horizontal overflow with 새로 만들기 closed or open", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  for (const width of [375, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+    expect(await overflow(), `closed at ${width}px`).toBeLessThanOrEqual(0);
+    await page.getByRole("button", { name: "새로 만들기" }).click();
+    const menu = page.getByRole("menu", { name: "새로 만들기" });
+    await expect(menu).toBeVisible();
+    expect(await overflow(), `open at ${width}px`).toBeLessThanOrEqual(0);
+    const box = (await menu.boundingBox())!;
+    expect(box.x, `menu left at ${width}px`).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width, `menu right at ${width}px`).toBeLessThanOrEqual(width);
+  }
+});

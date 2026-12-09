@@ -98,11 +98,12 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
         )}
 
         <section aria-labelledby="dash-projects" className="lg:shrink-0">
-          <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <h2 id="dash-projects" className="text-lg">
               프로젝트
             </h2>
-            <span className="flex items-center gap-1">
+            {/* wraps on phones: four controls don't fit beside the heading at 375px */}
+            <span className="flex flex-wrap items-center justify-end gap-1">
               <Link href="/projects" className="inline-flex min-h-11 items-center px-2 text-sm font-medium text-primary hover:underline">
                 모두 보기
               </Link>
