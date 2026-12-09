@@ -279,12 +279,15 @@ export async function listMeetingsForCalendar(db: DB, userId: string, from: stri
   const start = new Date(`${from}T00:00:00+09:00`);
   const end = new Date(Date.parse(`${to}T00:00:00+09:00`) + 86_400_000);
   const at = sql`coalesce(${meeting.startedAt}, ${meeting.createdAt})`;
+  // `at` is raw SQL, so drizzle can't map the bounds: encode them as the column does (UTC), or
+  // node-postgres sends Node-local time that a `timestamp` compares 9h off
+
   const rows = await db
     .select({ id: meeting.id, title: meeting.title, status: meeting.status, startedAt: meeting.startedAt, createdAt: meeting.createdAt })
     .from(meeting)
     .innerJoin(projectMember, and(eq(projectMember.projectId, meeting.projectId), eq(projectMember.userId, userId)))
     .innerJoin(project, and(eq(project.id, meeting.projectId), isNull(project.deletedAt)))
-    .where(and(isNull(meeting.deletedAt), gte(at, start), lt(at, end), projectId ? eq(meeting.projectId, projectId) : undefined))
+    .where(and(isNull(meeting.deletedAt), gte(at, sql.param(start, meeting.createdAt)), lt(at, sql.param(end, meeting.createdAt)), projectId ? eq(meeting.projectId, projectId) : undefined))
     .orderBy(asc(at));
   return rows.map((r) => ({ id: r.id, title: r.title, status: r.status, day: toKstDay(r.startedAt ?? r.createdAt) }));
 }
