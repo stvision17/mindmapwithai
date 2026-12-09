@@ -3,14 +3,14 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Select } from "@/components/ui/input";
 
-/** Picks which project's maps the dashboard's 최근 맵 shows (`?project=`; empty = all). */
+/** Picks the project the whole home shows: calendar, table and 최근 맵 (`?project=`; empty = all). */
 export function ProjectFilter({ projects, value }: { projects: { id: string; name: string }[]; value: string }) {
   const router = useRouter();
   const pathname = usePathname();
   const sp = useSearchParams();
   return (
     <Select
-      aria-label="최근 맵 프로젝트"
+      aria-label="프로젝트 고르기"
       data-testid="recent-project"
       className="h-9 w-32 text-sm pointer-coarse:h-11"
       value={value}

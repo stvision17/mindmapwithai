@@ -38,7 +38,10 @@ test("add item in 관리표 and see it on calendar", async ({ page }) => {
   await login(page, E2E_USERS.alice);
   const projectId = await newProject(page);
   const title = unique("기획안");
+  // the old address lands on the home's table
   await page.goto(`/schedule?project=${projectId}`);
+  await expect(page).toHaveURL(/\/\?/);
+  expect(new URL(page.url()).searchParams.get("view")).toBe("table");
   await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
   const form = page.getByRole("form", { name: "일정 추가" });
   await form.getByLabel("새 일정 제목").fill(title);
@@ -47,7 +50,8 @@ test("add item in 관리표 and see it on calendar", async ({ page }) => {
   await expect(row).toHaveCount(1);
 
   await page.getByRole("navigation", { name: "일정 보기" }).getByRole("link", { name: "달력" }).click();
-  await page.waitForURL(/view=calendar/);
+  // the calendar is the home's default view
+  await page.waitForURL((u) => !u.searchParams.has("view"));
   const cell = page.locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
   await expect(cell.getByTestId("schedule-entry").filter({ hasText: title })).toBeVisible();
 });
@@ -75,7 +79,7 @@ test("맵 기록 보기 toggle hides map entries", async ({ page }) => {
   await login(page, E2E_USERS.alice);
   const projectId = await newProject(page);
   const m = await newMap(page, projectId);
-  await page.goto(`/schedule?project=${projectId}&view=calendar`);
+  await page.goto(`/?project=${projectId}`);
   const sw = page.getByRole("switch", { name: "맵 기록 보기" });
   await expect(sw).toHaveAttribute("aria-checked", "true");
   await expect(page.getByTestId("calendar-entry").filter({ hasText: m.title })).toBeVisible();
@@ -83,6 +87,68 @@ test("맵 기록 보기 toggle hides map entries", async ({ page }) => {
   await page.waitForURL(/maps=0/);
   await expect(page.getByRole("switch", { name: "맵 기록 보기" })).toHaveAttribute("aria-checked", "false");
   await expect(page.getByTestId("calendar-entry")).toHaveCount(0);
+});
+
+test("/schedule?view=calendar&project=X&month=2026-11&maps=0 keeps every choice on home", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  await page.goto(`/schedule?view=calendar&project=${projectId}&month=2026-11&maps=0`);
+  await expect(page).toHaveURL(/\/\?/);
+  const sp = new URL(page.url()).searchParams;
+  expect(Object.fromEntries(sp)).toEqual({ view: "calendar", project: projectId, month: "2026-11", maps: "0" });
+  await expect(page.getByTestId("dash-calendar").getByRole("heading", { name: "2026년 11월" })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "맵 기록 보기" })).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByTestId("recent-project")).toHaveValue(projectId);
+  // month links keep the project and the map toggle
+  const next = new URL((await page.getByRole("link", { name: "다음 달" }).getAttribute("href"))!, page.url()).searchParams;
+  expect(Object.fromEntries(next)).toEqual({ project: projectId, month: "2026-12", maps: "0" });
+  // the project page's 일정 tab goes to the home table; the sidebar has no 일정 item
+  await page.goto(`/projects/${projectId}`);
+  await expect(page.getByRole("navigation", { name: "프로젝트 화면" }).getByRole("link", { name: "일정" })).toHaveAttribute("href", `/?project=${projectId}&view=table`);
+  await expect(page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link", { name: "일정", exact: true })).toHaveCount(0);
+});
+
+test("home 표 view adds an item with + 일정 and shows it", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const title = unique("홈일정");
+  await page.goto(`/?project=${projectId}`);
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  await page.getByRole("region", { name: "일정" }).getByRole("link", { name: "일정", exact: true }).click();
+  await page.waitForURL(/view=table/);
+  const form = page.getByRole("form", { name: "일정 추가" });
+  await form.getByLabel("새 일정 제목").fill(title);
+  await form.getByRole("button", { name: "일정 추가" }).click();
+  await expect(page.getByTestId("schedule-row").filter({ has: page.locator(`input[value="${title}"]`) })).toHaveCount(1);
+  await page.getByRole("navigation", { name: "일정 보기" }).getByRole("link", { name: "달력" }).click();
+  await page.waitForURL((u) => !u.searchParams.has("view"));
+  expect(new URL(page.url()).searchParams.get("project")).toBe(projectId);
+  const cell = page.getByTestId("dash-calendar").locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
+  await expect(cell.getByTestId("schedule-entry").filter({ hasText: title })).toBeVisible();
+});
+
+test("the project picker filters the calendar and the recent maps together", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const [a, b] = [await newProject(page), await newProject(page)];
+  const [ma, mb] = [await newMap(page, a, unique("가맵")), await newMap(page, b, unique("나맵"))];
+  const [ia, ib] = [unique("가일정"), unique("나일정")];
+  await addItem(page, a, ia);
+  await addItem(page, b, ib);
+  await page.goto("/");
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  await page.getByTestId("recent-project").selectOption(a);
+  await expect(page).toHaveURL(new RegExp(`project=${a}`));
+  const today = page.getByTestId("dash-calendar").locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
+  await expect(today.getByTestId("schedule-entry").filter({ hasText: ia })).toBeVisible();
+  await expect(today.getByText(ib)).toHaveCount(0);
+  await expect(page.getByTestId("recent-maps")).toContainText(ma.title);
+  await expect(page.getByTestId("recent-maps")).not.toContainText(mb.title);
+  // the table follows the same pick
+  await page.getByRole("navigation", { name: "일정 보기" }).getByRole("link", { name: "표" }).click();
+  await page.waitForURL(/view=table/);
+  await expect(page.getByTestId("schedule-row").filter({ has: page.locator(`input[value="${ia}"]`) })).toHaveCount(1);
+  await expect(page.getByTestId("schedule-row").filter({ has: page.locator(`input[value="${ib}"]`) })).toHaveCount(0);
+  await expect(page.getByTestId("recent-project")).toHaveValue(a);
 });
 
 test("dashboard shows upcoming item", async ({ page }) => {
@@ -110,6 +176,13 @@ test("viewers see the table read-only and cannot create", async ({ page, browser
   expect(denied.status()).toBe(403);
   const list = await bp.request.get(`/api/schedule?projectId=${projectId}&from=2000-01-01&to=2999-12-31`);
   expect((await list.json()).items).toEqual([]);
+  // as a project viewer, the home table is read-only
+  await page.request.post("/api/invites/project", { data: { projectId, username: E2E_USERS.bob.username, role: "viewer" } });
+  await bp.goto(`/?project=${projectId}&view=table`);
+  const row = bp.getByTestId("schedule-row").filter({ has: bp.locator(`input[value="${title}"]`) });
+  await expect(row.getByLabel("제목")).toHaveAttribute("readonly", "");
+  await expect(row.getByLabel("상태")).toBeDisabled();
+  await expect(row.getByRole("button", { name: /일정 지우기/ })).toHaveCount(0);
   await bob.close();
 });
 
@@ -156,9 +229,29 @@ test("dashboard: favorites lead the recent maps, and wide screens never scroll t
   expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
   const dir = process.env.DASH_SHOTS;
   if (dir) await page.screenshot({ path: `${dir}/dashboard-1440.png` });
+  // today holds 16 new maps: "+N개 더" sits wholly in its cell and opens over the grid, not clipped by it
+  const todayCell = page.getByTestId("dash-calendar").locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
+  const more = todayCell.locator("summary");
+  const cellBox = (await todayCell.boundingBox())!;
+  const moreBox = (await more.boundingBox())!;
+  expect(moreBox.y + moreBox.height).toBeLessThanOrEqual(cellBox.y + cellBox.height + 1);
+  await more.click();
+  const pop = todayCell.locator("details > div");
+  if (dir) await page.screenshot({ path: `${dir}/dashboard-1440-more.png` });
+  expect(await pop.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return r.height > 40 && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height - 6));
+  })).toBe(true);
+  await more.click();
   // the project dropdown narrows the list to that project
   await page.getByTestId("recent-project").selectOption(projectId);
   await expect(page).toHaveURL(new RegExp(`project=${projectId}`));
   await expect(rows).toHaveCount(16);
   await expect(rows.first()).toContainText(fav.title);
+  // 표 view: still no page scroll; a long table scrolls inside its panel
+  for (let i = 0; i < 12; i++) await addItem(page, projectId, unique("줄"));
+  await page.goto(`/?project=${projectId}&view=table`);
+  await expect(page.getByTestId("schedule-row")).toHaveCount(12);
+  expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBeLessThanOrEqual(0);
+  expect(await page.getByTestId("dash-table").evaluate((el) => el.scrollHeight > el.clientHeight && getComputedStyle(el).overflowY === "auto")).toBe(true);
 });

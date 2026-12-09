@@ -275,7 +275,7 @@ export type CalendarMeeting = { id: string; title: string; status: (typeof meeti
  * Meetings in the user's own (member, not deleted) projects whose day falls in [from, to] (KST days):
  * the day it started, or the day it was made while it hasn't started.
  */
-export async function listMeetingsForCalendar(db: DB, userId: string, from: string, to: string): Promise<CalendarMeeting[]> {
+export async function listMeetingsForCalendar(db: DB, userId: string, from: string, to: string, projectId?: string): Promise<CalendarMeeting[]> {
   const start = new Date(`${from}T00:00:00+09:00`);
   const end = new Date(Date.parse(`${to}T00:00:00+09:00`) + 86_400_000);
   const at = sql`coalesce(${meeting.startedAt}, ${meeting.createdAt})`;
@@ -284,7 +284,7 @@ export async function listMeetingsForCalendar(db: DB, userId: string, from: stri
     .from(meeting)
     .innerJoin(projectMember, and(eq(projectMember.projectId, meeting.projectId), eq(projectMember.userId, userId)))
     .innerJoin(project, and(eq(project.id, meeting.projectId), isNull(project.deletedAt)))
-    .where(and(isNull(meeting.deletedAt), gte(at, start), lt(at, end)))
+    .where(and(isNull(meeting.deletedAt), gte(at, start), lt(at, end), projectId ? eq(meeting.projectId, projectId) : undefined))
     .orderBy(asc(at));
   return rows.map((r) => ({ id: r.id, title: r.title, status: r.status, day: toKstDay(r.startedAt ?? r.createdAt) }));
 }

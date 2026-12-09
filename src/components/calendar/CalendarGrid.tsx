@@ -21,7 +21,6 @@ export function CalendarGrid({
   legend,
   toolbar,
   fill = false,
-  moreHref,
 }: {
   month: string;
   entriesByDay: ReadonlyMap<string, ReactNode[]>;
@@ -30,10 +29,8 @@ export function CalendarGrid({
   legend: ReactNode;
   /** Extra controls placed in the header, before the month buttons. */
   toolbar?: ReactNode;
-  /** Fill the parent's height: the day grid scrolls inside, header and legend stay put. */
+  /** Fill the parent's height: the weeks share it, header and legend stay put. */
   fill?: boolean;
-  /** With fill: "+N개 더" links here instead of opening in place (the cell can't grow). */
-  moreHref?: string;
 }) {
   const grid = monthGrid(month);
   const today = toKstDay(new Date());
@@ -87,13 +84,14 @@ export function CalendarGrid({
               data-today={isToday ? "true" : undefined}
               className={cn(
                 "min-h-24 min-w-0 space-y-0.5 border-border p-1 sm:min-h-28 sm:p-1.5",
-                fill && "lg:min-h-0 lg:overflow-hidden",
+                // fill: "+N개 더" moves up under the day number so a short cell never clips it
+                fill && "lg:flex lg:min-h-0 lg:flex-col lg:gap-0.5 lg:space-y-0 lg:overflow-hidden",
                 i % 7 !== 0 && "border-l",
                 i >= 7 && "border-t",
                 !d.inMonth && "bg-muted/50",
               )}
             >
-              <p className="flex justify-end sm:justify-start">
+              <p className={cn("flex justify-end sm:justify-start", fill && "lg:order-first")}>
                 <span
                   className={cn(
                     "grid min-w-6 place-items-center rounded-full px-1 text-xs tabular-nums",
@@ -104,20 +102,17 @@ export function CalendarGrid({
                 </span>
               </p>
               {shown}
-              {rest.length > 0 && fill && moreHref ? (
-                <Link
-                  href={moreHref}
-                  className="flex min-h-7 items-center rounded-md px-1.5 text-xs font-medium text-primary hover:bg-accent pointer-coarse:min-h-11"
-                >
-                  +{rest.length}개 더
-                </Link>
-              ) : rest.length > 0 && (
-                <details className="group/more">
+              {rest.length > 0 && (
+                <details className={cn("group/more", fill && "lg:order-[-1]")}>
                   <summary className="flex min-h-7 cursor-pointer list-none items-center rounded-md px-1.5 text-xs font-medium text-primary hover:bg-accent pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
                     <span className="group-open/more:hidden">+{rest.length}개 더</span>
                     <span className="hidden group-open/more:inline">접기</span>
                   </summary>
-                  <div className="space-y-0.5 pt-0.5">{rest}</div>
+                  {/* fill: the cell can't grow on wide screens, so the rest opens as a popover over the grid
+                      (absolute with no positioned ancestor in the cell escapes the cell's overflow clip) */}
+                  <div className={cn("space-y-0.5 pt-0.5", fill && "lg:absolute lg:z-20 lg:max-h-64 lg:w-56 lg:group-open/more:overflow-y-auto lg:rounded-md lg:border lg:border-border lg:bg-card lg:p-1 lg:shadow-card")}>
+                    {rest}
+                  </div>
                 </details>
               )}
             </div>
