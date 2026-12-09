@@ -112,9 +112,94 @@ test("tablet-portrait: sidebar collapses to menu button", async ({ page }, info)
   expect(box!.height).toBeGreaterThanOrEqual(44);
   await menu.click();
   await expect(nav).toBeVisible();
-  await nav.getByRole("link", { name: "프로젝트", exact: true }).click();
+  await nav.getByRole("link", { name: "프로젝트 모두 보기" }).click();
   await expect(page).toHaveURL(/\/projects$/);
   await expect(nav).toBeHidden();
+});
+
+/** On tablet-portrait the sidebar is a drawer: open it first. */
+async function openNav(page: Page) {
+  const nav = page.getByRole("navigation", { name: "주 메뉴" });
+  if (!(await nav.isVisible())) await page.getByRole("button", { name: "메뉴 열기" }).click();
+  await expect(nav).toBeVisible();
+  return nav;
+}
+
+const profileButton = (page: Page) => page.getByRole("button", { name: /프로필 메뉴/ });
+
+test("sidebar shows only 홈 and projects", async ({ page, browser }) => {
+  const u = await freshUser(browser);
+  await login(page, u.username, u.password);
+  const team = unique("팀");
+  expect((await page.request.post("/api/projects", { data: { name: team } })).status()).toBe(201);
+  await page.goto("/");
+  await hydrated(page);
+  const nav = await openNav(page);
+  await expect(nav.getByRole("link")).toHaveText(["홈", "개인", team, "프로젝트 모두 보기"]);
+  await nav.getByRole("link", { name: "프로젝트 모두 보기" }).click();
+  await expect(page).toHaveURL(/\/projects$/);
+});
+
+test("profile menu reaches settings, trash and logout", async ({ page, browser }) => {
+  const u = await freshUser(browser);
+  await login(page, u.username, u.password);
+  const btn = profileButton(page);
+  await expect(btn).toHaveAccessibleName(/테마/);
+  await expect(btn).toHaveAttribute("aria-haspopup", "menu");
+  await expect(btn).toHaveAttribute("aria-expanded", "false");
+  const box = await btn.boundingBox();
+  expect(box!.height).toBeGreaterThanOrEqual(44);
+
+  await btn.click();
+  await expect(btn).toHaveAttribute("aria-expanded", "true");
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem")).toHaveText(["내 설정", "휴지통", "로그아웃"]);
+  // Esc closes and focus returns to the button
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(btn).toBeFocused();
+  // outside click closes
+  await btn.click();
+  await expect(menu).toBeVisible();
+  await page.locator("main").click({ position: { x: 5, y: 5 } });
+  await expect(menu).toHaveCount(0);
+
+  await btn.click();
+  await menu.getByRole("menuitem", { name: "내 설정" }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(menu).toHaveCount(0);
+  await btn.click();
+  await menu.getByRole("menuitem", { name: "휴지통" }).click();
+  await expect(page).toHaveURL(/\/trash$/);
+  await btn.click();
+  await menu.getByRole("menuitem", { name: "로그아웃" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+});
+
+test("admins also see 관리자 in the profile menu", async ({ page }) => {
+  await login(page, E2E_USERS.admin.username, E2E_USERS.admin.password);
+  await profileButton(page).click();
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem")).toHaveText(["내 설정", "휴지통", "관리자", "로그아웃"]);
+  await menu.getByRole("menuitem", { name: "관리자" }).click();
+  await expect(page).toHaveURL(/\/admin\/users$/);
+});
+
+test("tablet-portrait: the drawer also has 내 설정, 휴지통 and 로그아웃", async ({ page, browser }, info) => {
+  test.skip(info.project.name !== "tablet-portrait", "tablet-portrait only");
+  const u = await freshUser(browser);
+  await login(page, u.username, u.password);
+  await openNav(page);
+  const drawer = page.locator("#app-sidebar");
+  await expect(drawer.getByRole("link", { name: "내 설정" })).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "로그아웃" })).toBeVisible();
+  await expect(drawer.getByRole("link", { name: "관리자" })).toHaveCount(0);
+  await drawer.getByRole("link", { name: "휴지통" }).click();
+  await expect(page).toHaveURL(/\/trash$/);
+  await expect(drawer).toBeHidden();
+  await openNav(page);
+  await drawer.getByRole("button", { name: "로그아웃" }).click();
+  await expect(page).toHaveURL(/\/login$/);
 });
 
 test("project settings: owner can add co-owner and transfer ownership", async ({ page }) => {

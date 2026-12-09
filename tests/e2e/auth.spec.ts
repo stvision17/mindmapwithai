@@ -35,7 +35,9 @@ test("seeded user can log in and out", async ({ page }) => {
   await page.getByLabel("비밀번호").fill(u.password);
   await page.getByRole("button", { name: "로그인" }).click();
   await expect(page.getByTestId("whoami")).toContainText(u.username);
-  await page.getByRole("button", { name: "로그아웃" }).click();
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  await page.getByRole("button", { name: /프로필 메뉴/ }).click();
+  await page.getByRole("menuitem", { name: "로그아웃" }).click();
   await expect(page).toHaveURL(/\/login$/);
   await page.goto("/");
   await expect(page).toHaveURL(/\/login$/);
