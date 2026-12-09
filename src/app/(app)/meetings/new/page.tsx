@@ -33,8 +33,8 @@ export default async function NewMeetingPage({ searchParams }: PageProps<"/meeti
     <div className="mx-auto max-w-2xl space-y-6">
       <header>
         <p className="text-sm font-medium text-muted-foreground">
-          <Link href="/meetings" className="inline-flex min-h-11 items-center hover:underline">
-            회의
+          <Link href="/maps" className="inline-flex min-h-11 items-center hover:underline">
+            맵
           </Link>
         </p>
         <h1 className="text-[1.75rem]">새 회의</h1>
