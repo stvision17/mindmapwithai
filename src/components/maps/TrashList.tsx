@@ -30,7 +30,9 @@ export function TrashList({ items }: { items: TrashItem[] }) {
     ).catch(() => null);
     setConfirm(null);
     if (!res?.ok) {
-      setError(kind === "restore" ? "복구하지 못했어요" : "영구 삭제하지 못했어요");
+      // CONFLICT says why (e.g. another project's meeting); others keep the generic text
+      const b = res?.status === 409 ? await res.json().catch(() => null) : null;
+      setError(b?.message ?? (kind === "restore" ? "복구하지 못했어요" : "영구 삭제하지 못했어요"));
       return;
     }
     start(() => router.refresh());

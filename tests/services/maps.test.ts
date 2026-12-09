@@ -37,7 +37,8 @@ vi.mock("@/server/meetings/files", async (orig) => ({
   ...(await orig<typeof import("@/server/meetings/files")>()),
   removeMeetingFiles: async (id: string) => void removed.push(id),
 }));
-vi.mock("@/server/meetings/flag", () => ({ meetingsEnabled: () => true }));
+const flag = vi.hoisted(() => ({ on: true }));
+vi.mock("@/server/meetings/flag", () => ({ meetingsEnabled: () => flag.on }));
 
 let db: DB;
 beforeAll(async () => {
@@ -427,6 +428,18 @@ describe("a meeting's map in the trash (D4)", () => {
     });
     expect((await mapRow(mapId)).deletedAt).toBeNull();
     expect((await meetingRow(id)).deletedAt).toBeNull();
+  });
+
+  it("with meetings off a stuck recording still blocks the delete, with a neutral message", async () => {
+    const { editor, mapId } = await meetingWithMap("recording");
+    flag.on = false;
+    try {
+      await expect(softDeleteMap(db, editor.id, mapId)).rejects.toMatchObject({
+        code: "CONFLICT", message: "진행 중인 작업이 있어 지금은 지울 수 없어요",
+      });
+    } finally {
+      flag.on = true;
+    }
   });
 
   it("without meeting manage rights only the map goes", async () => {

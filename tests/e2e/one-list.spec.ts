@@ -274,3 +274,47 @@ test("deleting a meeting's map sends both to the trash with 🎙 회의 포함; 
   const back = page.getByTestId("map-card").filter({ hasText: mapTitle });
   await expect(back.getByTestId("meeting-badge")).toHaveAttribute("href", `/meetings/${id}`);
 });
+
+test("지우기 on the meeting page: a meeting without a map leaves the lists; one with a map goes to the trash with it", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  page.on("dialog", (d) => void d.accept());
+
+  // an abandoned 「녹음으로 시작」: ready, no map, a meeting-only row
+  const bare = unique("버린회의");
+  const a = await newMeeting(page, projectId, bare);
+  await page.goto("/maps");
+  await expect(page.getByTestId("meeting-only-row").filter({ hasText: bare })).toHaveCount(1);
+  await page.goto(`/meetings/${a}`);
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  await page.getByRole("button", { name: "지우기" }).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${projectId}$`));
+  await page.goto("/maps");
+  await expect(page.getByTestId("meeting-only-row").filter({ hasText: bare })).toHaveCount(0);
+  await page.goto("/trash");
+  await expect(page.getByTestId("trash-item").filter({ hasText: bare })).toHaveCount(0);
+
+  // with its map: both go to the trash
+  const title = unique("맵있는회의");
+  const b = await newMeeting(page, projectId, title);
+  await startRecording(page, b);
+  await expect(page.getByRole("button", { name: "지우기" })).toHaveCount(0); // not while recording
+  await endRecording(page);
+  await page.getByRole("button", { name: "지우기" }).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${projectId}$`));
+  await expect(page.getByTestId("map-card").filter({ hasText: `회의: ${title}` })).toHaveCount(0);
+  await page.goto("/trash");
+  await expect(page.getByTestId("trash-item").filter({ hasText: `회의: ${title}` }).getByTestId("trash-meeting")).toHaveCount(1);
+});
+
+test("home 새로 만들기 defaults to the picked project", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  await newProject(page);
+  const picked = await newProject(page);
+  await page.goto(`/?project=${picked}`);
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  await page.getByRole("button", { name: "새로 만들기" }).first().click();
+  await page.getByRole("menuitem", { name: "빈 맵" }).click();
+  const dialog = page.getByRole("dialog", { name: "새 맵 만들기" });
+  await expect(dialog.getByLabel("프로젝트")).toHaveValue(picked);
+});

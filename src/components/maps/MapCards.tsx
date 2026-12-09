@@ -70,6 +70,7 @@ export function MapCards({
               folderId={m.folderId}
               folders={canDeleteMap(m) ? (folders?.[m.projectId] ?? null) : null}
               canEditTags={m.access !== "viewer"}
+              withMeeting={!!m.meeting}
               className="absolute top-2 right-2 z-10"
             />
             <div className="mt-auto space-y-1 pt-4 text-sm text-muted-foreground">

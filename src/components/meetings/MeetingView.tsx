@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { FileText, RefreshCw } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { FileText, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { MeetingEvent } from "@/server/meetings/events";
@@ -114,6 +115,7 @@ export function MeetingView({
   const [requestError, setRequestError] = useState<string | null>(null);
   const [namesSaved, setNamesSaved] = useState(false);
   const wide = useWide();
+  const router = useRouter();
   const manage = detail.access === "manage";
   const m = detail.meeting;
 
@@ -197,6 +199,20 @@ export function MeetingView({
       const b = (await res?.json().catch(() => null)) as { message?: string } | null;
       setRequestError(b?.message ?? "받아쓰기를 요청하지 못했어요");
     }
+  }
+
+  /** 지우기: with a live map the user may delete, both go to the trash (the server decides); then the project page. */
+  async function remove() {
+    if (!window.confirm("회의를 지울까요? 회의 맵이 있으면 함께 휴지통으로 가요.")) return;
+    setRequestError(null);
+    const res = await fetch(`/api/meetings/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => null);
+    if (!res?.ok) {
+      const b = (await res?.json().catch(() => null)) as { message?: string } | null;
+      setRequestError(b?.message ?? "회의를 지우지 못했어요");
+      return;
+    }
+    router.push(`/projects/${m.projectId}`);
+    router.refresh();
   }
 
   /** 「자료로 다시 정리」 (scope all) or 맵 정리 다시 시도 (scope map); the answer's message on failure, else null. */
@@ -334,6 +350,12 @@ export function MeetingView({
             <span data-testid="reorganize-limit" className="text-xs text-muted-foreground">
               {ATTEMPTS_USED}
             </span>
+          )}
+          {manage && live.status !== "recording" && (
+            <Button variant="outline" onClick={() => void remove()}>
+              <Trash2 aria-hidden />
+              지우기
+            </Button>
           )}
         </div>
       </header>

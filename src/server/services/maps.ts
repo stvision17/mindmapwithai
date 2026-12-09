@@ -18,6 +18,7 @@ import {
 } from "@/server/authz/permissions";
 import type { MeetingBadge } from "@/server/meetings/listing";
 import { removeMeetingFiles } from "@/server/meetings/files";
+import { meetingsEnabled } from "@/server/meetings/flag";
 import { ensurePersonalProject, getProjectRole } from "@/server/services/projects";
 
 /** Map row without the (large) Yjs state. */
@@ -410,6 +411,8 @@ export async function moveMapToProject(db: DB, userId: string, mapId: string, ta
 // ---------------------------------------------------------------- trash
 
 const RECORDING_MAP_MESSAGE = "녹음 중인 회의의 맵은 지울 수 없어요";
+/** Meetings off: the user cannot see the meeting, so say nothing about it. */
+const BUSY_MAP_MESSAGE = "진행 중인 작업이 있어 지금은 지울 수 없어요";
 const FOREIGN_MEETING_PURGE_MESSAGE = "다른 프로젝트 회의가 함께 있어 영구 삭제할 수 없어요";
 
 /**
@@ -430,7 +433,7 @@ export async function softDeleteMap(db: DB, userId: string, mapId: string): Prom
       .from(meeting)
       .where(and(eq(meeting.mapId, mapId), isNull(meeting.deletedAt)))
       .for("update");
-    if (meetings.some((x) => x.status === "recording")) throw new AppError("CONFLICT", RECORDING_MAP_MESSAGE);
+    if (meetings.some((x) => x.status === "recording")) throw new AppError("CONFLICT", meetingsEnabled() ? RECORDING_MAP_MESSAGE : BUSY_MAP_MESSAGE);
     const moved = await t
       .update(map)
       .set({ deletedAt: now })

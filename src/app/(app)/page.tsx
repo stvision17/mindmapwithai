@@ -161,8 +161,10 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
               </Link>
               {creatable.length > 0 && (
                 <NewItemMenu
+                  // the dialog seeds its project once: a new pick starts a fresh one
+                  key={projectFilter || "all"}
                   projects={creatable.map((p) => ({ id: p.id, name: p.name, isPersonal: p.isPersonal }))}
-                  defaultProjectId={creatable[0].id}
+                  defaultProjectId={(creatable.find((p) => p.id === projectFilter) ?? creatable[0]).id}
                   meeting={meeting}
                   size="sm"
                 />
