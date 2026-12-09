@@ -119,6 +119,8 @@ test("dashboard: favorites lead the recent maps, and wide screens never scroll t
   const projectId = await newProject(page);
   const fav = await newMap(page, projectId, unique("즐겨"));
   const later = await newMap(page, projectId, unique("나중"));
+  // enough maps that the list must cut rows off
+  for (let i = 0; i < 14; i++) await newMap(page, projectId, unique("채움"));
   expect((await page.request.put(`/api/maps/${fav.id}/favorite`, { data: { on: true } })).ok()).toBeTruthy();
   await page.goto("/");
   const rows = page.getByTestId("recent-maps").locator("li");
@@ -148,11 +150,15 @@ test("dashboard: favorites lead the recent maps, and wide screens never scroll t
     const b = await r.boundingBox();
     if (b && b.height > 2) expect(b.y + b.height).toBeLessThanOrEqual(box.y + box.height + 1);
   }
+  // tabbing past the visible rows never scrolls the clipped list
+  await rows.first().locator("a").focus();
+  for (let i = 0; i < 20; i++) await page.keyboard.press("Tab");
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
   const dir = process.env.DASH_SHOTS;
   if (dir) await page.screenshot({ path: `${dir}/dashboard-1440.png` });
   // the project dropdown narrows the list to that project
   await page.getByTestId("recent-project").selectOption(projectId);
   await expect(page).toHaveURL(new RegExp(`project=${projectId}`));
-  await expect(rows).toHaveCount(2);
+  await expect(rows).toHaveCount(16);
   await expect(rows.first()).toContainText(fav.title);
 });

@@ -115,8 +115,15 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
 
       <Panel
         title="최근 맵"
-        description="즐겨찾기 먼저 · 최근 고치거나 연 순"
-        action={<ProjectFilter projects={projects.map((p) => ({ id: p.id, name: p.name }))} value={projectFilter} />}
+        description="즐겨찾기 먼저, 그다음 최근 순"
+        action={
+          <span className="flex shrink-0 items-center gap-1">
+            <Link href="/maps" className="inline-flex min-h-11 items-center px-1.5 text-sm font-medium text-primary hover:underline">
+              모두 보기
+            </Link>
+            <ProjectFilter projects={projects.map((p) => ({ id: p.id, name: p.name }))} value={projectFilter} />
+          </span>
+        }
         className="lg:flex lg:min-h-0 lg:flex-col"
         bodyClassName="lg:min-h-0 lg:flex-1 lg:overflow-hidden"
       >
