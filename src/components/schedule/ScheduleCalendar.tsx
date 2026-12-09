@@ -63,6 +63,7 @@ export function ScheduleCalendar({
   month,
   entries,
   meetings,
+  mapActivity = true,
   hrefFor,
   toolbar,
   fill,
@@ -70,6 +71,8 @@ export function ScheduleCalendar({
   month: string;
   entries: CalendarEntry[];
   meetings?: CalendarMeeting[];
+  /** Whether `entries` carry map created/edited records (only changes the legend). */
+  mapActivity?: boolean;
   hrefFor: (month: string | null) => string;
   toolbar?: ReactNode;
   fill?: boolean;
@@ -96,17 +99,23 @@ export function ScheduleCalendar({
       hrefFor={hrefFor}
       toolbar={toolbar}
       fill={fill}
-      moreHref={fill ? `/schedule?view=calendar&month=${month}` : undefined}
       legend={
-        meetings ? (
-          <>
-            <span aria-hidden>▸</span> 일정 시작 · <span aria-hidden>🎙</span> 회의 — 누르면 맵이나 회의가 열려요.
-          </>
-        ) : (
-          <>
-            <span aria-hidden>▸</span> 일정 시작 · <span aria-hidden>🧠</span> 만든 맵 · <span aria-hidden>·</span> 고친 맵 — 맵이 연결된 일정은 누르면 맵이 열려요.
-          </>
-        )
+        <>
+          <span aria-hidden>▸</span> 일정 시작
+          {meetings && (
+            <>
+              {" · "}
+              <span aria-hidden>🎙</span> 회의
+            </>
+          )}
+          {mapActivity && (
+            <>
+              {" · "}
+              <span aria-hidden>🧠</span> 만든 맵 · <span aria-hidden>·</span> 고친 맵
+            </>
+          )}
+          {meetings ? " — 누르면 맵이나 회의가 열려요." : " — 맵이 연결된 일정은 누르면 맵이 열려요."}
+        </>
       }
     />
   );

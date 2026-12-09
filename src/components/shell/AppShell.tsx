@@ -4,7 +4,6 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import {
-  CalendarDays,
   FolderClosed,
   House,
   Map as MapIcon,
@@ -56,7 +55,6 @@ function navItems(isAdmin: boolean): NavItem[] {
     { href: "/", label: "대시보드", Icon: House, match: (p) => p === "/" },
     { href: "/projects", label: "프로젝트", Icon: FolderClosed, match: (p) => under(p, "/projects") },
     { href: "/maps", label: "맵", Icon: MapIcon, match: (p) => p === "/maps" },
-    { href: "/schedule", label: "일정", Icon: CalendarDays, match: (p) => under(p, "/schedule") },
     { href: "/trash", label: "휴지통", Icon: Trash2, match: (p) => under(p, "/trash") },
   ];
   if (isAdmin) items.push({ href: "/admin/users", label: "관리자", Icon: ShieldCheck, match: (p) => under(p, "/admin") });

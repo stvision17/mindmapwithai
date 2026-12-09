@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { headers } from "next/headers";
-import { FolderPlus, Map as MapIcon, SearchX, User } from "lucide-react";
+import { CalendarDays, FolderPlus, Map as MapIcon, Plus, SearchX, Table2, User } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
 import { listProjectsForUser } from "@/server/services/projects";
 import { listMaps } from "@/server/services/maps";
-import { getCalendarEntries } from "@/server/services/schedule";
+import { getCalendarEntries, listScheduleItems } from "@/server/services/schedule";
 import { listMeetingsForCalendar } from "@/server/meetings/service";
 import { meetingsEnabled } from "@/server/meetings/flag";
 import { withMeetings } from "@/server/meetings/listing";
@@ -18,6 +19,7 @@ import { ProjectCard, projectCards } from "@/components/projects/ProjectCard";
 import { MapRow } from "@/components/maps/MapRow";
 import { MeetingOnlyRows } from "@/components/maps/MeetingOnlyRows";
 import { ScheduleCalendar } from "@/components/schedule/ScheduleCalendar";
+import { ScheduleTable, type TableProject } from "@/components/schedule/ScheduleTable";
 import { ProjectFilter } from "@/components/dashboard/ProjectFilter";
 import { NewItemMenu } from "@/components/maps/NewItemMenu";
 import { featureOffMessage } from "@/lib/features";
@@ -25,6 +27,7 @@ import { getFeatures } from "@/server/authz/features";
 
 export const dynamic = "force-dynamic";
 
+const UUID = /^[0-9a-f-]{36}$/i;
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
 export default async function DashboardPage({ searchParams }: PageProps<"/">) {
@@ -33,17 +36,23 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const sp = await searchParams;
   const q = first(sp.q)?.trim() ?? "";
   const rawMonth = first(sp.month);
-  const projectFilter = first(sp.project) ?? "";
+  const rawProject = first(sp.project);
+  // the filter reaches uuid columns: drop anything that isn't one
+  const projectFilter = rawProject && UUID.test(rawProject) ? rawProject : "";
+  const view = first(sp.view) === "table" ? "table" : "calendar";
+  const showMaps = first(sp.maps) !== "0";
   const month = parseMonth(rawMonth);
   const { from, to } = monthGrid(month);
+  const projectId = projectFilter || undefined;
 
-  const [projects, maps, found, entries, meetings] = await Promise.all([
+  const [projects, maps, found, entries, meetings, items] = await Promise.all([
     listProjectsForUser(db, me.id),
     listMaps(db, me.id, { sort: "updated" }),
     // search results get the 🎙 badge (and D3's row target) too; meeting-only rows are not searched here
     q ? listMaps(db, me.id, { sort: "updated", query: q }).then(async (f) => (await withMeetings(db, me.id, f)).maps) : Promise.resolve(null),
-    getCalendarEntries(db, me.id, { from, to, includeMapActivity: false }),
-    meetingsEnabled() ? listMeetingsForCalendar(db, me.id, from, to) : Promise.resolve(undefined),
+    view === "calendar" ? getCalendarEntries(db, me.id, { from, to, projectId, includeMapActivity: showMaps }) : Promise.resolve([]),
+    view === "calendar" && meetingsEnabled() ? listMeetingsForCalendar(db, me.id, from, to, projectId) : Promise.resolve(undefined),
+    view === "table" ? listScheduleItems(db, me.id, { projectId, from: "2000-01-01", to: "2999-12-31" }) : Promise.resolve([]),
   ]);
   // Admins see every map through listMaps; the dashboard is about "my" work.
   const mine = new Set(projects.map((p) => p.id));
@@ -62,14 +71,48 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
     ...shown.filter((m) => m.isFavorite).map((map) => ({ map })),
     ...mergeMeetingRows(shown.filter((m) => !m.isFavorite), meetingOnly),
   ].slice(0, 30);
-  const monthHref = (mo: string | null) => {
+  // Every home link keeps the other choices (empty or null drops a param).
+  const homeHref = (patch: Partial<Record<"q" | "project" | "view" | "month" | "maps", string | null>>) => {
+    const cur = { q, project: projectFilter, view: view === "table" ? "table" : "", month: rawMonth ? month : "", maps: showMaps ? "" : "0", ...patch };
     const p = new URLSearchParams();
-    if (q) p.set("q", q);
-    if (projectFilter) p.set("project", projectFilter);
-    if (mo) p.set("month", mo);
+    for (const [k, v] of Object.entries(cur)) if (v) p.set(k, v);
     const s = p.toString();
     return s ? `/?${s}` : "/";
   };
+  // 관리표 rights as on the old 일정 page: owners and editors edit and add, viewers only read
+  const tableProjects: TableProject[] = projects.map((p) => ({
+    id: p.id,
+    name: p.isPersonal ? "개인 프로젝트" : p.name,
+    canEdit: p.myRole === "owner" || p.myRole === "editor",
+    maps: maps.filter((m) => m.projectId === p.id).map((m) => ({ id: m.id, title: m.title })),
+  }));
+  const canAddSchedule = tableProjects.some((p) => p.canEdit);
+  const tab = (active: boolean) =>
+    cn(
+      "inline-flex h-10 min-w-16 items-center justify-center gap-1.5 rounded-[calc(var(--control-radius)-2px)] px-3 text-sm font-semibold transition-colors duration-150 pointer-coarse:h-11",
+      active ? "bg-primary-soft text-primary-soft-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+    );
+  // 달력 | 표 and 「+ 일정」: in the calendar's own header (no extra row eats its height), above the table otherwise
+  const scheduleBar = (
+    <>
+      <nav aria-label="일정 보기" className="inline-flex rounded-control border border-input bg-card p-0.5">
+        <Link href={homeHref({ view: null })} aria-current={view === "calendar" ? "page" : undefined} className={tab(view === "calendar")}>
+          <CalendarDays aria-hidden className="size-4" />
+          달력
+        </Link>
+        <Link href={homeHref({ view: "table" })} aria-current={view === "table" ? "page" : undefined} className={tab(view === "table")}>
+          <Table2 aria-hidden className="size-4" />표
+        </Link>
+      </nav>
+      {canAddSchedule && (
+        // the table's own add form is the create control; this brings it into view
+        <Link href={`${homeHref({ view: "table" })}#schedule-add`} className={buttonVariants()}>
+          <Plus aria-hidden />
+          일정
+        </Link>
+      )}
+    </>
+  );
 
   // Wide screens: the page fits the viewport (app top bar 4rem + main padding 4rem); the calendar
   // shares its height evenly and the recent maps scroll inside their panel.
@@ -99,9 +142,13 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
 
         <section aria-labelledby="dash-projects" className="lg:shrink-0">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-            <h2 id="dash-projects" className="text-lg">
-              프로젝트
-            </h2>
+            {/* the picker filters the whole home: calendar, table and 최근 맵 */}
+            <span className="flex items-center gap-2">
+              <h2 id="dash-projects" className="text-lg">
+                프로젝트
+              </h2>
+              <ProjectFilter projects={projects.map((p) => ({ id: p.id, name: p.isPersonal ? "개인 프로젝트" : p.name }))} value={projectFilter} />
+            </span>
             {/* wraps on phones: four controls don't fit beside the heading at 375px */}
             <span className="flex flex-wrap items-center justify-end gap-1">
               <Link href="/projects" className="inline-flex min-h-11 items-center px-2 text-sm font-medium text-primary hover:underline">
@@ -132,21 +179,65 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
           </div>
         </section>
 
-        <div className="lg:min-h-0 lg:flex-1" data-testid="dash-calendar">
-          <ScheduleCalendar month={month} entries={entries} meetings={meetings ?? []} hrefFor={monthHref} fill />
-        </div>
+        {view === "table" ? (
+          // wide screens: the table scrolls inside its panel, the page doesn't
+          <section aria-label="일정" className="space-y-2 lg:min-h-0 lg:flex-1 lg:overflow-y-auto" data-testid="dash-table">
+            <div className="flex flex-wrap items-center justify-between gap-2">{scheduleBar}</div>
+            <ScheduleTable
+              defaultProjectId={projectId}
+              projects={tableProjects}
+              items={items.map((i) => ({
+                id: i.id,
+                projectId: i.projectId,
+                projectName: i.projectName,
+                title: i.title,
+                startDate: i.startDate,
+                endDate: i.endDate,
+                assignee: i.assignee,
+                status: i.status,
+                mapId: i.mapId,
+                mapTitle: i.mapTitle,
+                memo: i.memo,
+              }))}
+            />
+          </section>
+        ) : (
+          <section aria-label="일정" className="lg:min-h-0 lg:flex-1" data-testid="dash-calendar">
+            <ScheduleCalendar
+              month={month}
+              entries={entries}
+              meetings={meetings}
+              mapActivity={showMaps}
+              hrefFor={(mo) => homeHref({ month: mo })}
+              fill
+              toolbar={
+                <>
+                  <Link
+                    href={homeHref({ maps: showMaps ? "0" : null })}
+                    role="switch"
+                    aria-checked={showMaps}
+                    className="inline-flex h-11 items-center gap-2 rounded-control border border-input bg-card px-3 text-sm font-semibold hover:bg-accent"
+                  >
+                    <span aria-hidden className={cn("relative h-5 w-9 rounded-full transition-colors", showMaps ? "bg-primary" : "bg-muted-foreground/40")}>
+                      <span className={cn("absolute top-0.5 size-4 rounded-full bg-white shadow transition-[left]", showMaps ? "left-[1.125rem]" : "left-0.5")} />
+                    </span>
+                    맵 기록 보기
+                  </Link>
+                  {scheduleBar}
+                </>
+              }
+            />
+          </section>
+        )}
       </div>
 
       <Panel
         title="최근 맵"
         description="즐겨찾기 먼저, 그다음 최근 순"
         action={
-          <span className="flex shrink-0 items-center gap-1">
-            <Link href="/maps" className="inline-flex min-h-11 items-center px-1.5 text-sm font-medium text-primary hover:underline">
-              모두 보기
-            </Link>
-            <ProjectFilter projects={projects.map((p) => ({ id: p.id, name: p.name }))} value={projectFilter} />
-          </span>
+          <Link href="/maps" className="inline-flex min-h-11 shrink-0 items-center px-1.5 text-sm font-medium text-primary hover:underline">
+            모두 보기
+          </Link>
         }
         className="lg:flex lg:min-h-0 lg:flex-col"
         bodyClassName="lg:min-h-0 lg:flex-1 lg:overflow-hidden"

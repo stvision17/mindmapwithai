@@ -84,7 +84,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             맵
           </span>
           <Link
-            href={`/schedule?project=${p.id}`}
+            href={`/?project=${p.id}&view=table`}
             className="inline-flex h-10 min-w-20 items-center justify-center rounded-[calc(var(--control-radius)-2px)] px-3 text-sm font-semibold text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:h-11"
           >
             일정

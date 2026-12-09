@@ -201,7 +201,7 @@ function AddForm({ projects, defaultProjectId, onError, onAdded }: { projects: T
   }
 
   return (
-    <form onSubmit={submit} aria-label="일정 추가" className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-card p-4 shadow-card">
+    <form id="schedule-add" onSubmit={submit} aria-label="일정 추가" className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-card p-4 shadow-card">
       {projects.length > 1 && (
         <label className="block space-y-1.5">
           <span className="block text-sm font-medium">프로젝트</span>
