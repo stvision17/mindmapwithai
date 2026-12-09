@@ -19,3 +19,6 @@ stt/**/__pycache__/
 stt/.pytest_cache/
 .next-staging/
 .next-old/
+
+# AI office lesson candidates (local, collected by the office)
+.tower/
