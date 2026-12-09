@@ -13,15 +13,18 @@ type Project = { id: string; name: string; members: { userId: string; name: stri
 /**
  * 새 회의: project, title, attendees (project members picked from a list, plus free-typed names), then
  * 「녹음 시작」 (opens the meeting page recording at once) or 「녹음 파일 올리기」 (opens it with the file picker).
+ * `source` (from 새로 만들기) shows only that one.
  */
 export function NewMeetingForm({
   projects,
   defaultProjectId,
   me,
+  source,
 }: {
   projects: Project[];
   defaultProjectId?: string;
   me: { id: string; name: string };
+  source?: "live" | "upload";
 }) {
   const router = useRouter();
   const [projectId, setProjectId] = useState(defaultProjectId ?? projects[0]?.id ?? "");
@@ -76,7 +79,7 @@ export function NewMeetingForm({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        void create("live");
+        void create(source ?? "live");
       }}
       className="space-y-5 rounded-tile border border-border bg-card p-5 shadow-card"
     >
@@ -169,18 +172,20 @@ export function NewMeetingForm({
         <p className="mt-1.5 text-xs text-muted-foreground">참석자 수는 화자 나누기에 쓰여요. 말하지 않은 사람이 있어도 괜찮아요.</p>
       </fieldset>
 
-      <fieldset>
-        <legend className="mb-1.5 text-sm font-semibold">맵</legend>
-        <div className="flex flex-wrap gap-4 text-sm">
-          {([["auto", "AI 자동"], ["manual", "직접 정리"]] as const).map(([v, label]) => (
-            <label key={v} className="inline-flex min-h-11 cursor-pointer items-center gap-2">
-              <input type="radio" name="mapMode" value={v} checked={mapMode === v} onChange={() => setMapMode(v)} className="size-4 accent-primary" />
-              {label}
-            </label>
-          ))}
-        </div>
-        <p className="mt-1 text-xs text-muted-foreground">녹음 시작에만 적용돼요. 직접 정리는 AI가 맵을 고치지 않고 보고서만 만들어요.</p>
-      </fieldset>
+      {source !== "upload" && (
+        <fieldset>
+          <legend className="mb-1.5 text-sm font-semibold">맵</legend>
+          <div className="flex flex-wrap gap-4 text-sm">
+            {([["auto", "AI 자동"], ["manual", "직접 정리"]] as const).map(([v, label]) => (
+              <label key={v} className="inline-flex min-h-11 cursor-pointer items-center gap-2">
+                <input type="radio" name="mapMode" value={v} checked={mapMode === v} onChange={() => setMapMode(v)} className="size-4 accent-primary" />
+                {label}
+              </label>
+            ))}
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">녹음 시작에만 적용돼요. 직접 정리는 AI가 맵을 고치지 않고 보고서만 만들어요.</p>
+        </fieldset>
+      )}
 
       {error && (
         <p role="alert" className="rounded-control bg-destructive-soft px-3 py-2 text-sm text-destructive">
@@ -188,14 +193,18 @@ export function NewMeetingForm({
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button type="button" variant="outline" disabled={!!busy} onClick={() => void create("upload")}>
-          <Upload aria-hidden />
-          녹음 파일 올리기
-        </Button>
-        <Button type="submit" disabled={!!busy}>
-          <Mic aria-hidden />
-          녹음 시작
-        </Button>
+        {source !== "live" && (
+          <Button type="button" variant={source ? "default" : "outline"} disabled={!!busy} onClick={() => void create("upload")}>
+            <Upload aria-hidden />
+            녹음 파일 올리기
+          </Button>
+        )}
+        {source !== "upload" && (
+          <Button type="submit" disabled={!!busy}>
+            <Mic aria-hidden />
+            녹음 시작
+          </Button>
+        )}
       </div>
     </form>
   );

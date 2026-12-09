@@ -29,6 +29,8 @@ export default async function NewMeetingPage({ searchParams }: PageProps<"/meeti
   const meetingOff = featureOffMessage(await getFeatures(db, me.id), "meeting");
   const sp = await searchParams;
   const want = typeof sp.project === "string" ? sp.project : undefined;
+  // from 새로 만들기: only that start button
+  const source = sp.source === "live" || sp.source === "upload" ? sp.source : undefined;
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <header>
@@ -49,6 +51,7 @@ export default async function NewMeetingPage({ searchParams }: PageProps<"/meeti
           projects={withMembers}
           defaultProjectId={withMembers.some((p) => p.id === want) ? want : withMembers[0].id}
           me={{ id: me.id, name: me.nickname }}
+          source={source}
         />
       ) : (
         <p className="rounded-tile border border-border bg-card p-6 text-center text-muted-foreground">

@@ -32,7 +32,8 @@ test("create map from 브레인스토밍 template opens editor with template nod
   const projectId = await newProject(page);
   await page.goto(`/projects/${projectId}`);
   await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
-  await page.getByRole("button", { name: "새 맵" }).click();
+  await page.getByRole("button", { name: "새로 만들기" }).click();
+  await page.getByRole("menuitem", { name: "빈 맵" }).click();
   const dialog = page.getByRole("dialog", { name: "새 맵 만들기" });
   await expect(dialog).toBeVisible();
   await dialog.getByLabel("맵 제목").fill("템플릿 테스트");

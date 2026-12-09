@@ -13,7 +13,9 @@ import { Badge } from "@/components/ui/badge";
 import { MapFilterBar } from "@/components/maps/MapFilterBar";
 import { filterMaps, filterMeetingRows, parseFilters, tagsOf } from "@/lib/mapFilters";
 import { MapListView, ViewSwitch } from "@/components/maps/MapListView";
-import { NewMapDialog } from "@/components/maps/NewMapDialog";
+import { NewItemMenu } from "@/components/maps/NewItemMenu";
+import { featureOffMessage } from "@/lib/features";
+import { getFeatures } from "@/server/authz/features";
 import { ROLE_LABEL } from "@/lib/format";
 import { meetingsEnabled } from "@/server/meetings/flag";
 import { pendingUploadMeetings, withMeetings } from "@/server/meetings/listing";
@@ -44,6 +46,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const extra = { tag: filters.tag, fav: filters.fav ? "1" : undefined, folder: filters.folder };
   const basePath = `/projects/${p.id}`;
   const canCreate = canCreateMapInProject(me.role === "admin", role);
+  const meeting = { enabled: meetingsEnabled(), offReason: meetingsEnabled() ? featureOffMessage(await getFeatures(db, me.id), "meeting") : null };
 
   return (
     <div className="space-y-6">
@@ -66,7 +69,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
               {p.isPersonal ? "정보" : "멤버·설정"}
             </Link>
           )}
-          {canCreate && <NewMapDialog projects={[{ id: p.id, name: p.name, isPersonal: p.isPersonal }]} lockedProjectId={p.id} />}
+          {canCreate && <NewItemMenu projects={[{ id: p.id, name: p.name, isPersonal: p.isPersonal }]} lockedProjectId={p.id} meeting={meeting} />}
         </div>
       </header>
 
@@ -117,7 +120,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         folders={canCreate ? { [p.id]: folders.map((f) => ({ id: f.id, name: f.name })) } : undefined}
         showProject={false}
         emptyTitle={everything.length ? "조건에 맞는 맵이 없어요" : "이 프로젝트에는 아직 맵이 없어요"}
-        emptyHint={canCreate ? "‘새 맵’을 눌러 템플릿으로 바로 시작해 보세요." : undefined}
+        emptyHint={canCreate ? "‘새로 만들기’를 눌러 템플릿으로 바로 시작해 보세요." : undefined}
       />
     </div>
   );
