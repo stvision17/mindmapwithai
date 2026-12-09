@@ -81,7 +81,7 @@ export function MapTable({
                 tags={m.tags}
                 folderId={m.folderId}
                 folders={canDeleteMap(m) ? (folders?.[m.projectId] ?? null) : null}
-                canEditTags={m.access !== "viewer"} className="justify-end" />
+                canEditTags={m.access !== "viewer"} withMeeting={!!m.meeting} className="justify-end" />
                 </td>
               </tr>
             );

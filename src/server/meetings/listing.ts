@@ -24,7 +24,8 @@ export type MeetingOnlyRow = {
 
 /**
  * Adds the 🎙 badge to the maps of meetings the user can see (project member, or admin: same rule as
- * getMeetingAccess) and returns the visible meetings whose map is not in `maps` as meeting-only rows.
+ * getMeetingAccess). A visible meeting whose map is missing, in the trash or not visible to the user (listMaps rules)
+ * becomes a meeting-only row (D1); one whose map is visible but filtered out of `maps` adds nothing.
  */
 export async function withMeetings(
   db: DB,

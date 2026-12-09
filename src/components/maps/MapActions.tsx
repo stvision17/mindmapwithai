@@ -20,6 +20,7 @@ export function MapActions({
   folderId = null,
   folders = null,
   canEditTags = false,
+  withMeeting = false,
 }: {
   mapId: string;
   isFavorite: boolean;
@@ -30,6 +31,8 @@ export function MapActions({
   /** Folders of the map's project when the viewer may move it; null hides the folder picker. */
   folders?: { id: string; name: string }[] | null;
   canEditTags?: boolean;
+  /** The map carries a 🎙 meeting: the confirm says it goes to the trash too. */
+  withMeeting?: boolean;
 }) {
   const router = useRouter();
   const [fav, setFav] = useState(isFavorite);
@@ -96,6 +99,11 @@ export function MapActions({
       {canDelete &&
         (confirming ? (
           <span className="flex items-center gap-1">
+            {withMeeting && (
+              <span data-testid="delete-with-meeting" className="max-w-32 text-xs text-muted-foreground">
+                회의도 함께 휴지통으로 가요
+              </span>
+            )}
             <button
               type="button"
               onClick={remove}
