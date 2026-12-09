@@ -244,3 +244,33 @@ test("the dashboard has no horizontal overflow with 새로 만들기 closed or o
     expect(box.x + box.width, `menu right at ${width}px`).toBeLessThanOrEqual(width);
   }
 });
+
+test("deleting a meeting's map sends both to the trash with 🎙 회의 포함; restore brings both back", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const title = unique("휴지통회의");
+  const id = await newMeeting(page, projectId, title);
+  await startRecording(page, id);
+  await endRecording(page);
+  const mapTitle = `회의: ${title}`;
+
+  await page.goto(`/projects/${projectId}`);
+  const card = page.getByTestId("map-card").filter({ hasText: mapTitle });
+  await card.getByRole("button", { name: "삭제" }).click();
+  await card.getByRole("button", { name: "정말 삭제" }).click();
+  await expect(page.getByTestId("map-card").filter({ hasText: mapTitle })).toHaveCount(0);
+  // the meeting went with it: no meeting-only row left behind
+  await expect(page.getByTestId("meeting-only-row").filter({ hasText: title })).toHaveCount(0);
+  expect((await page.request.get(`/api/meetings/${id}`)).status()).toBe(404);
+
+  await page.goto("/trash");
+  const item = page.getByTestId("trash-item").filter({ hasText: mapTitle });
+  await expect(item.getByTestId("trash-meeting")).toHaveText(/🎙 회의 포함/);
+  await item.getByRole("button", { name: "복구" }).click();
+  await expect(item).toHaveCount(0);
+
+  expect((await page.request.get(`/api/meetings/${id}`)).status()).toBe(200);
+  await page.goto(`/projects/${projectId}`);
+  const back = page.getByTestId("map-card").filter({ hasText: mapTitle });
+  await expect(back.getByTestId("meeting-badge")).toHaveAttribute("href", `/meetings/${id}`);
+});

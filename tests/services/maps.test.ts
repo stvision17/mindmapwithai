@@ -29,7 +29,7 @@ import { toOutline } from "@/lib/mindmap/outline";
 import { TEMPLATES } from "@/lib/mindmap/templates";
 import { createProjectFor, createUser } from "../helpers/fixtures";
 import { meetingFixture, newMeeting } from "../helpers/meetings";
-import { deleteMeeting } from "@/server/meetings/service";
+import { deleteMeeting, getMeetingAccess } from "@/server/meetings/service";
 import { withMeetings } from "@/server/meetings/listing";
 
 const removed = vi.hoisted(() => [] as string[]);
@@ -471,6 +471,73 @@ describe("a meeting's map in the trash (D4)", () => {
     await db.update(map).set({ projectId: other.id }).where(eq(map.id, mapId));
     await deleteMeeting(db, editor, id);
     expect((await mapRow(mapId)).deletedAt).toBeNull();
+    expect((await meetingRow(id)).deletedAt).not.toBeNull();
+  });
+
+  it("deleting a trashed map again keeps the stamps, and restore still brings the meeting back", async () => {
+    const { owner, editor, id, mapId } = await meetingWithMap();
+    const admin = await mk("adm", { role: "admin" });
+    // a double-submitted delete: one wins, the other is a no-op or NOT_FOUND
+    await Promise.all([softDeleteMap(db, editor.id, mapId), softDeleteMap(db, editor.id, mapId).catch(() => null)]);
+    const at = (await mapRow(mapId)).deletedAt;
+    expect((await meetingRow(id)).deletedAt).toEqual(at);
+    await new Promise((r) => setTimeout(r, 5));
+    await softDeleteMap(db, admin.id, mapId); // an admin still reaches a trashed map: no restamp
+    expect((await mapRow(mapId)).deletedAt).toEqual(at);
+    expect((await listTrash(db, editor.id)).find((x) => x.id === mapId)?.hasMeeting).toBe(true);
+    // another map editor restores it
+    await restoreMap(db, owner.id, mapId);
+    expect((await meetingRow(id)).deletedAt).toBeNull();
+  });
+
+  it("a second restore of the same delete finds nothing", async () => {
+    const { editor, id, mapId } = await meetingWithMap();
+    await softDeleteMap(db, editor.id, mapId);
+    const r = await Promise.allSettled([restoreMap(db, editor.id, mapId), restoreMap(db, editor.id, mapId)]);
+    expect(r.filter((x) => x.status === "fulfilled").length).toBeGreaterThanOrEqual(1);
+    for (const x of r) if (x.status === "rejected") expect(x.reason).toMatchObject({ code: "NOT_FOUND" });
+    expect((await mapRow(mapId)).deletedAt).toBeNull();
+    expect((await meetingRow(id)).deletedAt).toBeNull();
+  });
+
+  it("a map editor without meeting rights restores the meeting too, but still cannot read it", async () => {
+    const { owner, id, mapId } = await meetingWithMap();
+    const other = await createProjectFor(db, owner.id, "Q");
+    const outsider = await mk("out");
+    await addPM(other.id, outsider.id, "editor");
+    await db.update(map).set({ projectId: other.id }).where(eq(map.id, mapId));
+    await softDeleteMap(db, owner.id, mapId); // owner manages the meeting's project: carried
+    expect((await meetingRow(id)).deletedAt).not.toBeNull();
+    expect((await listTrash(db, outsider.id)).find((x) => x.id === mapId)?.hasMeeting).toBe(false);
+    await restoreMap(db, outsider.id, mapId);
+    expect((await meetingRow(id)).deletedAt).toBeNull();
+    const asOutsider = { id: outsider.id, username: outsider.username!, nickname: outsider.name, role: "user" as const, mustChangePassword: false, theme: "white" as const };
+    await expect(getMeetingAccess(db, asOutsider, id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("purging leaves a meeting deleted on its own to its own lifecycle", async () => {
+    const { owner, projectId, id, mapId } = await meetingWithMap();
+    const alone = await newMeeting(db, owner, projectId, { status: "done" });
+    await db.update(meeting).set({ mapId, deletedAt: new Date(Date.now() - 60_000) }).where(eq(meeting.id, alone));
+    await softDeleteMap(db, owner.id, mapId);
+    removed.length = 0;
+    await purgeMap(db, owner.id, mapId);
+    expect(removed).toEqual([id]);
+  });
+
+  it("a meeting of a project the purger cannot manage blocks the purge", async () => {
+    const { editor, id, mapId } = await meetingWithMap();
+    const q = await mk("q");
+    const other = await createProjectFor(db, q.id, "Q");
+    await addPM(other.id, editor.id, "editor");
+    await db.update(map).set({ projectId: other.id }).where(eq(map.id, mapId));
+    await softDeleteMap(db, editor.id, mapId); // editor manages both: carried
+    removed.length = 0;
+    await expect(purgeMap(db, q.id, mapId)).rejects.toMatchObject({
+      code: "CONFLICT", message: "다른 프로젝트 회의가 함께 있어 영구 삭제할 수 없어요",
+    });
+    expect(await mapRow(mapId)).toBeDefined();
+    expect(removed).toEqual([]);
     expect((await meetingRow(id)).deletedAt).not.toBeNull();
   });
 });
