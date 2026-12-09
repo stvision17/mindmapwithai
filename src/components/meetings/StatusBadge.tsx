@@ -12,7 +12,7 @@ export function StatusBadge({
   className,
 }: {
   status: MeetingStatus;
-  progress: number;
+  progress?: number;
   error?: string | null;
   source?: "live" | "upload";
   hasFinal?: boolean;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { filterMaps, parseFilters, tagsOf } from "@/lib/mapFilters";
+import { filterMaps, filterMeetingRows, parseFilters, tagsOf } from "@/lib/mapFilters";
 
 const mk = (tags: string[], isFavorite = false, folderId: string | null = null) => ({ tags, isFavorite, folderId });
 
@@ -16,5 +16,16 @@ describe("map filters", () => {
     expect(tagsOf(maps)).toEqual(["기획", "급함"]);
     expect(parseFilters({ tag: " a ", fav: "1", folder: ["x"] })).toEqual({ tag: "a", fav: true, folder: "x" });
     expect(parseFilters({})).toEqual({ tag: undefined, fav: false, folder: undefined });
+  });
+});
+
+describe("filterMeetingRows", () => {
+  const rows = [{ title: "주간 회의" }, { title: "Design Review" }];
+  it("keeps all rows without filters and matches a search on the title", () => {
+    expect(filterMeetingRows(rows, {})).toEqual(rows);
+    expect(filterMeetingRows(rows, {}, " design ")).toEqual([{ title: "Design Review" }]);
+  });
+  it("hides them under a tag, favorite or folder filter", () => {
+    for (const f of [{ tag: "x" }, { fav: true }, { folder: "none" }]) expect(filterMeetingRows(rows, f)).toEqual([]);
   });
 });

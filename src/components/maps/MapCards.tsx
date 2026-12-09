@@ -8,15 +8,31 @@ import type { MapListItem } from "@/server/services/maps";
 import { TEMPLATES, type TemplateKey } from "@/lib/mindmap/templates";
 import { MapGlyph } from "./MapRow";
 import { MapActions } from "./MapActions";
+import { MeetingOnlyRows } from "./MeetingOnlyRows";
+import { mergeMeetingRows } from "@/lib/mapViews";
+import type { MeetingOnlyRow } from "@/server/meetings/listing";
+import { MeetingBadge, mapHref } from "@/components/meetings/MeetingBadge";
 
 function templateLabel(key: string | null): string | null {
   return key && Object.prototype.hasOwnProperty.call(TEMPLATES, key) ? TEMPLATES[key as TemplateKey].label : null;
 }
 
-export function MapCards({ maps, showProject = true, folders }: { maps: MapListItem[]; showProject?: boolean; folders?: FolderMap }) {
+export function MapCards({
+  maps,
+  showProject = true,
+  folders,
+  meetingOnly = [],
+}: {
+  maps: MapListItem[];
+  showProject?: boolean;
+  folders?: FolderMap;
+  meetingOnly?: MeetingOnlyRow[];
+}) {
   return (
     <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-      {maps.map((m) => {
+      {mergeMeetingRows(maps, meetingOnly).map((x) => {
+        if ("meeting" in x) return <MeetingOnlyRows key={x.meeting.id} rows={[x.meeting]} view="cards" showProject={showProject} />;
+        const m = x.map;
         const hue = `var(--branch-${branchFor(m.projectId)})`;
         const tpl = templateLabel(m.templateKey);
         return (
@@ -30,7 +46,7 @@ export function MapCards({ maps, showProject = true, folders }: { maps: MapListI
               <MapGlyph seed={m.projectId} />
               <div className="min-w-0 flex-1 pr-24">
                 {/* The title link stretches over the whole card; actions sit above it. */}
-                <Link href={`/maps/${m.id}`} className="line-clamp-2 font-semibold outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-3 focus-visible:after:ring-ring/35 focus-visible:after:rounded-xl">
+                <Link href={mapHref(m)} className="line-clamp-2 font-semibold outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-3 focus-visible:after:ring-ring/35 focus-visible:after:rounded-xl">
                   {m.title}
                 </Link>
                 <p className="mt-0.5 flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -42,6 +58,7 @@ export function MapCards({ maps, showProject = true, folders }: { maps: MapListI
                     </span>
                   )}
                 </p>
+                {m.meeting && <MeetingBadge m={m.meeting} className="mt-1.5" />}
               </div>
             </div>
             <MapActions

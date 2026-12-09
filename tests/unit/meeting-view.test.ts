@@ -60,6 +60,8 @@ describe("status copy", () => {
     expect(statusLabel({ status: "queued", progress: 0 })).toBe("대기 중");
     expect(statusLabel({ status: "queued", progress: 0, error: STT_DOWN_MESSAGE })).toBe("대기 중 — 음성 인식 PC가 꺼져 있어요");
     expect(statusLabel({ status: "transcribing", progress: 42.4 })).toBe("받아쓰는 중 42%");
+    // list badges have no live progress: no invented 0%
+    expect(statusLabel({ status: "transcribing" })).toBe("받아쓰는 중");
     expect(statusLabel({ status: "diarizing", progress: 0 })).toBe("화자 나누는 중");
     expect(statusLabel({ status: "reporting", progress: 0 })).toBe("보고서 작성 중");
     expect(statusLabel({ status: "done", progress: 100 })).toBe("완료");

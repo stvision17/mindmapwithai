@@ -57,7 +57,8 @@ export function mergeStatus(prev: LiveStatus, e: StatusEvent): LiveStatus {
 }
 
 /** The status copy (Global Constraints), for a meeting that is not recording right now. */
-export function statusLabel(s: Pick<LiveStatus, "status" | "progress" | "error">, source: "live" | "upload" = "live"): string {
+/** Without `progress` (list badges: no live progress) 받아쓰는 중 shows no percent. */
+export function statusLabel(s: Pick<LiveStatus, "status" | "error"> & { progress?: number }, source: "live" | "upload" = "live"): string {
   switch (s.status) {
     case "ready":
       return source === "upload" ? "파일을 올려 주세요" : "녹음 전";
@@ -68,7 +69,7 @@ export function statusLabel(s: Pick<LiveStatus, "status" | "progress" | "error">
     case "queued":
       return s.error === STT_DOWN_TEXT ? `대기 중 — ${STT_DOWN_TEXT}` : "대기 중";
     case "transcribing":
-      return `받아쓰는 중 ${Math.max(0, Math.min(100, Math.round(s.progress)))}%`;
+      return s.progress === undefined ? "받아쓰는 중" : `받아쓰는 중 ${Math.max(0, Math.min(100, Math.round(s.progress)))}%`;
     case "diarizing":
       return "화자 나누는 중";
     case "reporting":

@@ -8,12 +8,15 @@ import { listMaps } from "@/server/services/maps";
 import { getCalendarEntries } from "@/server/services/schedule";
 import { listMeetingsForCalendar } from "@/server/meetings/service";
 import { meetingsEnabled } from "@/server/meetings/flag";
+import { withMeetings } from "@/server/meetings/listing";
+import { mergeMeetingRows } from "@/lib/mapViews";
 import { monthGrid, parseMonth } from "@/lib/calendar";
 import { buttonVariants } from "@/components/ui/button";
 import { Panel } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty";
 import { ProjectCard, projectCards } from "@/components/projects/ProjectCard";
 import { MapRow } from "@/components/maps/MapRow";
+import { MeetingOnlyRows } from "@/components/maps/MeetingOnlyRows";
 import { ScheduleCalendar } from "@/components/schedule/ScheduleCalendar";
 import { ProjectFilter } from "@/components/dashboard/ProjectFilter";
 
@@ -40,13 +43,19 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   ]);
   // Admins see every map through listMaps; the dashboard is about "my" work.
   const mine = new Set(projects.map((p) => p.id));
-  const myMaps = maps.filter((m) => mine.has(m.projectId) || m.sharedWithMe);
+  // 🎙 on meeting maps; meetings with no visible map become rows of their own (in my projects only)
+  const listed = await withMeetings(db, me.id, maps.filter((m) => mine.has(m.projectId) || m.sharedWithMe), { projectId: projectFilter || undefined });
+  const myMaps = listed.maps;
+  const meetingOnly = listed.meetingOnly.filter((r) => mine.has(r.projectId));
   // listProjectsForUser: personal first, then most recently edited or opened
   const personal = projects.find((p) => p.isPersonal);
   const cards = projectCards(projects.filter((p) => !p.isPersonal), myMaps).slice(0, 4);
-  // Favorites first, then the rest; each by last edit or my last open (listMaps order).
+  // Favorites first, then the rest (meeting-only rows slotted in); each by last edit or my last open (listMaps order).
   const shown = projectFilter ? myMaps.filter((m) => m.projectId === projectFilter) : myMaps;
-  const recent = [...shown.filter((m) => m.isFavorite), ...shown.filter((m) => !m.isFavorite)].slice(0, 30);
+  const recent = [
+    ...shown.filter((m) => m.isFavorite).map((map) => ({ map })),
+    ...mergeMeetingRows(shown.filter((m) => !m.isFavorite), meetingOnly),
+  ].slice(0, 30);
   const monthHref = (mo: string | null) => {
     const p = new URLSearchParams();
     if (q) p.set("q", q);
@@ -133,9 +142,9 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
             className="-mx-2 divide-y divide-border/70 max-lg:[&>li:nth-child(n+9)]:hidden lg:grid lg:h-full lg:auto-rows-[0] lg:[&>li]:overflow-hidden lg:grid-rows-[repeat(auto-fill,4.25rem)] lg:overflow-hidden"
             data-testid="recent-maps"
           >
-            {recent.map((m) => (
-              <MapRow key={m.id} m={m} />
-            ))}
+            {recent.map((x) =>
+              "map" in x ? <MapRow key={x.map.id} m={x.map} /> : <MeetingOnlyRows key={x.meeting.id} rows={[x.meeting]} view="rows" />,
+            )}
           </ul>
         ) : (
           <EmptyState Icon={MapIcon} title="아직 맵이 없어요">

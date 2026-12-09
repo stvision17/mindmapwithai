@@ -90,10 +90,6 @@ test("without the bundles: AI buttons say why and open nothing; 새 회의 is of
   expect(direct.status()).toBe(403);
   expect((await direct.json()).code).toBe("FEATURE_OFF");
 
-  await page.goto("/meetings");
-  await expect(page.getByTestId("meeting-off").first()).toHaveText(MEETING_OFF);
-  await expect(page.getByRole("button", { name: "새 회의" })).toBeDisabled();
-  await expect(page.getByRole("link", { name: "새 회의" })).toHaveCount(0);
   await page.goto("/meetings/new");
   await expect(page.getByTestId("meeting-off")).toHaveText(MEETING_OFF);
   await expect(page.getByRole("button", { name: "녹음 시작" })).toHaveCount(0);

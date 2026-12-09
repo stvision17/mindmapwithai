@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import type { ActivityItem } from "@/lib/calendar";
 import { viewHref, type FolderMap, type MapView } from "@/lib/mapViews";
 import type { MapListItem } from "@/server/services/maps";
+import type { MeetingOnlyRow } from "@/server/meetings/listing";
 import { EmptyState } from "@/components/ui/empty";
 import { MapCards } from "./MapCards";
 import { MapTable } from "./MapTable";
@@ -59,6 +60,7 @@ export function MapListView({
   emptyTitle = "아직 맵이 없어요",
   emptyHint,
   folders,
+  meetingOnly = [],
 }: {
   view: MapView;
   maps: MapListItem[];
@@ -70,19 +72,21 @@ export function MapListView({
   emptyTitle?: string;
   emptyHint?: string;
   folders?: FolderMap;
+  /** 🎙 rows of meetings with no visible map; the calendar ignores them. */
+  meetingOnly?: MeetingOnlyRow[];
 }) {
   return (
     <div data-testid="map-view" data-view={view}>
       {view === "calendar" ? (
         <MapCalendar month={month} activity={activity} hrefFor={(mo) => viewHref(basePath, { view: "calendar", month: mo ?? undefined, extra })} />
-      ) : maps.length === 0 ? (
+      ) : maps.length + meetingOnly.length === 0 ? (
         <EmptyState Icon={MapIcon} title={emptyTitle} className="rounded-xl border border-dashed border-border bg-card py-12">
           {emptyHint}
         </EmptyState>
       ) : view === "list" ? (
-        <MapTable maps={maps} showProject={showProject} folders={folders} />
+        <MapTable maps={maps} showProject={showProject} folders={folders} meetingOnly={meetingOnly} />
       ) : (
-        <MapCards maps={maps} showProject={showProject} folders={folders} />
+        <MapCards maps={maps} showProject={showProject} folders={folders} meetingOnly={meetingOnly} />
       )}
     </div>
   );

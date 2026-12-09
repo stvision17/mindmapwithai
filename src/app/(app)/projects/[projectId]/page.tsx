@@ -11,11 +11,13 @@ import { canCreateMapInProject } from "@/server/authz/permissions";
 import { buttonVariants } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { MapFilterBar } from "@/components/maps/MapFilterBar";
-import { filterMaps, parseFilters, tagsOf } from "@/lib/mapFilters";
+import { filterMaps, filterMeetingRows, parseFilters, tagsOf } from "@/lib/mapFilters";
 import { MapListView, ViewSwitch } from "@/components/maps/MapListView";
 import { NewMapDialog } from "@/components/maps/NewMapDialog";
 import { ROLE_LABEL } from "@/lib/format";
 import { meetingsEnabled } from "@/server/meetings/flag";
+import { pendingUploadMeetings, withMeetings } from "@/server/meetings/listing";
+import { PendingUploads } from "@/components/meetings/PendingUploads";
 
 export const dynamic = "force-dynamic";
 
@@ -31,7 +33,13 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const sp = await searchParams;
   const [everything, folders] = await Promise.all([listMaps(db, me.id, { projectId, sort: "updated" }), listFolders(db, me.id, projectId)]);
   const filters = parseFilters(sp);
-  const maps = filterMaps(everything, filters);
+  // 🎙 on meeting maps; this project's meetings with no visible map are rows of their own
+  const [listed, pending] = await Promise.all([
+    withMeetings(db, me.id, filterMaps(everything, filters), { projectId }),
+    pendingUploadMeetings(getRuntime(), me, [projectId]),
+  ]);
+  const maps = listed.maps;
+  const meetingOnly = filterMeetingRows(listed.meetingOnly, filters);
   const { view, month, activity } = await loadViewData(db, me.id, sp, new Set(maps.map((m) => m.id)));
   const extra = { tag: filters.tag, fav: filters.fav ? "1" : undefined, folder: filters.folder };
   const basePath = `/projects/${p.id}`;
@@ -62,6 +70,8 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         </div>
       </header>
 
+      {meetingsEnabled() && <PendingUploads meetings={pending} />}
+
       {role && (
         <nav aria-label="프로젝트 화면" className="inline-flex rounded-control border border-input bg-card p-0.5">
           <span
@@ -76,19 +86,11 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
           >
             일정
           </Link>
-          {meetingsEnabled() && (
-            <Link
-              href={`/meetings?project=${p.id}`}
-              className="inline-flex h-10 min-w-20 items-center justify-center rounded-[calc(var(--control-radius)-2px)] px-3 text-sm font-semibold text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:h-11"
-            >
-              회의
-            </Link>
-          )}
         </nav>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">{everything.length ? `맵 ${maps.length}개 · 최근에 고치거나 연 순서` : "맵이 아직 없어요"}</p>
+        <p className="text-sm text-muted-foreground">{everything.length || meetingOnly.length ? `맵 ${maps.length + meetingOnly.length}개 · 최근에 고치거나 연 순서` : "맵이 아직 없어요"}</p>
         <ViewSwitch view={view} basePath={basePath} month={month} extra={extra} />
       </div>
 
@@ -105,6 +107,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
       <MapListView
         view={view}
         maps={maps}
+        meetingOnly={meetingOnly}
         activity={activity}
         month={month}
         basePath={basePath}

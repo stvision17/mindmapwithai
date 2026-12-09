@@ -6,9 +6,23 @@ import type { FolderMap } from "@/lib/mapViews";
 import type { MapListItem } from "@/server/services/maps";
 import { MapGlyph } from "./MapRow";
 import { MapActions } from "./MapActions";
+import { MeetingOnlyRows } from "./MeetingOnlyRows";
+import { mergeMeetingRows } from "@/lib/mapViews";
+import type { MeetingOnlyRow } from "@/server/meetings/listing";
+import { MeetingBadge, mapHref } from "@/components/meetings/MeetingBadge";
 
 /** Date-sorted list (rows arrive sorted by last update, newest first). */
-export function MapTable({ maps, showProject = true, folders }: { maps: MapListItem[]; showProject?: boolean; folders?: FolderMap }) {
+export function MapTable({
+  maps,
+  showProject = true,
+  folders,
+  meetingOnly = [],
+}: {
+  maps: MapListItem[];
+  showProject?: boolean;
+  folders?: FolderMap;
+  meetingOnly?: MeetingOnlyRow[];
+}) {
   return (
     <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-card">
       <table className="w-full min-w-[34rem] border-collapse text-left">
@@ -30,13 +44,16 @@ export function MapTable({ maps, showProject = true, folders }: { maps: MapListI
           </tr>
         </thead>
         <tbody className="divide-y divide-border/70">
-          {maps.map((m) => (
+          {mergeMeetingRows(maps, meetingOnly).map((x) => {
+            if ("meeting" in x) return <MeetingOnlyRows key={x.meeting.id} rows={[x.meeting]} view="table" showProject={showProject} />;
+            const m = x.map;
+            return (
             <tr key={m.id} data-testid="map-table-row" className="transition-colors duration-150 hover:bg-accent/60">
               <td className="px-4 py-2">
                 <div className="flex min-w-0 items-center gap-3">
                   <MapGlyph seed={m.projectId} />
                   <div className="min-w-0">
-                    <Link href={`/maps/${m.id}`} className="inline-flex min-h-11 max-w-full items-center truncate font-medium hover:underline">
+                    <Link href={mapHref(m)} className="inline-flex min-h-11 max-w-full items-center truncate font-medium hover:underline">
                       <span className="truncate">{m.title}</span>
                     </Link>
                     <p className="-mt-1.5 flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -53,6 +70,7 @@ export function MapTable({ maps, showProject = true, folders }: { maps: MapListI
                         </span>
                       ))}
                     </p>
+                    {m.meeting && <MeetingBadge m={m.meeting} className="mb-1" />}
                   </div>
                 </div>
               </td>
@@ -66,7 +84,8 @@ export function MapTable({ maps, showProject = true, folders }: { maps: MapListI
               canEditTags={m.access !== "viewer"} className="justify-end" />
               </td>
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
     </div>

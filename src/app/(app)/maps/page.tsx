@@ -6,7 +6,10 @@ import { listProjectsForUser } from "@/server/services/projects";
 import { listMaps } from "@/server/services/maps";
 import { loadViewData } from "@/server/mapViewData";
 import { MapFilterBar } from "@/components/maps/MapFilterBar";
-import { filterMaps, parseFilters, tagsOf } from "@/lib/mapFilters";
+import { filterMaps, filterMeetingRows, parseFilters, tagsOf } from "@/lib/mapFilters";
+import { pendingUploadMeetings, withMeetings } from "@/server/meetings/listing";
+import { PendingUploads } from "@/components/meetings/PendingUploads";
+import { meetingsEnabled } from "@/server/meetings/flag";
 import { MapListView, ViewSwitch } from "@/components/maps/MapListView";
 import { MapCards } from "@/components/maps/MapCards";
 import { MapTable } from "@/components/maps/MapTable";
@@ -28,14 +31,18 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
     listProjectsForUser(db, me.id),
     listMaps(db, me.id, { sort: "updated", query: query || undefined }),
   ]);
-  const all = filterMaps(everything, filters);
   const mine = new Set(projects.map((p) => p.id));
+  // 🎙 on meeting maps; meetings with no visible map are rows of their own (in my projects only)
+  const listed = await withMeetings(db, me.id, filterMaps(everything, filters));
+  const all = listed.maps;
+  const meetingOnly = filterMeetingRows(listed.meetingOnly.filter((r) => mine.has(r.projectId)), filters, query);
   // Admins can see every map; this page is about "my" work plus what was shared with me.
   const own = all.filter((m) => !m.sharedWithMe && mine.has(m.projectId));
   const shared = all.filter((m) => m.sharedWithMe);
   const creatable = projects.filter((p) => me.role === "admin" || p.myRole !== "viewer");
   const { view, month, activity } = await loadViewData(db, me.id, sp, new Set(all.map((m) => m.id)));
   const extra = { query: query || undefined, tag: filters.tag, fav: filters.fav ? "1" : undefined };
+  const pending = await pendingUploadMeetings(getRuntime(), me, projects.map((p) => p.id));
 
   return (
     <div className="space-y-6">
@@ -48,6 +55,8 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
           <NewMapDialog projects={creatable.map((p) => ({ id: p.id, name: p.name, isPersonal: p.isPersonal }))} defaultProjectId={creatable[0].id} />
         )}
       </header>
+
+      {meetingsEnabled() && <PendingUploads meetings={pending} />}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <form action="/maps" role="search" className="relative min-w-0 flex-1 sm:max-w-sm">
@@ -68,6 +77,7 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
         <MapListView
           view={view}
           maps={own}
+          meetingOnly={meetingOnly}
           activity={activity}
           month={month}
           basePath="/maps"
