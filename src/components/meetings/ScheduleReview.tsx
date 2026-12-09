@@ -146,7 +146,7 @@ export function ScheduleReview<D>({
               )}
               {c.state === "approved" && (
                 <div className="flex items-center gap-3 text-sm">
-                  <Link href="/schedule" className="text-primary underline underline-offset-2">
+                  <Link href="/?view=table" className="text-primary underline underline-offset-2">
                     일정 보기
                   </Link>
                   {canEdit && (

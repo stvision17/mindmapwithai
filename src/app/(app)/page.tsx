@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { headers } from "next/headers";
-import { CalendarDays, FolderPlus, Map as MapIcon, Plus, SearchX, Table2, User } from "lucide-react";
+import { CalendarDays, FolderPlus, Map as MapIcon, SearchX, Table2, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
@@ -19,7 +19,7 @@ import { ProjectCard, projectCards } from "@/components/projects/ProjectCard";
 import { MapRow } from "@/components/maps/MapRow";
 import { MeetingOnlyRows } from "@/components/maps/MeetingOnlyRows";
 import { ScheduleCalendar } from "@/components/schedule/ScheduleCalendar";
-import { ScheduleTable, type TableProject } from "@/components/schedule/ScheduleTable";
+import { AddScheduleLink, ScheduleTable, type TableProject } from "@/components/schedule/ScheduleTable";
 import { ProjectFilter } from "@/components/dashboard/ProjectFilter";
 import { NewItemMenu } from "@/components/maps/NewItemMenu";
 import { featureOffMessage } from "@/lib/features";
@@ -27,7 +27,6 @@ import { getFeatures } from "@/server/authz/features";
 
 export const dynamic = "force-dynamic";
 
-const UUID = /^[0-9a-f-]{36}$/i;
 const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
 
 export default async function DashboardPage({ searchParams }: PageProps<"/">) {
@@ -37,16 +36,16 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
   const q = first(sp.q)?.trim() ?? "";
   const rawMonth = first(sp.month);
   const rawProject = first(sp.project);
-  // the filter reaches uuid columns: drop anything that isn't one
-  const projectFilter = rawProject && UUID.test(rawProject) ? rawProject : "";
   const view = first(sp.view) === "table" ? "table" : "calendar";
   const showMaps = first(sp.maps) !== "0";
   const month = parseMonth(rawMonth);
   const { from, to } = monthGrid(month);
+  const projects = await listProjectsForUser(db, me.id);
+  // only one of my projects filters (unknown, malformed or someone else's id = all), even for admins
+  const projectFilter = rawProject && projects.some((p) => p.id === rawProject) ? rawProject : "";
   const projectId = projectFilter || undefined;
 
-  const [projects, maps, found, entries, meetings, items] = await Promise.all([
-    listProjectsForUser(db, me.id),
+  const [maps, found, entries, meetings, items] = await Promise.all([
     listMaps(db, me.id, { sort: "updated" }),
     // search results get the 🎙 badge (and D3's row target) too; meeting-only rows are not searched here
     q ? listMaps(db, me.id, { sort: "updated", query: q }).then(async (f) => (await withMeetings(db, me.id, f)).maps) : Promise.resolve(null),
@@ -86,7 +85,8 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
     canEdit: p.myRole === "owner" || p.myRole === "editor",
     maps: maps.filter((m) => m.projectId === p.id).map((m) => ({ id: m.id, title: m.title })),
   }));
-  const canAddSchedule = tableProjects.some((p) => p.canEdit);
+  // a picked project I only view: no create at all (it would land in another project, out of sight)
+  const canAddSchedule = projectId ? !!tableProjects.find((p) => p.id === projectId)?.canEdit : tableProjects.some((p) => p.canEdit);
   const tab = (active: boolean) =>
     cn(
       "inline-flex h-10 min-w-16 items-center justify-center gap-1.5 rounded-[calc(var(--control-radius)-2px)] px-3 text-sm font-semibold transition-colors duration-150 pointer-coarse:h-11",
@@ -105,11 +105,8 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
         </Link>
       </nav>
       {canAddSchedule && (
-        // the table's own add form is the create control; this brings it into view
-        <Link href={`${homeHref({ view: "table" })}#schedule-add`} className={buttonVariants()}>
-          <Plus aria-hidden />
-          일정
-        </Link>
+        // the table's own add form is the create control; this focuses its title box
+        <AddScheduleLink href={`${homeHref({ view: "table" })}#schedule-add`} className={buttonVariants()} />
       )}
     </>
   );
@@ -184,6 +181,9 @@ export default async function DashboardPage({ searchParams }: PageProps<"/">) {
           <section aria-label="일정" className="space-y-2 lg:min-h-0 lg:flex-1 lg:overflow-y-auto" data-testid="dash-table">
             <div className="flex flex-wrap items-center justify-between gap-2">{scheduleBar}</div>
             <ScheduleTable
+              // the add form seeds its project once: a new pick starts a fresh one
+              key={projectId ?? "all"}
+              canAdd={canAddSchedule}
               defaultProjectId={projectId}
               projects={tableProjects}
               items={items.map((i) => ({

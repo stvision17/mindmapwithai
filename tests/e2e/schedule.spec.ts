@@ -53,7 +53,7 @@ test("add item in 관리표 and see it on calendar", async ({ page }) => {
   // the calendar is the home's default view
   await page.waitForURL((u) => !u.searchParams.has("view"));
   const cell = page.locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
-  await expect(cell.getByTestId("schedule-entry").filter({ hasText: title })).toBeVisible();
+  await expect(cell.getByTestId("schedule-entry").filter({ hasText: title }).filter({ visible: true })).toBeVisible();
 });
 
 test("inline status change persists", async ({ page }) => {
@@ -82,7 +82,7 @@ test("맵 기록 보기 toggle hides map entries", async ({ page }) => {
   await page.goto(`/?project=${projectId}`);
   const sw = page.getByRole("switch", { name: "맵 기록 보기" });
   await expect(sw).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByTestId("calendar-entry").filter({ hasText: m.title })).toBeVisible();
+  await expect(page.getByTestId("calendar-entry").filter({ hasText: m.title }).filter({ visible: true })).toBeVisible();
   await sw.click();
   await page.waitForURL(/maps=0/);
   await expect(page.getByRole("switch", { name: "맵 기록 보기" })).toHaveAttribute("aria-checked", "false");
@@ -117,6 +117,11 @@ test("home 표 view adds an item with + 일정 and shows it", async ({ page }) =
   await page.getByRole("region", { name: "일정" }).getByRole("link", { name: "일정", exact: true }).click();
   await page.waitForURL(/view=table/);
   const form = page.getByRole("form", { name: "일정 추가" });
+  // 「+ 일정」 puts the cursor in the title box, from the calendar and again on the table
+  await expect(form.getByLabel("새 일정 제목")).toBeFocused();
+  await form.getByLabel("새 일정 제목").blur();
+  await page.getByRole("region", { name: "일정" }).getByRole("link", { name: "일정", exact: true }).click();
+  await expect(form.getByLabel("새 일정 제목")).toBeFocused();
   await form.getByLabel("새 일정 제목").fill(title);
   await form.getByRole("button", { name: "일정 추가" }).click();
   await expect(page.getByTestId("schedule-row").filter({ has: page.locator(`input[value="${title}"]`) })).toHaveCount(1);
@@ -124,7 +129,7 @@ test("home 표 view adds an item with + 일정 and shows it", async ({ page }) =
   await page.waitForURL((u) => !u.searchParams.has("view"));
   expect(new URL(page.url()).searchParams.get("project")).toBe(projectId);
   const cell = page.getByTestId("dash-calendar").locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
-  await expect(cell.getByTestId("schedule-entry").filter({ hasText: title })).toBeVisible();
+  await expect(cell.getByTestId("schedule-entry").filter({ hasText: title }).filter({ visible: true })).toBeVisible();
 });
 
 test("the project picker filters the calendar and the recent maps together", async ({ page }) => {
@@ -139,7 +144,7 @@ test("the project picker filters the calendar and the recent maps together", asy
   await page.getByTestId("recent-project").selectOption(a);
   await expect(page).toHaveURL(new RegExp(`project=${a}`));
   const today = page.getByTestId("dash-calendar").locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
-  await expect(today.getByTestId("schedule-entry").filter({ hasText: ia })).toBeVisible();
+  await expect(today.getByTestId("schedule-entry").filter({ hasText: ia }).filter({ visible: true })).toBeVisible();
   await expect(today.getByText(ib)).toHaveCount(0);
   await expect(page.getByTestId("recent-maps")).toContainText(ma.title);
   await expect(page.getByTestId("recent-maps")).not.toContainText(mb.title);
@@ -149,6 +154,110 @@ test("the project picker filters the calendar and the recent maps together", asy
   await expect(page.getByTestId("schedule-row").filter({ has: page.locator(`input[value="${ia}"]`) })).toHaveCount(1);
   await expect(page.getByTestId("schedule-row").filter({ has: page.locator(`input[value="${ib}"]`) })).toHaveCount(0);
   await expect(page.getByTestId("recent-project")).toHaveValue(a);
+});
+
+test("an unknown, malformed or someone else's project means no filter", async ({ page, browser }) => {
+  await login(page, E2E_USERS.alice);
+  const mine = await newProject(page);
+  const title = unique("내것");
+  await addItem(page, mine, title);
+  const bob = await browser.newContext();
+  const bp = await bob.newPage();
+  await login(bp, E2E_USERS.bob);
+  const theirs = await newProject(bp);
+  await bob.close();
+  for (const project of ["not-a-uuid", "00000000-0000-4000-8000-000000000000", theirs]) {
+    await page.goto(`/?project=${encodeURIComponent(project)}&view=table`);
+    await expect(page.getByTestId("recent-project")).toHaveValue("");
+    await expect(page.getByTestId("schedule-row").filter({ has: page.locator(`input[value="${title}"]`) })).toHaveCount(1);
+  }
+});
+
+test("/schedule never redirects off the site, whatever the params", async ({ page, baseURL }) => {
+  await login(page, E2E_USERS.alice);
+  for (const qs of ["project=%2F%2Fevil.example", "view=%2F%2Fevil.example&month=https%3A%2F%2Fevil.example", "maps=%0D%0ALocation%3A%20https%3A%2F%2Fevil.example", "project=..%2F..%2Fadmin"]) {
+    await page.goto(`/schedule?${qs}`);
+    const u = new URL(page.url());
+    expect(u.origin).toBe(new URL(baseURL!).origin);
+    expect(u.pathname).toBe("/");
+  }
+});
+
+test("pick a project, then another: + 일정 adds to the one picked last", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const [a, b] = [await newProject(page), await newProject(page)];
+  const title = unique("둘째");
+  await page.goto(`/?view=table`);
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  await page.getByTestId("recent-project").selectOption(a);
+  await expect(page).toHaveURL(new RegExp(`project=${a}`));
+  await page.getByTestId("recent-project").selectOption(b);
+  await expect(page).toHaveURL(new RegExp(`project=${b}`));
+  const form = page.getByRole("form", { name: "일정 추가" });
+  await form.getByLabel("새 일정 제목").fill(title);
+  await form.getByRole("button", { name: "일정 추가" }).click();
+  await expect(page.getByTestId("schedule-row").filter({ has: page.locator(`input[value="${title}"]`) })).toHaveCount(1);
+  const inB = await (await page.request.get(`/api/schedule?projectId=${b}&from=2000-01-01&to=2999-12-31`)).json();
+  expect(inB.items.map((i: { title: string }) => i.title)).toContain(title);
+});
+
+test("calendar 🎙 meetings follow the project pick", async ({ page }) => {
+  await login(page, E2E_USERS.alice);
+  const [a, b] = [await newProject(page), await newProject(page)];
+  const meet = async (projectId: string, title: string) => {
+    const res = await page.request.post("/api/meetings", { data: { projectId, title, source: "live", attendees: [{ name: "김철수" }] } });
+    expect(res.status()).toBe(201);
+  };
+  const [ta, tb] = [unique("가회의"), unique("나회의")];
+  await meet(a, ta);
+  await meet(b, tb);
+  await page.goto(`/?project=${a}`);
+  const today = page.getByTestId("dash-calendar").locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
+  await expect(today.getByTestId("meeting-entry").filter({ hasText: ta }).first()).toBeAttached();
+  await expect(today.getByTestId("meeting-entry").filter({ hasText: tb })).toHaveCount(0);
+});
+
+test("wide calendar: a busy day's popover lists the whole day and stays inside the calendar", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "the popover is the wide-screen layout");
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  // 2030-03 has six weeks: 03-02 is top-right, 03-31 bottom-left, 04-06 bottom-right
+  const days = ["2030-03-02", "2030-03-31", "2030-04-06"];
+  for (const day of days) for (let i = 0; i < 6; i++) await addItem(page, projectId, `${day}-${i}`, day);
+  await page.goto(`/?project=${projectId}&month=2030-03`);
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  const calBox = (await page.getByTestId("dash-calendar").boundingBox())!;
+  const cell = (day: string) => page.getByTestId("dash-calendar").locator(`[data-testid="calendar-day"][data-day="${day}"]`);
+  for (const day of days) {
+    const more = cell(day).locator("summary:visible");
+    await expect(more).toContainText("+5개 더");
+    // one whole entry inline; nothing partly cut
+    const cb = (await cell(day).boundingBox())!;
+    for (const e of await cell(day).locator(":scope > div > [data-testid=schedule-entry]").all()) {
+      const b = await e.boundingBox();
+      if (b && b.x < cb.x + cb.width) expect(b.y + b.height).toBeLessThanOrEqual(cb.y + cb.height + 1);
+    }
+    await more.click();
+    const pop = cell(day).getByTestId("calendar-more-popover").filter({ visible: true });
+    await expect(pop.getByTestId("schedule-entry")).toHaveCount(6);
+    const p = (await pop.boundingBox())!;
+    expect(p.x).toBeGreaterThanOrEqual(calBox.x - 1);
+    expect(p.y).toBeGreaterThanOrEqual(calBox.y - 1);
+    expect(p.x + p.width).toBeLessThanOrEqual(calBox.x + calBox.width + 1);
+    expect(p.y + p.height).toBeLessThanOrEqual(calBox.y + calBox.height + 1);
+    expect(p.y + p.height).toBeLessThanOrEqual(900);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBeLessThanOrEqual(0);
+    // Esc closes and hands focus back
+    await page.keyboard.press("Escape");
+    await expect(pop).toHaveCount(0);
+    await expect(more).toBeFocused();
+  }
+  // one open at a time; a click outside closes it
+  await cell(days[0]).locator("summary:visible").click();
+  await cell(days[1]).locator("summary:visible").click();
+  await expect(page.getByTestId("calendar-more-popover").filter({ visible: true })).toHaveCount(1);
+  await page.getByRole("heading", { name: "최근 맵" }).click();
+  await expect(page.getByTestId("calendar-more-popover").filter({ visible: true })).toHaveCount(0);
 });
 
 test("dashboard shows upcoming item", async ({ page }) => {
@@ -172,17 +281,27 @@ test("viewers see the table read-only and cannot create", async ({ page, browser
   const bob = await browser.newContext();
   const bp = await bob.newPage();
   await login(bp, E2E_USERS.bob);
-  const denied = await bp.request.post("/api/schedule", { data: { projectId, title: "x", startDate: todayKst(), endDate: todayKst() } });
-  expect(denied.status()).toBe(403);
+  // not a member: nothing to read, nothing to add
+  const outsider = await bp.request.post("/api/schedule", { data: { projectId, title: "x", startDate: todayKst(), endDate: todayKst() } });
+  expect(outsider.status()).toBe(403);
   const list = await bp.request.get(`/api/schedule?projectId=${projectId}&from=2000-01-01&to=2999-12-31`);
   expect((await list.json()).items).toEqual([]);
-  // as a project viewer, the home table is read-only
-  await page.request.post("/api/invites/project", { data: { projectId, username: E2E_USERS.bob.username, role: "viewer" } });
+  // a project viewer: still can't add through the API
+  expect((await page.request.post("/api/invites/project", { data: { projectId, username: E2E_USERS.bob.username, role: "viewer" } })).ok()).toBeTruthy();
+  const denied = await bp.request.post("/api/schedule", { data: { projectId, title: "x", startDate: todayKst(), endDate: todayKst() } });
+  expect(denied.status()).toBe(403);
+  // ...and the home table is read-only, with no add form and no 「+ 일정」 for that project
   await bp.goto(`/?project=${projectId}&view=table`);
+  await expect(bp.locator("html[data-hydrated]")).toHaveCount(1);
   const row = bp.getByTestId("schedule-row").filter({ has: bp.locator(`input[value="${title}"]`) });
   await expect(row.getByLabel("제목")).toHaveAttribute("readonly", "");
   await expect(row.getByLabel("상태")).toBeDisabled();
   await expect(row.getByRole("button", { name: /일정 지우기/ })).toHaveCount(0);
+  await expect(bp.getByRole("form", { name: "일정 추가" })).toHaveCount(0);
+  await expect(bp.getByRole("region", { name: "일정" }).getByRole("link", { name: "일정", exact: true })).toHaveCount(0);
+  await bp.goto(`/?project=${projectId}`);
+  await expect(bp.getByTestId("dash-calendar")).toBeVisible();
+  await expect(bp.getByRole("region", { name: "일정" }).getByRole("link", { name: "일정", exact: true })).toHaveCount(0);
   await bob.close();
 });
 
@@ -229,20 +348,6 @@ test("dashboard: favorites lead the recent maps, and wide screens never scroll t
   expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
   const dir = process.env.DASH_SHOTS;
   if (dir) await page.screenshot({ path: `${dir}/dashboard-1440.png` });
-  // today holds 16 new maps: "+N개 더" sits wholly in its cell and opens over the grid, not clipped by it
-  const todayCell = page.getByTestId("dash-calendar").locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
-  const more = todayCell.locator("summary");
-  const cellBox = (await todayCell.boundingBox())!;
-  const moreBox = (await more.boundingBox())!;
-  expect(moreBox.y + moreBox.height).toBeLessThanOrEqual(cellBox.y + cellBox.height + 1);
-  await more.click();
-  const pop = todayCell.locator("details > div");
-  if (dir) await page.screenshot({ path: `${dir}/dashboard-1440-more.png` });
-  expect(await pop.evaluate((el) => {
-    const r = el.getBoundingClientRect();
-    return r.height > 40 && el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height - 6));
-  })).toBe(true);
-  await more.click();
   // the project dropdown narrows the list to that project
   await page.getByTestId("recent-project").selectOption(projectId);
   await expect(page).toHaveURL(new RegExp(`project=${projectId}`));
