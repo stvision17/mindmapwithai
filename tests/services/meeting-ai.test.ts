@@ -974,12 +974,14 @@ describe("meeting AI: the meeting map", () => {
     expect((await reportOf(id)).finalRuns).toBe(2);
   });
 
-  it("deleting a meeting keeps its map", async () => {
+  it("deleting a meeting sends its map to the trash with it (D4)", async () => {
     const id = await newMeeting({ status: "done" });
     const mapId = await withMap(id);
     await deleteMeeting(db, owner, id);
     const [row] = await db.select().from(map).where(eq(map.id, mapId));
-    expect(row.deletedAt).toBeNull();
+    const [m] = await db.select().from(meeting).where(eq(meeting.id, id));
+    expect(row.deletedAt).not.toBeNull();
+    expect(m.deletedAt).toEqual(row.deletedAt);
   });
 });
 

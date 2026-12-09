@@ -7,6 +7,7 @@ import { listTrash } from "@/server/services/maps";
 import { EmptyState } from "@/components/ui/empty";
 import { TrashList } from "@/components/maps/TrashList";
 import { relativeTime } from "@/lib/format";
+import { meetingsEnabled } from "@/server/meetings/flag";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "휴지통" };
@@ -15,6 +16,7 @@ export default async function TrashPage() {
   const me = await requireUser(await headers());
   const db = getRuntime().db;
   const [trashed, projects] = await Promise.all([listTrash(db, me.id), listProjectsForUser(db, me.id)]);
+  const meetingsOn = meetingsEnabled();
   const owned = new Set(projects.filter((p) => p.myRole === "owner").map((p) => p.id));
   const items = trashed.map((m) => ({
     id: m.id,
@@ -23,6 +25,7 @@ export default async function TrashPage() {
     projectName: m.projectName,
     deletedLabel: m.deletedAt ? relativeTime(m.deletedAt) : "",
     canPurge: me.role === "admin" || owned.has(m.projectId),
+    hasMeeting: meetingsOn && m.hasMeeting,
   }));
 
   return (

@@ -66,7 +66,9 @@ export function MapActions({
     const res = await fetch(`/api/maps/${mapId}`, { method: "DELETE" }).catch(() => null);
     if (!res?.ok) {
       setConfirming(false);
-      setError("삭제하지 못했어요. 권한을 확인해 주세요");
+      // CONFLICT says why (a recording meeting's map); others keep the generic text
+      const b = res?.status === 409 ? await res.json().catch(() => null) : null;
+      setError(b?.message ?? "삭제하지 못했어요. 권한을 확인해 주세요");
       return;
     }
     start(() => router.refresh());
