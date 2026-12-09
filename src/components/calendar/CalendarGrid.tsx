@@ -7,6 +7,8 @@ import { toKstDay } from "@/server/time";
 
 const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 const VISIBLE = 3;
+/** Fill mode: a week row is about a sixth of the panel, room for two entries and the "+N개 더" line. */
+const VISIBLE_FILL = 2;
 
 /**
  * Shared month grid (KST). Callers hand in the already-rendered entries per day
@@ -19,6 +21,7 @@ export function CalendarGrid({
   legend,
   toolbar,
   fill = false,
+  moreHref,
 }: {
   month: string;
   entriesByDay: ReadonlyMap<string, ReactNode[]>;
@@ -29,6 +32,8 @@ export function CalendarGrid({
   toolbar?: ReactNode;
   /** Fill the parent's height: the day grid scrolls inside, header and legend stay put. */
   fill?: boolean;
+  /** With fill: "+N개 더" links here instead of opening in place (the cell can't grow). */
+  moreHref?: string;
 }) {
   const grid = monthGrid(month);
   const today = toKstDay(new Date());
@@ -62,12 +67,17 @@ export function CalendarGrid({
         ))}
       </div>
 
-      <div className={cn(fill && "min-h-0 flex-1 overflow-y-auto")}>
-      <div className="grid grid-cols-7 border-t border-border">
+      <div className={cn(fill && "min-h-0 flex-1")}>
+      <div
+        className={cn("grid grid-cols-7 border-t border-border", fill && "h-full")}
+        // fill: the weeks share the height evenly (no scrolling); a busy day shows "+N개 더"
+        style={fill ? { gridTemplateRows: `repeat(${grid.days.length / 7}, minmax(0, 1fr))` } : undefined}
+      >
         {grid.days.map((d, i) => {
           const items = entriesByDay.get(d.day) ?? [];
-          const shown = items.slice(0, VISIBLE);
-          const rest = items.slice(VISIBLE);
+          const visible = fill ? VISIBLE_FILL : VISIBLE;
+          const shown = items.slice(0, visible);
+          const rest = items.slice(visible);
           const isToday = d.day === today;
           return (
             <div
@@ -77,6 +87,7 @@ export function CalendarGrid({
               data-today={isToday ? "true" : undefined}
               className={cn(
                 "min-h-24 min-w-0 space-y-0.5 border-border p-1 sm:min-h-28 sm:p-1.5",
+                fill && "lg:min-h-0 lg:overflow-hidden",
                 i % 7 !== 0 && "border-l",
                 i >= 7 && "border-t",
                 !d.inMonth && "bg-muted/50",
@@ -93,7 +104,14 @@ export function CalendarGrid({
                 </span>
               </p>
               {shown}
-              {rest.length > 0 && (
+              {rest.length > 0 && fill && moreHref ? (
+                <Link
+                  href={moreHref}
+                  className="flex min-h-7 items-center rounded-md px-1.5 text-xs font-medium text-primary hover:bg-accent pointer-coarse:min-h-11"
+                >
+                  +{rest.length}개 더
+                </Link>
+              ) : rest.length > 0 && (
                 <details className="group/more">
                   <summary className="flex min-h-7 cursor-pointer list-none items-center rounded-md px-1.5 text-xs font-medium text-primary hover:bg-accent pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
                     <span className="group-open/more:hidden">+{rest.length}개 더</span>

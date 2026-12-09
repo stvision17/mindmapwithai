@@ -91,7 +91,9 @@ test("dashboard shows upcoming item", async ({ page }) => {
   const title = unique("곧마감");
   await addItem(page, projectId, title, plusDays(-1), plusDays(3));
   await page.goto("/");
-  await expect(page.getByTestId("dash-calendar").getByText(title).first()).toBeVisible();
+  // alice's busy days may push it behind "+N개 더" (two entries per day on the dashboard)
+  const today = page.getByTestId("dash-calendar").locator(`[data-testid="calendar-day"][data-day="${todayKst()}"]`);
+  await expect(today).toContainText(new RegExp(`${title}|\\+\\d+개 더`));
 });
 
 test("viewers see the table read-only and cannot create", async ({ page, browser }) => {
@@ -130,6 +132,14 @@ test("dashboard: favorites lead the recent maps, and wide screens never scroll t
   await expect(page.getByTestId("dash-calendar").getByRole("region", { name: "달력" })).toBeVisible();
   // the page itself fits the 1440×900 viewport; panels scroll inside
   expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBeLessThanOrEqual(0);
+  // no greeting; the calendar shares its height (nothing scrolls inside it)
+  await expect(page.getByText(/안녕하세요/)).toHaveCount(0);
+  const cal = page.getByTestId("dash-calendar");
+  expect(await cal.evaluate((el) => [...el.querySelectorAll("*")].some((n) => n.scrollHeight > n.clientHeight + 1 && getComputedStyle(n).overflowY !== "visible" && getComputedStyle(n).overflowY !== "hidden"))).toBe(false);
+  // recent maps start level with the project strip
+  const top = async (id: string) => (await page.getByTestId(id).boundingBox())!.y;
+  expect(Math.abs((await page.getByRole("heading", { name: "최근 맵" }).boundingBox())!.y - (await page.getByRole("heading", { name: "프로젝트", exact: true }).boundingBox())!.y)).toBeLessThan(40);
+  expect(await top("dash-calendar")).toBeGreaterThan(await top("dash-project-row"));
   const dir = process.env.DASH_SHOTS;
   if (dir) await page.screenshot({ path: `${dir}/dashboard-1440.png` });
 });
