@@ -129,16 +129,17 @@ export function CalendarGrid({
                   {Number(d.day.slice(8))}
                 </span>
               </p>
-              {pop && (
-                <CalendarMore label={`+${items.length - 1}개 더`} className="hidden lg:block" popover={popoverAt(i, grid.days.length / 7)}>
-                  {items}
-                </CalendarMore>
-              )}
               {items.slice(0, visible).map((node, k) => (
                 <div key={k} className={cn(pop && k > 0 && "lg:hidden")}>
                   {node}
                 </div>
               ))}
+              {/* after the first entry: the entry is seen first and keeps its place in a short cell */}
+              {pop && (
+                <CalendarMore label={`+${items.length - 1}개 더`} className="hidden lg:block" popover={popoverAt(i, grid.days.length / 7)}>
+                  {items}
+                </CalendarMore>
+              )}
               {rest.length > 0 && (
                 <CalendarMore label={`+${rest.length}개 더`} className={cn(fill && "lg:hidden")}>
                   {rest}

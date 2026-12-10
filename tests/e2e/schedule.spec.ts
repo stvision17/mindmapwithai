@@ -221,6 +221,23 @@ test("calendar 🎙 meetings follow the project pick", async ({ page }) => {
   await expect(today.getByTestId("meeting-entry").filter({ hasText: tb })).toHaveCount(0);
 });
 
+test("wide calendar on a short screen: a busy day still shows its first entry", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "the popover is the wide-screen layout");
+  await page.setViewportSize({ width: 1440, height: 690 });
+  await login(page, E2E_USERS.alice);
+  const projectId = await newProject(page);
+  const day = "2030-03-12";
+  for (let i = 0; i < 6; i++) await addItem(page, projectId, `${day}-${i}`, day);
+  await page.goto(`/?project=${projectId}&month=2030-03`);
+  await expect(page.locator("html[data-hydrated]")).toHaveCount(1);
+  const cell = page.getByTestId("dash-calendar").locator(`[data-testid="calendar-day"][data-day="${day}"]`);
+  await expect(cell.locator("summary:visible")).toContainText("+5개 더");
+  const cb = (await cell.boundingBox())!;
+  const first = (await cell.locator(":scope > div > [data-testid=schedule-entry]").first().boundingBox())!;
+  expect(first.x + first.width).toBeLessThanOrEqual(cb.x + cb.width + 1); // not wrapped out of the cell
+  expect(first.y + first.height).toBeLessThanOrEqual(cb.y + cb.height + 1);
+});
+
 test("wide calendar: a busy day's popover lists the whole day and stays inside the calendar", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "the popover is the wide-screen layout");
   await login(page, E2E_USERS.alice);

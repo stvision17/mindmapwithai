@@ -96,6 +96,7 @@ export function MeetingView({
   projectName,
   me,
   canModerate,
+  trashable,
   uploadLimits,
 }: {
   initial: MeetingDetailDto;
@@ -104,6 +105,8 @@ export function MeetingView({
   projectName: string;
   me: { id: string; nickname: string; username: string };
   canModerate: boolean;
+  /** 지우기 sends the meeting to the trash with its map; else it is removed for good. */
+  trashable: boolean;
 }) {
   const id = initial.meeting.id;
   const [detail, setDetail] = useState(initial);
@@ -201,9 +204,12 @@ export function MeetingView({
     }
   }
 
-  /** 지우기: with a live map the user may delete, both go to the trash (the server decides); then the project page. */
+  /** 지우기: with a live map the user may delete, both go to the trash; otherwise gone for good. Then the project page. */
   async function remove() {
-    if (!window.confirm("회의를 지울까요? 회의 맵이 있으면 함께 휴지통으로 가요.")) return;
+    const ask = trashable
+      ? "회의를 지울까요? 회의 맵과 함께 휴지통으로 가요."
+      : "회의를 지울까요? 휴지통으로 가지 않고 녹음과 기록이 바로 지워져요. 되돌릴 수 없어요.";
+    if (!window.confirm(ask)) return;
     setRequestError(null);
     const res = await fetch(`/api/meetings/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => null);
     if (!res?.ok) {

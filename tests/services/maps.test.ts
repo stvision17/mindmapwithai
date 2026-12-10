@@ -29,7 +29,7 @@ import { toOutline } from "@/lib/mindmap/outline";
 import { TEMPLATES } from "@/lib/mindmap/templates";
 import { createProjectFor, createUser } from "../helpers/fixtures";
 import { meetingFixture, newMeeting } from "../helpers/meetings";
-import { deleteMeeting, getMeetingAccess } from "@/server/meetings/service";
+import { deleteMeeting, getMeetingAccess, trashableMapId } from "@/server/meetings/service";
 import { withMeetings } from "@/server/meetings/listing";
 
 const removed = vi.hoisted(() => [] as string[]);
@@ -468,6 +468,7 @@ describe("a meeting's map in the trash (D4)", () => {
 
   it("deleting from the meeting screen sends the map to trash", async () => {
     const { editor, id, mapId } = await meetingWithMap();
+    expect(await trashableMapId(db, editor, id)).toBe(mapId); // the page says: to the trash
     removed.length = 0;
     await deleteMeeting(db, editor, id);
     const at = (await mapRow(mapId)).deletedAt;
@@ -482,9 +483,20 @@ describe("a meeting's map in the trash (D4)", () => {
     const { owner, editor, id, mapId } = await meetingWithMap();
     const other = await createProjectFor(db, owner.id, "Q"); // editor is not a member here
     await db.update(map).set({ projectId: other.id }).where(eq(map.id, mapId));
+    expect(await trashableMapId(db, editor, id)).toBeNull(); // the page warns: gone for good
     await deleteMeeting(db, editor, id);
     expect((await mapRow(mapId)).deletedAt).toBeNull();
     expect((await meetingRow(id)).deletedAt).not.toBeNull();
+  });
+
+  it("a meeting that started recording after the check is not hidden", async () => {
+    const { editor, id, mapId } = await meetingWithMap();
+    await db.update(map).set({ deletedAt: new Date() }).where(eq(map.id, mapId)); // no restorable path
+    await db.update(meeting).set({ status: "recording" }).where(eq(meeting.id, id));
+    removed.length = 0;
+    await expect(deleteMeeting(db, editor, id)).rejects.toMatchObject({ code: "CONFLICT" });
+    expect((await meetingRow(id)).deletedAt).toBeNull();
+    expect(removed).toEqual([]);
   });
 
   it("deleting a trashed map again keeps the stamps, and restore still brings the meeting back", async () => {
