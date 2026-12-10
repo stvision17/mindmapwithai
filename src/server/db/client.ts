@@ -12,6 +12,8 @@ export type DB = PgDatabase<PgQueryResultHKT, typeof schema>;
  * whole process exits. The next query simply opens a fresh connection.
  */
 export function createPool(url: string): Pool {
+  // pg lets URL query params override `options` below, which would silently drop the UTC session
+  if (/[?&]options=/.test(url)) throw new Error("DATABASE_URL must not set `options`: the app sets TimeZone=UTC itself");
   // Columns are `timestamp` (no zone) read and written as UTC; the session zone must be UTC too, or
   // `defaultNow()`/`now()` store the server's local wall time (KST here: +9h, e.g. a 15:12 meeting lands on tomorrow).
   const pool = new Pool({ connectionString: url, options: "-c TimeZone=UTC" });

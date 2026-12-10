@@ -409,16 +409,27 @@ export async function updateMeeting(
   }
 }
 
+/** The live map id when 지우기 sends the meeting to the trash with it (a live map the user may delete); else null. */
+export async function trashableMapId(db: DB, u: SessionUser, meetingId: string): Promise<string | null> {
+  const row = await meetingMapRow(db, meetingId);
+  if (!row || row.deletedAt) return null;
+  const access = await getMapAccess(db, u.id, row.id);
+  return access && can(access, "deleteMap") ? row.id : null;
+}
+
 export async function deleteMeeting(db: DB, u: SessionUser, meetingId: string): Promise<void> {
   const m = await requireManage(db, u, meetingId);
   if (m.status === "recording") throw new AppError("CONFLICT", "녹음 중인 회의는 지울 수 없어요");
   // with a live map the user may delete, both go to the trash together (restorable)
-  const row = await meetingMapRow(db, meetingId);
-  if (row && !row.deletedAt) {
-    const access = await getMapAccess(db, u.id, row.id);
-    if (access && can(access, "deleteMap")) return softDeleteMap(db, u.id, row.id);
-  }
-  await db.update(meeting).set({ deletedAt: new Date() }).where(eq(meeting.id, meetingId));
+  const mapId = await trashableMapId(db, u, meetingId);
+  if (mapId) return softDeleteMap(db, u.id, mapId);
+  // no restorable path: hidden for good. Guarded so a recording that started after the check above is not cut off.
+  const hidden = await db
+    .update(meeting)
+    .set({ deletedAt: new Date() })
+    .where(and(eq(meeting.id, meetingId), isNull(meeting.deletedAt), sql`${meeting.status} <> 'recording'`))
+    .returning({ id: meeting.id });
+  if (!hidden.length) throw new AppError("CONFLICT", "녹음 중인 회의는 지울 수 없어요");
   // a file still held open (an STT job, ffmpeg) keeps the folder: the queue's maintenance sweep retries it
   await removeMeetingFiles(meetingId).catch((e) =>
     console.warn(`[meetings] ${meetingId} files not removed yet`, (e as Error).message),
