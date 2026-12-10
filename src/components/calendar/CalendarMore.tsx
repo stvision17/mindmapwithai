@@ -14,7 +14,7 @@ export function CalendarMore({
   popover,
   children,
 }: {
-  label: string;
+  label: ReactNode;
   className?: string;
   popover?: { className: string; style: CSSProperties };
   children: ReactNode;

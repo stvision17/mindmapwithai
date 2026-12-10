@@ -119,7 +119,7 @@ export function CalendarGrid({
                 !d.inMonth && "bg-muted/50",
               )}
             >
-              <p className="flex justify-end sm:justify-start">
+              <div className="flex items-center justify-end sm:justify-between">
                 <span
                   className={cn(
                     "grid min-w-6 place-items-center rounded-full px-1 text-xs tabular-nums",
@@ -128,18 +128,22 @@ export function CalendarGrid({
                 >
                   {Number(d.day.slice(8))}
                 </span>
-              </p>
+                {/* beside the day number: a short cell can't push it out, and the entry gets the row below */}
+                {pop && (
+                  <CalendarMore
+                    label={<>+{items.length - 1}<span className="sr-only">개 더</span></>}
+                    className="hidden lg:block"
+                    popover={popoverAt(i, grid.days.length / 7)}
+                  >
+                    {items}
+                  </CalendarMore>
+                )}
+              </div>
               {items.slice(0, visible).map((node, k) => (
                 <div key={k} className={cn(pop && k > 0 && "lg:hidden")}>
                   {node}
                 </div>
               ))}
-              {/* after the first entry: the entry is seen first and keeps its place in a short cell */}
-              {pop && (
-                <CalendarMore label={`+${items.length - 1}개 더`} className="hidden lg:block" popover={popoverAt(i, grid.days.length / 7)}>
-                  {items}
-                </CalendarMore>
-              )}
               {rest.length > 0 && (
                 <CalendarMore label={`+${rest.length}개 더`} className={cn(fill && "lg:hidden")}>
                   {rest}
