@@ -25,8 +25,8 @@ const STRIPE: Record<Side, string> = {
 const KNOB: Record<Side, string> = {
   right: "top-1/2 -right-[0.7rem] translate-x-1/2 -translate-y-1/2",
   left: "top-1/2 -left-[0.7rem] -translate-x-1/2 -translate-y-1/2",
-  bottom: "left-1/2 -bottom-[0.7rem] -translate-x-1/2 translate-y-1/2",
-  top: "left-1/2 -top-[0.7rem] -translate-x-1/2 -translate-y-1/2",
+  bottom: "left-1/2 bottom-0 -translate-x-1/2 translate-y-1/2",
+  top: "left-1/2 top-0 -translate-x-1/2 -translate-y-1/2",
 };
 
 function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
@@ -190,7 +190,7 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
           }}
           className={cn(
             "absolute z-10 grid h-[1.375rem] min-w-[1.375rem] cursor-pointer place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold text-foreground shadow-card",
-            "before:absolute before:-inset-3 before:content-['']",
+            "before:absolute before:-inset-2 before:content-['']",
             knob,
           )}
         >
@@ -219,7 +219,7 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
             e.stopPropagation();
             a.openComments(id);
           }}
-          className="absolute -top-2.5 -right-2 z-10 inline-flex h-[1.375rem] min-w-[1.375rem] cursor-pointer items-center justify-center gap-0.5 rounded-full border border-border bg-card px-1.5 text-[0.6875rem] font-bold text-foreground shadow-card before:absolute before:-inset-2.5 before:content-['']"
+          className="absolute -top-2.5 -right-2 z-10 inline-flex h-[1.375rem] min-w-[1.375rem] cursor-pointer items-center justify-center gap-0.5 rounded-full border border-border bg-card px-1.5 text-[0.6875rem] font-bold text-foreground shadow-card before:absolute before:-inset-2.5 before:bottom-0 before:content-['']"
         >
           <span aria-hidden>💬</span>
           <span>{comments}</span>

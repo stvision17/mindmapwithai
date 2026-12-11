@@ -564,3 +564,23 @@ test("arrows: ↑↓ stay on one level across branches, ←→ change level alon
   await on("가1");
   await expect(node(page, "가2")).toBeVisible();
 });
+
+test("조직도: the fold knob of a branch is not covered by the child below it", async ({ page }) => {
+  await login(page);
+  const title = unique("조직도손잡이");
+  const res = await page.request.post("/api/maps", { data: { title, templateKey: "blank" } });
+  const mapId = (await res.json()).map.id as string;
+  await writeMapDoc(mapId, [`- ${title}`, "  - 가", "    - 가1", "      - 가11", "    - 가2"].join("\n"), { layout: "org" });
+  await page.goto(`/maps/${mapId}`);
+  await expect(page.getByTestId("collab-status")).toHaveAttribute("data-status", "connected", { timeout: 15_000 });
+  for (const t of ["가", "가1"]) {
+    const knob = node(page, t).getByRole("button", { name: "접기" });
+    await expect(knob).toBeVisible();
+    const b = (await knob.boundingBox())!;
+    // The topmost element at the knob's centre and at its lower part is the knob itself.
+    for (const dy of [0, b.height * 0.35]) {
+      const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.getAttribute("aria-label") ?? null, [b.x + b.width / 2, b.y + b.height / 2 + dy]);
+      expect(hit).toBe("접기");
+    }
+  }
+});
