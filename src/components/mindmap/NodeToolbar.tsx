@@ -443,7 +443,7 @@ function PathEditor({ value, onSave }: { value: string | null; onSave: (v: strin
         e.preventDefault();
         const p = cleanPath(v);
         setV(p ?? "");
-        onSave(p);
+        if (p !== value) onSave(p); // an unchanged save would still stamp the node as edited
       }}
     >
       <SectionTitle>PC 경로</SectionTitle>
