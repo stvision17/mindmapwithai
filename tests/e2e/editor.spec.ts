@@ -699,6 +699,16 @@ test("디자인 적용 방식 in the node menu opens the shape choices", async (
   await expect(byText(page, "장점")).toHaveAttribute("data-selected", "true");
 });
 
+test("링크 in the node menu opens the link and PC path fields", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await login(page, E2E_USERS.alice);
+  await openMap(page, await createMap(page, { templateKey: "brainstorm" }));
+  await byText(page, "장점").click({ button: "right" });
+  await page.getByRole("menu", { name: "노드 메뉴" }).getByRole("menuitem", { name: "링크" }).click();
+  await expect(page.getByRole("textbox", { name: "PC 경로" })).toBeVisible();
+  await expect(byText(page, "장점")).toHaveAttribute("data-selected", "true");
+});
+
 test("a map from before shapes (no layout) still alternates sides as 양쪽 펼침", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "desktop only");
   await login(page, E2E_USERS.alice);

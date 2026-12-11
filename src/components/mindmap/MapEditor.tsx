@@ -278,7 +278,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
   const [box, setBox] = useState<BoxState | null>(null);
   const [editing, setEditing] = useState<{ id: string; fresh: boolean } | null>(null);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
-  // Bumped by the menu's 꾸미기: reopens the toolbar with the colour section showing.
+  // Bumped by the menu's 꾸미기/링크/디자인 적용 방식: reopens the toolbar with that section showing.
   const [decor, setDecor] = useState<{ id: string; nonce: number; section: Section } | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [pressing, setPressing] = useState<string | null>(null);
@@ -1211,9 +1211,9 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
       if (off) showToast(off);
       else if (editable) setAi({ kind, nodeId: id, ready: paidSearch(kind, id) });
     }
-    else if (a === "decorate" || a === "layout") {
+    else if (a === "decorate" || a === "link" || a === "layout") {
       setSelectedId(id);
-      setDecor((d) => ({ id, nonce: (d?.nonce ?? 0) + 1, section: a === "layout" ? "layout" : "color" }));
+      setDecor((d) => ({ id, nonce: (d?.nonce ?? 0) + 1, section: a === "decorate" ? "color" : a }));
     }
   };
 
