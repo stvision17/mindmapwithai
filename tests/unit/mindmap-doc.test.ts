@@ -224,6 +224,10 @@ describe("pc path field", () => {
     expect(getTree(doc).children[0].path).toBeNull();
     updateNode(doc, c, { path: "\\\\NAS\\영업" });
     expect(getTree(doc).children[0].path).toBe("\\\\NAS\\영업");
+    rawNode(doc, c).set("path", "  a\nb  ");
+    expect(getTree(doc).children[0].path).toBe("a b");
+    rawNode(doc, c).set("path", "   ");
+    expect(getTree(doc).children[0].path).toBeNull();
     rawNode(doc, c).set("path", 42);
     expect(getTree(doc).children[0].path).toBeNull();
   });

@@ -40,6 +40,14 @@ describe("stamper: flag clear (decision c) and 확인함", () => {
     expect(m.get("editedBy")).toBe("alice");
   });
 
+  it("a human PC path on a meeting-ai node makes it the person's (the meeting AI no longer removes it), flag kept", () => {
+    const { doc, id, m } = setup();
+    doc.transact(() => updateNode(doc, id, { path: "\\\\NAS\\견적" }), HUMAN);
+    expect(m.get("editedKind")).toBe("human");
+    expect(m.get("editedBy")).toBe("alice");
+    expect(m.get(FLAG_KEY)).toEqual({ reason: "숫자 확인" });
+  });
+
   it("human note-only or layout edit keeps flag", () => {
     const { doc, id, m } = setup();
     doc.transact(() => updateNode(doc, id, { note: "메모" }), HUMAN);

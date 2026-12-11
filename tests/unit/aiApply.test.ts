@@ -165,15 +165,15 @@ describe("AI apply helpers", () => {
       expect(moves).toEqual([{ to: apple, from: [neung] }]);
     });
 
-    it("carries merged-away nodes' link and note into the survivor's note", () => {
+    it("carries merged-away nodes' link, PC path and note into the survivor's note", () => {
       const doc = docOf("- r\n  - b\n    - 가\n    - 나");
       const b = at(doc, 0);
       const [ga, na] = b.children.map((n) => n.id);
       updateNode(doc, ga, { note: "기존 메모" });
-      updateNode(doc, na, { link: "https://example.com/na", note: "나의 메모" });
+      updateNode(doc, na, { link: "https://example.com/na", path: "D:\\자료", note: "나의 메모" });
       applyReduce(doc, b.id, [{ depth: 0, text: "가", ids: [ga, na], from: ["가", "나"] }]);
       expect(toOutline(doc)).toBe("- r\n  - b\n    - 가");
-      expect(at(doc, 0, 0).note).toBe("기존 메모\n통합: 나 (https://example.com/na)\n나의 메모");
+      expect(at(doc, 0, 0).note).toBe("기존 메모\n통합: 나 (https://example.com/na)\n경로: D:\\자료\n나의 메모");
     });
 
     it("a renamed survivor with a note keeps that note once, then 통합 lines for itself and the merged node", () => {

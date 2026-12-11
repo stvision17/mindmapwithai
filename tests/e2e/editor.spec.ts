@@ -748,3 +748,35 @@ test("desktop: a selected branch whose text is cut off shows the whole text", as
   await addChildByKeyboard(page, "짧은 글");
   await expect(page.getByTestId("node-full-text")).toHaveCount(0);
 });
+
+test("desktop: a PC path is saved trimmed, its folder icon copies it without selecting the node, 경로 빼기 removes it", async ({ page, context }, info) => {
+  test.skip(info.project.name !== "desktop", "desktop only");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await login(page, E2E_USERS.alice);
+  const mapId = await createMap(page);
+  await openMap(page, mapId);
+  await rootNode(page).click();
+  await addChildByKeyboard(page, "견적 폴더");
+  const node = nodes(page).filter({ hasText: "견적 폴더" });
+  await expect(node).toHaveAttribute("data-selected", "true");
+  const bar = page.getByRole("toolbar", { name: "노드 꾸미기" });
+  await bar.getByRole("button", { name: "링크" }).click();
+  await page.getByLabel("PC 경로").fill("  \\\\NAS\\영업\\견적 2026  ");
+  await page.getByRole("button", { name: "경로 저장" }).click();
+  const copy = node.getByRole("button", { name: "경로 복사" });
+  await expect(copy).toHaveAttribute("title", "\\\\NAS\\영업\\견적 2026");
+  await page.getByRole("button", { name: "닫기" }).click();
+
+  await rootNode(page).click();
+  await expect(rootNode(page)).toHaveAttribute("data-selected", "true");
+  await copy.click();
+  await expect(page.getByTestId("editor-toast")).toHaveText("경로를 복사했어요");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("\\\\NAS\\영업\\견적 2026");
+  await expect(node).not.toHaveAttribute("data-selected", "true");
+  await expect(rootNode(page)).toHaveAttribute("data-selected", "true");
+
+  await node.click();
+  if (!(await page.getByLabel("PC 경로").isVisible())) await bar.getByRole("button", { name: "링크" }).click();
+  await page.getByRole("button", { name: "경로 빼기" }).click();
+  await expect(node.getByRole("button", { name: "경로 복사" })).toHaveCount(0);
+});

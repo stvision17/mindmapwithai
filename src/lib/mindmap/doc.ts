@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { AppError } from "@/server/errors";
+import { cleanPath } from "./links";
 
 export type NodeData = {
   id: string;
@@ -36,7 +37,7 @@ export const LAYOUT_KINDS: readonly LayoutKind[] = ["both", "right", "fishbone",
 /** Stamp keys, written only by the server. */
 export const STAMP_KEYS = ["editedBy", "editedKind", "editedAt"] as const;
 /** Node keys whose change (or the node's creation) gets a new stamp. */
-export const STAMPED_KEYS = ["text", "note", "parentId", "order"] as const;
+export const STAMPED_KEYS = ["text", "note", "path", "parentId", "order"] as const;
 /**
  * Transient node key: set in the same transaction by a client's AI apply; the server stamps
  * the node kind "ai" and deletes the key.
@@ -147,7 +148,7 @@ function readNode(key: string, m: Y.Map<unknown>): NodeData {
     icon: strOrNull(m.get("icon")),
     note: str(m.get("note"), ""),
     link: strOrNull(m.get("link")),
-    path: strOrNull(m.get("path")),
+    path: typeof m.get("path") === "string" ? cleanPath(m.get("path") as string) : null,
     imageUrl: strOrNull(m.get("imageUrl")),
     checked: typeof checked === "boolean" ? checked : null,
     editedBy: strOrNull(m.get("editedBy")),

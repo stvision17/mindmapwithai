@@ -1061,8 +1061,15 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
         setCommentFocus(0);
         refreshComments();
       },
+      copyPath(path) {
+        const write = navigator.clipboard?.writeText(path) ?? Promise.reject(new Error("no clipboard"));
+        write.then(
+          () => showToast("경로를 복사했어요"),
+          () => showToast("경로를 복사하지 못했어요"),
+        );
+      },
     }),
-    [doc, focusCanvas, patchNode, refreshComments, removeNode, run, startEdit, takeBackFresh],
+    [doc, focusCanvas, patchNode, refreshComments, removeNode, run, showToast, startEdit, takeBackFresh],
   );
 
   // ---- cursor presence (mouse/pen only; a finger isn't a cursor)
