@@ -23,10 +23,11 @@ const STRIPE: Record<Side, string> = {
 
 /** The collapse button, half outside the side the children come out of. */
 const KNOB: Record<Side, string> = {
-  right: "top-1/2 -right-[0.7rem] translate-x-1/2 -translate-y-1/2",
-  left: "top-1/2 -left-[0.7rem] -translate-x-1/2 -translate-y-1/2",
-  bottom: "left-1/2 bottom-0 -translate-x-1/2 translate-y-1/2",
-  top: "left-1/2 top-0 -translate-x-1/2 -translate-y-1/2",
+  right: "top-1/2 -right-[0.7rem] translate-x-1/2 -translate-y-1/2 before:-inset-2",
+  left: "top-1/2 -left-[0.7rem] -translate-x-1/2 -translate-y-1/2 before:-inset-2",
+  // The 22px knob is taller than the 14px gap to the children: it overlaps the node ~7px; hit area grows sideways only.
+  bottom: "left-1/2 -bottom-1 -translate-x-1/2 translate-y-1/2 before:inset-y-0 before:-inset-x-2",
+  top: "left-1/2 -top-1 -translate-x-1/2 -translate-y-1/2 before:inset-y-0 before:-inset-x-2",
 };
 
 function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
@@ -190,7 +191,7 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
           }}
           className={cn(
             "absolute z-10 grid h-[1.375rem] min-w-[1.375rem] cursor-pointer place-items-center rounded-full border-[1.5px] border-(--hue) bg-card px-1 text-[0.6875rem] font-bold text-foreground shadow-card",
-            "before:absolute before:-inset-2 before:content-['']",
+            "before:absolute before:content-['']",
             knob,
           )}
         >

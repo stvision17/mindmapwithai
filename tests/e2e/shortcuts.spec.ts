@@ -583,4 +583,9 @@ test("조직도: the fold knob of a branch is not covered by the child below it"
       expect(hit).toBe("접기");
     }
   }
+  // A click on the lower part of the text selects the node; it does not fold it (the knob overlaps only the bottom ~8px).
+  const nb = (await node(page, "가").boundingBox())!;
+  await page.mouse.click(nb.x + nb.width / 2, nb.y + nb.height * 0.65);
+  await expect(node(page, "가")).toHaveAttribute("data-selected", "true");
+  await expect(node(page, "가1")).toBeVisible();
 });
