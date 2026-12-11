@@ -23,6 +23,7 @@ import {
 import { cn } from "@/lib/utils";
 import type { LayoutKind, NodeData } from "@/lib/mindmap/doc";
 import { NODE_COLORS, NODE_EMOJI, NODE_ICONS, colorVar, safeImage, safeLink } from "./nodeVisuals";
+import { PATH_MAX, cleanPath } from "@/lib/mindmap/links";
 
 type Patch = Partial<Omit<NodeData, "id" | "parentId">>;
 export type Section = "color" | "emoji" | "icon" | "note" | "link" | "image" | "layout";
@@ -213,7 +214,12 @@ export function NodeToolbar({
               <NoteEditor key={node.id} value={node.note} onSave={(note) => onPatch({ note })} />
             </>
           )}
-          {open === "link" && <LinkEditor key={node.id} value={node.link} onSave={(link) => onPatch({ link })} />}
+          {open === "link" && (
+            <>
+              <LinkEditor key={node.id} value={node.link} onSave={(link) => onPatch({ link })} />
+              <PathEditor key={`p${node.id}`} value={node.path} onSave={(path) => onPatch({ path })} />
+            </>
+          )}
           {open === "layout" && layout && (
             <LayoutPicker isRoot={isRoot} shown={layout} own={node.layout} onPick={(l) => onPatch({ layout: l })} />
           )}
@@ -422,6 +428,42 @@ function NoteEditor({ value, onSave }: { value: string; onSave: (v: string) => v
         )}
         <button type="submit" className={cn(smallBtn, "bg-primary text-primary-foreground")}>
           메모 저장
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function PathEditor({ value, onSave }: { value: string | null; onSave: (v: string | null) => void }) {
+  const [v, setV] = useState(value ?? "");
+  return (
+    <form
+      className="mt-4"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const p = cleanPath(v);
+        setV(p ?? "");
+        onSave(p);
+      }}
+    >
+      <SectionTitle>PC 경로</SectionTitle>
+      <input
+        aria-label="PC 경로"
+        value={v}
+        maxLength={PATH_MAX}
+        onChange={(e) => setV(e.target.value)}
+        placeholder={"\\\\NAS\\폴더 또는 D:\\자료"}
+        className={cn(field, "h-11")}
+      />
+      <p className="mt-1.5 text-sm text-muted-foreground">누르면 경로가 복사돼요. 탐색기 주소창에 붙여 넣으세요.</p>
+      <div className="mt-2 flex justify-end gap-2">
+        {value && (
+          <button type="button" onClick={() => (setV(""), onSave(null))} className={cn(smallBtn, "text-muted-foreground hover:bg-accent")}>
+            경로 빼기
+          </button>
+        )}
+        <button type="submit" className={cn(smallBtn, "bg-primary text-primary-foreground")}>
+          경로 저장
         </button>
       </div>
     </form>

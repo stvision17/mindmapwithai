@@ -2,7 +2,7 @@
 
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
-import { Check, ExternalLink, StickyNote } from "lucide-react";
+import { Check, ExternalLink, FolderOpen, StickyNote } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { resolveKey } from "@/lib/mindmap/keyboard";
 import type { Side } from "@/lib/mindmap/layouts";
@@ -162,6 +162,21 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         >
           <ExternalLink aria-hidden className="size-4" />
         </a>
+      )}
+      {n.path && (
+        <button
+          type="button"
+          title={n.path}
+          aria-label="경로 복사"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            a.copyPath(n.path!);
+          }}
+          className="relative shrink-0 cursor-pointer rounded-sm opacity-75 before:absolute before:-inset-x-1 before:-inset-y-3 before:content-[''] hover:opacity-100"
+        >
+          <FolderOpen aria-hidden className="size-4" />
+        </button>
       )}
 
       {childCount > 0 && !isRoot && (n.collapsed || primary) && editable && (

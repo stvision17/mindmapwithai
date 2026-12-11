@@ -54,6 +54,8 @@ export interface EditorActions {
   toggleChecked(id: string): void;
   toggleCollapse(id: string): void;
   openComments(id: string): void;
+  /** Copies a node's PC path as text (browsers cannot open local paths). */
+  copyPath(path: string): void;
 }
 
 export const EditorActionsContext = createContext<EditorActions | null>(null);
