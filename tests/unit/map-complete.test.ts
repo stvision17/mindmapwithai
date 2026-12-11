@@ -196,10 +196,10 @@ describe("applyMapCompletion", () => {
     expect(kids[0]).not.toBe("c1");
   });
 
-  it("merge drops an absorb node with a note, link, image or check state (has-content); nothing is deleted", () => {
+  it("merge drops an absorb node with a note, link, path, image or check state (has-content); nothing is deleted", () => {
     const { doc, rootId, add, node } = setup();
     const keep = add(rootId, "예산");
-    const cases: Record<string, unknown>[] = [{ note: "메모" }, { link: "https://example.com" }, { imageUrl: "/img/1.png" }, { checked: false }];
+    const cases: Record<string, unknown>[] = [{ note: "메모" }, { link: "https://example.com" }, { imageUrl: "/img/1.png" }, { checked: false }, { path: "\\\\NAS\\견적" }];
     const ids = cases.map((extra, i) => add(rootId, `비용 ${i}`, { note: "", link: null, imageUrl: null, checked: null, ...extra }));
     const plain = add(rootId, "빈 가지", { note: "  ", link: null, imageUrl: null, checked: null });
     const r = applyMapCompletion(doc, ops({ merge: [...ids.map((id) => ({ keep, absorb: [id] })), { keep, absorb: [plain] }] }), {

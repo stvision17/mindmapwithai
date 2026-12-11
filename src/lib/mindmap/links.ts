@@ -8,3 +8,11 @@ export function safeLink(link: string | null | undefined): string | null {
     return null;
   }
 }
+
+export const PATH_MAX = 500;
+
+/** A PC path as stored: one trimmed line of at most PATH_MAX characters, or null when empty. */
+export function cleanPath(raw: string): string | null {
+  const p = raw.replace(/\s*[\r\n]+\s*/g, " ").trim().slice(0, PATH_MAX).trim();
+  return p || null;
+}

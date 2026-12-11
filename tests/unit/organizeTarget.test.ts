@@ -13,7 +13,7 @@ type Spec = { id: string; text?: string; span?: boolean; children?: Spec[] };
 function node(s: Spec, parentId: string | null): TreeNode {
   return {
     id: s.id, parentId, text: s.text ?? s.id, order: 0, collapsed: false, color: null, emoji: null, icon: null, note: "",
-    link: null, imageUrl: null, checked: null, editedBy: null, editedKind: null, editedAt: null, layout: null, flag: null,
+    link: null, path: null, imageUrl: null, checked: null, editedBy: null, editedKind: null, editedAt: null, layout: null, flag: null,
     meetingSpan: s.span ? { startMs: 0, endMs: 1000 } : null,
     children: (s.children ?? []).map((c) => node(c, s.id)),
   };

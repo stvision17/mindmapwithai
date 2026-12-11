@@ -22,7 +22,7 @@ export function nodeTypography(depth: number): { size: number; weight: number; p
 }
 
 /** Extra box width (px at scale 1) reserved for each item drawn next to the text. */
-export const NODE_EXTRA = { emoji: 30, icon: 25, checkbox: 28, image: 42, note: 24, link: 24 } as const;
+export const NODE_EXTRA = { emoji: 30, icon: 25, checkbox: 28, image: 42, note: 24, link: 24, path: 24 } as const;
 
 /** Added to the measured text width: rounding and sub-pixel differences between measuring and drawing. */
 export const TEXT_SLACK = 6;

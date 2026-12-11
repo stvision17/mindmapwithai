@@ -37,7 +37,7 @@ const RESERVED_NODES = 40;
 let seq = 0;
 function node(text: string, children: TreeNode[] = []): TreeNode {
   return {
-    id: `x${seq++}`, parentId: null, text, order: 0, collapsed: false, color: null, emoji: null, icon: null, note: "", link: null,
+    id: `x${seq++}`, parentId: null, text, order: 0, collapsed: false, color: null, emoji: null, icon: null, note: "", link: null, path: null,
     imageUrl: null, checked: null, editedBy: null, editedKind: null, editedAt: null, layout: null, flag: null, meetingSpan: null, children,
   };
 }

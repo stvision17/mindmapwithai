@@ -12,6 +12,8 @@ export type NodeData = {
   icon: string | null;
   note: string;
   link: string | null;
+  /** PC or NAS path, copied as text on click (browsers cannot open it). Unset on new nodes, read as null. */
+  path: string | null;
   imageUrl: string | null;
   checked: boolean | null;
   /** Last editor (server-written stamp; see src/server/collab/stamps.ts). */
@@ -51,7 +53,7 @@ const MEETING_KEYS: readonly string[] = [FLAG_KEY, SPAN_KEY];
 export type TreeNode = NodeData & { children: TreeNode[] };
 
 /** Keys a new node is created with. Stamps, layout and the meeting keys are left unset (read as null). */
-type CreatedNode = Omit<NodeData, (typeof STAMP_KEYS)[number] | "layout" | "flag" | "meetingSpan">;
+type CreatedNode = Omit<NodeData, (typeof STAMP_KEYS)[number] | "layout" | "path" | "flag" | "meetingSpan">;
 const NODE_KEYS: (keyof CreatedNode)[] = [
   "id",
   "parentId",
@@ -145,6 +147,7 @@ function readNode(key: string, m: Y.Map<unknown>): NodeData {
     icon: strOrNull(m.get("icon")),
     note: str(m.get("note"), ""),
     link: strOrNull(m.get("link")),
+    path: strOrNull(m.get("path")),
     imageUrl: strOrNull(m.get("imageUrl")),
     checked: typeof checked === "boolean" ? checked : null,
     editedBy: strOrNull(m.get("editedBy")),

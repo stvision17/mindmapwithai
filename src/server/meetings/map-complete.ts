@@ -161,7 +161,7 @@ export function applyMapCompletion(doc: Y.Doc, ops: CompleteOps, o: { commented:
   const hasContent = (m: Y.Map<unknown>) => {
     const filled = (k: string) => typeof m.get(k) === "string" && (m.get(k) as string).trim() !== "";
     const checked = m.get("checked");
-    return filled("note") || filled("link") || filled("imageUrl") || (checked !== null && checked !== undefined);
+    return filled("note") || filled("link") || filled("path") || filled("imageUrl") || (checked !== null && checked !== undefined);
   };
   const renamable = new Set<string>(); // categories added and merge keeps applied in this run (spec 5.3)
   const refs = new Map<string, string>(); // accepted addCategory ref -> new node id

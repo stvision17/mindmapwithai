@@ -16,6 +16,7 @@ import {
   SPAN_KEY,
 } from "@/lib/mindmap/doc";
 import { toOutline } from "@/lib/mindmap/outline";
+import { cleanPath } from "@/lib/mindmap/links";
 
 function sync(a: Y.Doc, b: Y.Doc) {
   Y.applyUpdate(b, Y.encodeStateAsUpdate(a, Y.encodeStateVector(b)));
@@ -209,6 +210,28 @@ describe("mindmap doc", () => {
     expect(ta.children.every((c) => c.order === 0)).toBe(true);
     expect(ta.children.find((c) => c.id === y)!.text).toBe("");
     expect(() => toOutline(a)).not.toThrow();
+  });
+});
+
+describe("pc path field", () => {
+  const rawNode = (doc: Y.Doc, id: string) => (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).get(id)!;
+
+  it("new nodes carry no path key and read it as null; updateNode sets it; bad values read as null", () => {
+    const doc = new Y.Doc();
+    const root = initDoc(doc, "R");
+    const c = addChild(doc, root, "c");
+    expect(rawNode(doc, c).has("path")).toBe(false);
+    expect(getTree(doc).children[0].path).toBeNull();
+    updateNode(doc, c, { path: "\\\\NAS\\영업" });
+    expect(getTree(doc).children[0].path).toBe("\\\\NAS\\영업");
+    rawNode(doc, c).set("path", 42);
+    expect(getTree(doc).children[0].path).toBeNull();
+  });
+
+  it("cleanPath trims, joins lines, caps at 500 and empties to null", () => {
+    expect(cleanPath("  D:\\자료\r\n2026 ")).toBe("D:\\자료 2026");
+    expect(cleanPath("   \n ")).toBeNull();
+    expect(cleanPath("x".repeat(600))).toHaveLength(500);
   });
 });
 
