@@ -59,6 +59,7 @@ import {
 } from "@/lib/mindmap/doc";
 import { effectiveLayout, layoutMap, shownLayout, type MapLayout, type Side } from "@/lib/mindmap/layouts";
 import { resolveKey, type EditorCommand } from "@/lib/mindmap/keyboard";
+import { navTarget, type NavCommand } from "@/lib/mindmap/navigate";
 import { endEditAction } from "@/lib/mindmap/editRules";
 import { findInTree } from "@/lib/mindmap/outline";
 import { NO_SELECTION, selectionReducer } from "@/lib/mindmap/selection";
@@ -419,9 +420,9 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
 
   // Latest values for event handlers registered once.
   const aiOpen = !!ai;
-  const live = useRef({ sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel, pressing, features });
+  const live = useRef({ sel, selIds, selectMode, edit, index, positions, grow: layout.grow, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel, pressing, features });
   useLayoutEffect(() => {
-    live.current = { sel, selIds, selectMode, edit, index, positions, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel, pressing, features };
+    live.current = { sel, selIds, selectMode, edit, index, positions, grow: layout.grow, editable, um, rootId, drag, scale, menuFor, aiOpen, help, panel, pressing, features };
   });
 
   const focusCanvas = useCallback(() => wrapRef.current?.focus({ preventScroll: true }), []);
@@ -553,31 +554,20 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
     setEditing({ id, fresh: false });
   }, []);
 
-  const navigate = useCallback((cmd: EditorCommand) => {
-    const { sel: cur, positions: pos, rootId: root } = live.current;
-    if (!cur) return root && setSelectedId(root);
-    // Box centres: an arrow moves to the nearest node in its direction, whatever the map's shape.
-    const center = (id: string) => ({ x: pos[id].x + pos[id].w / 2, y: pos[id].y + pos[id].h / 2 });
-    const c = center(cur);
-    let best: string | null = null;
-    let bestScore = Infinity;
-    for (const id of Object.keys(pos)) {
-      if (id === cur) continue;
-      const q = center(id);
-      const dx = q.x - c.x;
-      const dy = q.y - c.y;
-      let score: number | null = null;
-      if (cmd === "navRight" && dx > 1) score = dx + 2.5 * Math.abs(dy);
-      if (cmd === "navLeft" && dx < -1) score = -dx + 2.5 * Math.abs(dy);
-      if (cmd === "navDown" && dy > 1) score = dy + 2 * Math.abs(dx);
-      if (cmd === "navUp" && dy < -1) score = -dy + 2 * Math.abs(dx);
-      if (score !== null && score < bestScore) {
-        bestScore = score;
-        best = id;
+  const navigate = useCallback(
+    (cmd: NavCommand) => {
+      const { sel: cur, positions: pos, rootId: root, index: idx, grow, editable: canEdit } = live.current;
+      if (!cur || !root) return root && setSelectedId(root);
+      const t = navTarget(cmd, cur, root, idx, grow, pos);
+      if (!t) return;
+      if (t.expand) {
+        if (!canEdit) return;
+        run(() => updateNode(doc, cur, { collapsed: false }));
       }
-    }
-    if (best) setSelectedId(best);
-  }, []);
+      setSelectedId(t.id);
+    },
+    [doc, run],
+  );
 
   const openComments = useCallback(
     (id: string) => {

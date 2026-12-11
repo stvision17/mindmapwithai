@@ -524,3 +524,43 @@ test("the AI route rejects an unknown search category", async ({ page }) => {
   const ok = await page.request.post("/api/ai/expand", { data: { mapId, nodeId, category: "all" } });
   expect(ok.status()).toBe(200);
 });
+
+test("arrows: ↑↓ stay on one level across branches, ←→ change level along the branch side; the knob folds without selecting", async ({ page }) => {
+  await login(page);
+  const title = unique("방향키맵");
+  const res = await page.request.post("/api/maps", { data: { title, templateKey: "blank" } });
+  const mapId = (await res.json()).map.id as string;
+  // No layout = 양쪽 펼침: 가 and 다 grow right, 나 grows left.
+  await writeMapDoc(mapId, [`- ${title}`, "  - 가", "    - 가1", "    - 가2", "  - 나", "    - 나1", "  - 다", "    - 다1"].join("\n"));
+  await page.goto(`/maps/${mapId}`);
+  await expect(page.getByTestId("collab-status")).toHaveAttribute("data-status", "connected", { timeout: 15_000 });
+  const on = (t: string) => expect(node(page, t)).toHaveAttribute("data-selected", "true");
+
+  await select(page, node(page, "가"));
+  await page.keyboard.press("ArrowRight");
+  await on("가1");
+  await page.keyboard.press("ArrowDown");
+  await on("가2");
+  await page.keyboard.press("ArrowDown"); // cousin on the same side
+  await on("다1");
+  await page.keyboard.press("ArrowDown"); // then the left side
+  await on("나1");
+  await page.keyboard.press("ArrowDown"); // end of the level: stays
+  await on("나1");
+  await page.keyboard.press("ArrowRight"); // left side: → goes up
+  await on("나");
+  await page.keyboard.press("ArrowRight");
+  await expect(rootNode(page)).toHaveAttribute("data-selected", "true");
+  await page.keyboard.press("ArrowLeft");
+  await on("나");
+
+  // The fold knob shows on an unselected branch and folds it.
+  await node(page, "가").getByRole("button", { name: "접기" }).click();
+  await expect(node(page, "가1")).toHaveCount(0);
+  await on("나");
+  // → on the folded branch opens it into its first child.
+  await select(page, node(page, "가"));
+  await page.keyboard.press("ArrowRight");
+  await on("가1");
+  await expect(node(page, "가2")).toBeVisible();
+});

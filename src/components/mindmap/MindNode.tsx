@@ -179,7 +179,7 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         </button>
       )}
 
-      {childCount > 0 && !isRoot && (n.collapsed || primary) && editable && (
+      {childCount > 0 && !isRoot && editable && (
         <button
           type="button"
           aria-label={n.collapsed ? `펼치기 (${childCount}개)` : "접기"}
