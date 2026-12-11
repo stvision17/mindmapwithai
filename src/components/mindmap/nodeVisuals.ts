@@ -78,6 +78,7 @@ export function nodeWidth(n: NodeData | TreeNode, depth: number, scale: number):
   if (safeImage(n.imageUrl)) extra(NODE_EXTRA.image);
   if (n.note) extra(NODE_EXTRA.note);
   if (safeLink(n.link)) extra(NODE_EXTRA.link);
+  if (n.path) extra(NODE_EXTRA.path);
   const min = (depth === 0 ? BASE.rootMinWidth : BASE.minWidth) * scale;
   const max = (depth === 0 ? BASE.rootMaxWidth : BASE.maxWidth) * scale;
   return Math.ceil(Math.min(max, Math.max(min, w)));

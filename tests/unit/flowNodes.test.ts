@@ -25,6 +25,7 @@ function nodeData(i: number, text = `node ${i}`): NodeData {
     icon: null,
     note: "",
     link: null,
+    path: null,
     imageUrl: null,
     checked: null,
     editedBy: null,
