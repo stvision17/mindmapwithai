@@ -12,7 +12,9 @@ function setup(shape: Record<string, string[]>, grow: Record<string, Side>, coll
   const positions: Record<string, Rect> = {};
   const walk = (n: TreeNode, parentId: string | null, depth: number, hidden: boolean) => {
     index.set(n.id, { node: n, parentId, depth });
-    if (!hidden) positions[n.id] = { x: 0, y: 0, w: 10, h: 10 };
+    // Drawn side: left-growing nodes left of the root, the rest right of it (or below, same x).
+    const x = n.id === "root" ? 0 : grow[n.id] === "left" ? -100 : grow[n.id] === "bottom" ? 0 : 100;
+    if (!hidden) positions[n.id] = { x, y: 0, w: 10, h: 10 };
     for (const c of n.children) walk(c, n.id, depth + 1, hidden || n.collapsed);
   };
   walk(root, null, 0, false);
@@ -75,5 +77,33 @@ describe("arrow navigation: up/down = same level, left/right = level change", ()
     expect(nav("navRight", "A")).toEqual({ id: "A1", expand: true });
     expect(nav("navUp", "C1")).toBeNull(); // A1/A2 are hidden
     expect(nav("navDown", "C1")).toEqual({ id: "B1" });
+  });
+});
+
+describe("arrow navigation on a real layout", () => {
+  it("a left-side branch with its own 조직도 shape still counts as the left side", async () => {
+    const Y = await import("yjs");
+    const { fromOutline } = await import("@/lib/mindmap/outline");
+    const { getTree, updateNode } = await import("@/lib/mindmap/doc");
+    const { layoutMap } = await import("@/lib/mindmap/layouts");
+    const doc = new Y.Doc();
+    // No layout = 양쪽 펼침: A right, B left, C right.
+    fromOutline(doc, ["- T", "  - A", "  - B", "    - B1", "  - C"].join("\n"));
+    const byText = (t: TreeNode, s: string): TreeNode => (t.text === s ? t : t.children.map((c) => byText(c, s)).find(Boolean)!) ;
+    updateNode(doc, byText(getTree(doc), "B").id, { layout: "org" });
+    const tree = getTree(doc);
+    const { positions, grow } = layoutMap(tree, { nodeWidth: () => 80, nodeHeight: 44, rootHeight: 56, hGap: 64, vGap: 14 });
+    const index = new Map<string, { node: TreeNode; parentId: string | null; depth: number }>();
+    const walk = (n: TreeNode, parentId: string | null, depth: number) => {
+      index.set(n.id, { node: n, parentId, depth });
+      n.children.forEach((c) => walk(c, n.id, depth + 1));
+    };
+    walk(tree, null, 0);
+    const id = (s: string) => byText(tree, s).id;
+    expect(positions[id("B")].x).toBeLessThan(positions[tree.id].x); // drawn on the left
+    const nav = (cmd: "navUp" | "navDown" | "navLeft" | "navRight", s: string) => navTarget(cmd, id(s), tree.id, index, grow, positions);
+    expect(nav("navLeft", "T")).toEqual({ id: id("B") });
+    expect(nav("navDown", "A")).toEqual({ id: id("C") });
+    expect(nav("navDown", "C")).toEqual({ id: id("B") });
   });
 });

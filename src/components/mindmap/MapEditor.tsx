@@ -562,7 +562,8 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
       if (!t) return;
       if (t.expand) {
         if (!canEdit) return;
-        run(() => updateNode(doc, cur, { collapsed: false }));
+        if (!run(() => updateNode(doc, cur, { collapsed: false }))) return;
+        live.current.um.stopCapturing();
       }
       setSelectedId(t.id);
     },

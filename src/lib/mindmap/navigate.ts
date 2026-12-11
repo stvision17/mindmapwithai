@@ -24,10 +24,14 @@ export function navTarget(
   const info = index.get(cur);
   if (!info) return null;
   const side = (id: string) => grow[id] ?? "right";
+  const cx = (id: string) => positions[id].x + positions[id].w / 2;
+  // A top branch is on the left where it is drawn there: a nested 조직도/흐름 box keeps grow=bottom.
+  const sideways = side(rootId) === "left" || side(rootId) === "right";
+  const onLeft = (id: string) => !!positions[id] && !!positions[rootId] && (sideways ? cx(id) < cx(rootId) : side(id) === "left");
 
   if (cmd === "navLeft" || cmd === "navRight") {
     if (cur === rootId) {
-      const c = info.node.children.find((k) => positions[k.id] && (side(k.id) === "left") === (cmd === "navLeft"));
+      const c = info.node.children.find((k) => positions[k.id] && onLeft(k.id) === (cmd === "navLeft"));
       return c ? { id: c.id } : null;
     }
     const deeper = (side(cur) === "left" ? "navLeft" : "navRight") === cmd;
@@ -44,7 +48,7 @@ export function navTarget(
     if (!positions[n.id]) return;
     if (depth === info.depth) return void level.push({ id: n.id, left });
     if (n.collapsed) return;
-    for (const c of n.children) walk(c, depth + 1, depth === 0 ? side(c.id) === "left" : left);
+    for (const c of n.children) walk(c, depth + 1, depth === 0 ? onLeft(c.id) : left);
   };
   const root = index.get(rootId);
   if (!root) return null;
