@@ -43,6 +43,8 @@ export type MeetingDetailDto = {
     limitSec: number;
     mapId: string | null;
     mapMode: "auto" | "manual";
+    /** Started on an existing map (음성회의로 전환): deleting the meeting leaves the map. */
+    mapAdopted?: boolean;
     sttLiveAvailable: boolean;
     speakerMap: Record<string, string>;
     createdAt: string;
@@ -206,7 +208,9 @@ export function MeetingView({
 
   /** 지우기: with a live map the user may delete, both go to the trash; otherwise gone for good. Then the project page. */
   async function remove() {
-    const ask = trashable
+    const ask = m.mapAdopted
+      ? "회의를 지울까요? 맵은 그대로 남아요. 녹음과 기록은 바로 지워지고 되돌릴 수 없어요."
+      : trashable
       ? "회의를 지울까요? 회의 맵과 함께 휴지통으로 가요."
       : "회의를 지울까요? 휴지통으로 가지 않고 녹음과 기록이 바로 지워져요. 되돌릴 수 없어요.";
     if (!window.confirm(ask)) return;

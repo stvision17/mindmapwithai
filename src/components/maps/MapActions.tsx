@@ -1,14 +1,28 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
-import { Star, Tag, Trash2, X } from "lucide-react";
+import { Mic, Star, Tag, Trash2, X } from "lucide-react";
 import { Select } from "@/components/ui/input";
 import { fieldClass } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
 const iconBtn =
   "grid size-11 shrink-0 cursor-pointer place-items-center rounded-control text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/35 focus-visible:outline-none disabled:opacity-50";
+
+/** 음성회의로 전환 for one map row: a link, the reason it can't be used, or no button. */
+export type MeetingStart = { href: string } | { off: string } | null;
+
+/** The meeting state the list pages compute for 새로 만들기 (NewItemMenu). */
+export type MeetingAvailability = { enabled: boolean; offReason: string | null };
+
+/** No button on a map that has a meeting or that the viewer can't edit; the reason when meetings are off for them. */
+export function meetingStartFor(m: { id: string; projectId: string; access: string; meeting?: unknown }, meeting?: MeetingAvailability): MeetingStart {
+  if (!meeting?.enabled || m.meeting || m.access === "viewer") return null;
+  if (meeting.offReason) return { off: meeting.offReason };
+  return { href: `/meetings/new?project=${encodeURIComponent(m.projectId)}&map=${encodeURIComponent(m.id)}` };
+}
 
 /** Favorite toggle and two-step "move to trash" for one map. */
 export function MapActions({
@@ -21,6 +35,7 @@ export function MapActions({
   folders = null,
   canEditTags = false,
   withMeeting = false,
+  meetingStart = null,
 }: {
   mapId: string;
   isFavorite: boolean;
@@ -33,6 +48,7 @@ export function MapActions({
   canEditTags?: boolean;
   /** The map carries a 🎙 meeting: the confirm says it goes to the trash too. */
   withMeeting?: boolean;
+  meetingStart?: MeetingStart;
 }) {
   const router = useRouter();
   const [fav, setFav] = useState(isFavorite);
@@ -95,6 +111,17 @@ export function MapActions({
       >
         <Star aria-hidden className={cn("size-[1.125rem]", fav && "fill-star text-star")} />
       </button>
+      {meetingStart &&
+        ("href" in meetingStart ? (
+          <Link href={meetingStart.href} aria-label="음성회의로 전환" title="음성회의로 전환" className={iconBtn}>
+            <Mic aria-hidden className="size-[1.125rem]" />
+          </Link>
+        ) : (
+          // looks off but stays clickable so a tap (no hover title on touch) shows why
+          <button type="button" aria-label="음성회의로 전환" aria-disabled title={meetingStart.off} onClick={() => setError(meetingStart.off)} className={cn(iconBtn, "opacity-50")}>
+            <Mic aria-hidden className="size-[1.125rem]" />
+          </button>
+        ))}
       {(canEditTags || folders) && <EditDialog mapId={mapId} tags={tags} folderId={folderId} folders={folders} canEditTags={canEditTags} />}
       {canDelete &&
         (confirming ? (

@@ -113,6 +113,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
         view={view}
         maps={maps}
         meetingOnly={meetingOnly}
+        meeting={meeting}
         activity={activity}
         month={month}
         basePath={basePath}

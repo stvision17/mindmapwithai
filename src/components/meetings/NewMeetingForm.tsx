@@ -8,7 +8,13 @@ import { Input, Select } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { markAutostart } from "@/lib/meetings/autostart";
 
-type Project = { id: string; name: string; members: { userId: string; name: string }[] };
+type Project = {
+  id: string;
+  name: string;
+  members: { userId: string; name: string }[];
+  /** Maps the user could start this meeting on (음성회의로 전환); `reason` set = shown but not choosable. */
+  maps: { id: string; title: string; reason: string | null }[];
+};
 
 /**
  * 새 회의: project, title, attendees (project members picked from a list, plus free-typed names), then
@@ -20,16 +26,23 @@ export function NewMeetingForm({
   locked,
   me,
   source,
+  initialMapId,
 }: {
   projects: Project[];
   /** Opened from a project page: its one project, shown but not changeable. */
   locked?: boolean;
   me: { id: string; name: string };
   source?: "live" | "upload";
+  /** From a map row's 음성회의로 전환: that map (of the first project) starts chosen as 기존 맵. */
+  initialMapId?: string;
 }) {
   const router = useRouter();
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
-  const [title, setTitle] = useState("");
+  const initialMap = projects[0]?.maps.find((x) => x.id === initialMapId && !x.reason);
+  const [title, setTitle] = useState(initialMap?.title ?? "");
+  // "" = 새 맵 (the meeting makes its own map)
+  const [mapId, setMapId] = useState(initialMap?.id ?? "");
+  const [existing, setExisting] = useState(!!initialMap);
   const [picked, setPicked] = useState<Set<string>>(() => new Set([me.id]));
   const [names, setNames] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
@@ -46,6 +59,7 @@ export function NewMeetingForm({
 
   async function create(source: "live" | "upload") {
     if (!title.trim()) return setError("회의 제목을 입력해 주세요");
+    if (existing && !mapId) return setError("회의에 쓸 맵을 골라 주세요");
     setBusy(source);
     setError(null);
     const members = project?.members.filter((x) => picked.has(x.userId)) ?? [];
@@ -59,6 +73,7 @@ export function NewMeetingForm({
           title: title.trim(),
           source,
           ...(source === "live" ? { mapMode } : {}),
+          ...(existing ? { mapId } : {}),
           attendees: [...members.map((x) => ({ userId: x.userId, name: x.name })), ...pending.map((name) => ({ name }))],
         }),
       });
@@ -99,6 +114,8 @@ export function NewMeetingForm({
             onChange={(e) => {
               setProjectId(e.target.value);
               setPicked(new Set([me.id]));
+              setExisting(false);
+              setMapId("");
             }}
           >
             {projects.map((p) => (
@@ -182,9 +199,34 @@ export function NewMeetingForm({
         <p className="mt-1.5 text-xs text-muted-foreground">참석자 수는 화자 나누기에 쓰여요. 말하지 않은 사람이 있어도 괜찮아요.</p>
       </fieldset>
 
+      <fieldset>
+        <legend className="mb-1.5 text-sm font-semibold">회의 맵</legend>
+        <div className="flex flex-wrap gap-4 text-sm">
+          {([[false, "새 맵"], [true, "기존 맵"]] as const).map(([v, label]) => (
+            <label key={label} className="inline-flex min-h-11 cursor-pointer items-center gap-2">
+              <input type="radio" name="mapTarget" checked={existing === v} onChange={() => setExisting(v)} className="size-4 accent-primary" />
+              {label}
+            </label>
+          ))}
+        </div>
+        {existing && (
+          <Select aria-label="회의에 쓸 맵" value={mapId} onChange={(e) => setMapId(e.target.value)} className="mt-1">
+            <option value="">맵을 고르세요</option>
+            {(project?.maps ?? []).map((x) => (
+              <option key={x.id} value={x.id} disabled={!!x.reason}>
+                {x.reason ? `${x.title} — ${x.reason}` : x.title}
+              </option>
+            ))}
+          </Select>
+        )}
+        <p className="mt-1 text-xs text-muted-foreground">
+          {existing ? "고른 맵에 회의 내용이 더해지고 정리돼요. 바뀌기 전 맵은 버전으로 남아요." : "회의 맵을 새로 만들어요."}
+        </p>
+      </fieldset>
+
       {source !== "upload" && (
         <fieldset>
-          <legend className="mb-1.5 text-sm font-semibold">맵</legend>
+          <legend className="mb-1.5 text-sm font-semibold">맵 정리 방식</legend>
           <div className="flex flex-wrap gap-4 text-sm">
             {([["auto", "AI 자동"], ["manual", "직접 정리"]] as const).map(([v, label]) => (
               <label key={v} className="inline-flex min-h-11 cursor-pointer items-center gap-2">
