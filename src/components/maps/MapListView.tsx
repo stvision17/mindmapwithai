@@ -7,6 +7,7 @@ import type { MapListItem } from "@/server/services/maps";
 import type { MeetingOnlyRow } from "@/server/meetings/listing";
 import { EmptyState } from "@/components/ui/empty";
 import { MapCards } from "./MapCards";
+import type { MeetingAvailability } from "./MapActions";
 import { MapTable } from "./MapTable";
 import { MapCalendar } from "./MapCalendar";
 
@@ -61,6 +62,7 @@ export function MapListView({
   emptyHint,
   folders,
   meetingOnly = [],
+  meeting,
 }: {
   view: MapView;
   maps: MapListItem[];
@@ -74,6 +76,8 @@ export function MapListView({
   folders?: FolderMap;
   /** 🎙 rows of meetings with no visible map; the calendar ignores them. */
   meetingOnly?: MeetingOnlyRow[];
+  /** Meeting state for each row's 음성회의로 전환 button (absent = no button). */
+  meeting?: MeetingAvailability;
 }) {
   return (
     <div data-testid="map-view" data-view={view}>
@@ -84,9 +88,9 @@ export function MapListView({
           {emptyHint}
         </EmptyState>
       ) : view === "list" ? (
-        <MapTable maps={maps} showProject={showProject} folders={folders} meetingOnly={meetingOnly} />
+        <MapTable maps={maps} showProject={showProject} folders={folders} meetingOnly={meetingOnly} meeting={meeting} />
       ) : (
-        <MapCards maps={maps} showProject={showProject} folders={folders} meetingOnly={meetingOnly} />
+        <MapCards maps={maps} showProject={showProject} folders={folders} meetingOnly={meetingOnly} meeting={meeting} />
       )}
     </div>
   );

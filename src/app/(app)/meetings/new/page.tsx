@@ -9,6 +9,7 @@ import { canCreateMapInProject } from "@/server/authz/permissions";
 import { featureOffMessage } from "@/lib/features";
 import { getFeatures } from "@/server/authz/features";
 import { NewMeetingForm } from "@/components/meetings/NewMeetingForm";
+import { adoptableMaps } from "@/server/meetings/adopt";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "새 회의" };
@@ -24,6 +25,7 @@ export default async function NewMeetingPage({ searchParams }: PageProps<"/meeti
     id: p.id,
     name: p.isPersonal ? "개인 프로젝트" : p.name,
     members: (await listMembers(db, p.id)).map((x) => ({ userId: x.userId, name: x.nickname })),
+    maps: await adoptableMaps(db, me, p.id),
   });
   const withMembers = await Promise.all(projects.map(withMembersOf));
   // reachable by URL too: without the paid `meeting` bundle the form is replaced by the notice
@@ -39,6 +41,8 @@ export default async function NewMeetingPage({ searchParams }: PageProps<"/meeti
     if (p) fixed = await withMembersOf(p);
   }
   const choices = want ? (fixed ? [fixed] : []) : withMembers;
+  // from a map row's 음성회의로 전환 (?map=): preselected when it is one of the first project's maps
+  const initialMapId = typeof sp.map === "string" && UUID.test(sp.map) ? sp.map : undefined;
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <header>
@@ -55,7 +59,7 @@ export default async function NewMeetingPage({ searchParams }: PageProps<"/meeti
           {meetingOff}
         </p>
       ) : choices.length ? (
-        <NewMeetingForm projects={choices} locked={!!fixed} me={{ id: me.id, name: me.nickname }} source={source} />
+        <NewMeetingForm projects={choices} locked={!!fixed} me={{ id: me.id, name: me.nickname }} source={source} initialMapId={initialMapId} />
       ) : (
         <p data-testid="meeting-no-project" className="rounded-tile border border-border bg-card p-6 text-center text-muted-foreground">
           {want ? "이 프로젝트에서는 회의를 시작할 수 없어요." : "회의를 시작할 수 있는 프로젝트가 없어요."} 프로젝트의 소유자나 편집자만 회의를 시작할 수

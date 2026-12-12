@@ -5,7 +5,7 @@ import { canDeleteMap } from "@/lib/mapViews";
 import type { FolderMap } from "@/lib/mapViews";
 import type { MapListItem } from "@/server/services/maps";
 import { MapGlyph } from "./MapRow";
-import { MapActions } from "./MapActions";
+import { MapActions, meetingStartFor, type MeetingAvailability } from "./MapActions";
 import { MeetingOnlyRows } from "./MeetingOnlyRows";
 import { mergeMeetingRows } from "@/lib/mapViews";
 import type { MeetingOnlyRow } from "@/server/meetings/listing";
@@ -17,11 +17,14 @@ export function MapTable({
   showProject = true,
   folders,
   meetingOnly = [],
+  meeting,
 }: {
   maps: MapListItem[];
   showProject?: boolean;
   folders?: FolderMap;
   meetingOnly?: MeetingOnlyRow[];
+  /** 새로 만들기 meeting state: drives each row's 음성회의로 전환 button (absent = no button). */
+  meeting?: MeetingAvailability;
 }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-border bg-card shadow-card">
@@ -81,7 +84,7 @@ export function MapTable({
                 tags={m.tags}
                 folderId={m.folderId}
                 folders={canDeleteMap(m) ? (folders?.[m.projectId] ?? null) : null}
-                canEditTags={m.access !== "viewer"} withMeeting={!!m.meeting} className="justify-end" />
+                canEditTags={m.access !== "viewer"} withMeeting={!!m.meeting} meetingStart={meetingStartFor(m, meeting)} className="justify-end" />
                 </td>
               </tr>
             );

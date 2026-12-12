@@ -85,6 +85,7 @@ export default async function MapsPage({ searchParams }: { searchParams: Promise
           view={view}
           maps={own}
           meetingOnly={meetingOnly}
+          meeting={meeting}
           activity={activity}
           month={month}
           basePath="/maps"

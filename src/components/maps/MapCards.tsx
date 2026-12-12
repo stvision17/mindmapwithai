@@ -7,7 +7,7 @@ import type { FolderMap } from "@/lib/mapViews";
 import type { MapListItem } from "@/server/services/maps";
 import { TEMPLATES, type TemplateKey } from "@/lib/mindmap/templates";
 import { MapGlyph } from "./MapRow";
-import { MapActions } from "./MapActions";
+import { MapActions, meetingStartFor, type MeetingAvailability } from "./MapActions";
 import { MeetingOnlyRows } from "./MeetingOnlyRows";
 import { mergeMeetingRows } from "@/lib/mapViews";
 import type { MeetingOnlyRow } from "@/server/meetings/listing";
@@ -22,11 +22,14 @@ export function MapCards({
   showProject = true,
   folders,
   meetingOnly = [],
+  meeting,
 }: {
   maps: MapListItem[];
   showProject?: boolean;
   folders?: FolderMap;
   meetingOnly?: MeetingOnlyRow[];
+  /** 새로 만들기 meeting state: drives each row's 음성회의로 전환 button (absent = no button). */
+  meeting?: MeetingAvailability;
 }) {
   return (
     <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
@@ -71,6 +74,7 @@ export function MapCards({
               folders={canDeleteMap(m) ? (folders?.[m.projectId] ?? null) : null}
               canEditTags={m.access !== "viewer"}
               withMeeting={!!m.meeting}
+              meetingStart={meetingStartFor(m, meeting)}
               className="absolute top-2 right-2 z-10"
             />
             <div className="mt-auto space-y-1 pt-4 text-sm text-muted-foreground">
