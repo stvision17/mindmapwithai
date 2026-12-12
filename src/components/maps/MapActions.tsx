@@ -7,6 +7,7 @@ import { Mic, Star, Tag, Trash2, X } from "lucide-react";
 import { Select } from "@/components/ui/input";
 import { fieldClass } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
+import { canDeleteMap } from "@/lib/mapViews";
 
 const iconBtn =
   "grid size-11 shrink-0 cursor-pointer place-items-center rounded-control text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/35 focus-visible:outline-none disabled:opacity-50";
@@ -17,9 +18,12 @@ export type MeetingStart = { href: string } | { off: string } | null;
 /** The meeting state the list pages compute for 새로 만들기 (NewItemMenu). */
 export type MeetingAvailability = { enabled: boolean; offReason: string | null };
 
-/** No button on a map that has a meeting or that the viewer can't edit; the reason when meetings are off for them. */
-export function meetingStartFor(m: { id: string; projectId: string; access: string; meeting?: unknown }, meeting?: MeetingAvailability): MeetingStart {
-  if (!meeting?.enabled || m.meeting || m.access === "viewer") return null;
+/**
+ * No button on a map that has a meeting or whose project the viewer can't start meetings in (only project
+ * owners/editors and admins may: the same rule as moving the map to the trash); the reason when meetings are off.
+ */
+export function meetingStartFor(m: { id: string; projectId: string; access: string; sharedWithMe: boolean; meeting?: unknown }, meeting?: MeetingAvailability): MeetingStart {
+  if (!meeting?.enabled || m.meeting || !canDeleteMap(m)) return null;
   if (meeting.offReason) return { off: meeting.offReason };
   return { href: `/meetings/new?project=${encodeURIComponent(m.projectId)}&map=${encodeURIComponent(m.id)}` };
 }

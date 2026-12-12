@@ -25,7 +25,6 @@ export default async function NewMeetingPage({ searchParams }: PageProps<"/meeti
     id: p.id,
     name: p.isPersonal ? "개인 프로젝트" : p.name,
     members: (await listMembers(db, p.id)).map((x) => ({ userId: x.userId, name: x.nickname })),
-    maps: await adoptableMaps(db, me, p.id),
   });
   const withMembers = await Promise.all(projects.map(withMembersOf));
   // reachable by URL too: without the paid `meeting` bundle the form is replaced by the notice
@@ -40,7 +39,10 @@ export default async function NewMeetingPage({ searchParams }: PageProps<"/meeti
     const p = await getActiveProject(db, want);
     if (p) fixed = await withMembersOf(p);
   }
-  const choices = want ? (fixed ? [fixed] : []) : withMembers;
+  // the maps a meeting could be started on (음성회의로 전환), only for the projects this form offers
+  const choices = await Promise.all(
+    (want ? (fixed ? [fixed] : []) : withMembers).map(async (p) => ({ ...p, maps: await adoptableMaps(db, me, p.id) })),
+  );
   // from a map row's 음성회의로 전환 (?map=): preselected when it is one of the first project's maps
   const initialMapId = typeof sp.map === "string" && UUID.test(sp.map) ? sp.map : undefined;
   return (

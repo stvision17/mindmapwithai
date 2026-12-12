@@ -45,13 +45,19 @@ test("음성회의로 전환: the row button opens 새 회의 on that map; the m
   await page.getByRole("radio", { name: "기존 맵" }).check();
   await expect(page.getByRole("option", { name: `${title} — 이미 회의 맵이에요` })).toBeDisabled();
 
-  // deleting the meeting keeps the map
+  // deleting the meeting keeps the map, which can take a meeting again
   await page.goto(meetingUrl);
+  let asked = "";
   page.once("dialog", (d) => {
-    expect(d.message()).toContain("맵은 그대로 남아요");
+    asked = d.message();
     void d.accept();
   });
-  await page.getByRole("button", { name: "지우기" }).click();
+  const deleted = page.waitForResponse((r) => r.request().method() === "DELETE" && r.url().includes("/api/meetings/"));
+  await page.getByRole("button", { name: "지우기", exact: true }).first().click();
+  expect((await deleted).ok()).toBe(true);
+  expect(asked).toContain("맵은 그대로 남아요");
   await page.goto(`/projects/${projectId}?view=list`);
-  await expect(page.getByRole("row").filter({ hasText: title })).toHaveCount(1);
+  const after = page.getByRole("row").filter({ hasText: title });
+  await expect(after).toHaveCount(1);
+  await expect(after.getByRole("link", { name: "음성회의로 전환" })).toHaveCount(1);
 });

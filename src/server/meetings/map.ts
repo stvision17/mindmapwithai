@@ -20,19 +20,20 @@ export const meetingMapTitle = (title: string) =>
 
 /**
  * The meeting's map row (soft-deleted ones included); null when the meeting has no map or it is gone. `otherProject`:
- * the map was moved to another project than the meeting's.
+ * the map was moved to another project than the meeting's. `meetingDeleted`: the meeting itself was deleted (an
+ * adopted map outlives its meeting, so writers must check it).
  */
 export async function meetingMapRow(
   db: DB,
   meetingId: string,
-): Promise<{ id: string; deletedAt: Date | null; otherProject: boolean } | null> {
+): Promise<{ id: string; deletedAt: Date | null; otherProject: boolean; meetingDeleted: boolean } | null> {
   const [r] = await db
-    .select({ id: map.id, deletedAt: map.deletedAt, mapProject: map.projectId, meetingProject: meeting.projectId })
+    .select({ id: map.id, deletedAt: map.deletedAt, mapProject: map.projectId, meetingProject: meeting.projectId, meetingDeletedAt: meeting.deletedAt })
     .from(meeting)
     .innerJoin(map, eq(map.id, meeting.mapId))
     .where(eq(meeting.id, meetingId))
     .limit(1);
-  return r ? { id: r.id, deletedAt: r.deletedAt, otherProject: r.mapProject !== r.meetingProject } : null;
+  return r ? { id: r.id, deletedAt: r.deletedAt, otherProject: r.mapProject !== r.meetingProject, meetingDeleted: !!r.meetingDeletedAt } : null;
 }
 
 /**

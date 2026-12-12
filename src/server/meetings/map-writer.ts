@@ -44,12 +44,10 @@ export async function writeMeetingMap(
   if (!row || row.deletedAt || row.otherProject) return null;
   return deps.mapWrites.run(row.id, async () => {
     const now = await meetingMapRow(deps.db, meetingId);
-    if (!now || now.deletedAt || now.otherProject || now.id !== row.id) return null;
-    const first = await claimAdoptSnapshot(deps, meetingId, row.id);
+    if (!writable(now, row.id)) return null;
+    await beforeFirstWrite(deps, collab, meetingId, row.id);
     let result: DeltaResult | null = null;
     await collab.editMap(row.id, { userId: MEETING_AI_USER_ID, kind: "ai" }, (doc) => {
-      // spans on an adopted map belong to an earlier meeting's recording: this meeting's spans start fresh
-      if (first) for (const m of (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).values()) if (m.has(SPAN_KEY)) m.delete(SPAN_KEY);
       // an empty document (no root) has nothing to grow from: applyMeetingDelta drops every op
       result = applyMeetingDelta(doc, delta, o);
     });
@@ -75,7 +73,8 @@ export async function renameSpeakersInMap(deps: MapWriterDeps, meetingId: string
   if (!row || row.deletedAt || row.otherProject) return;
   await deps.mapWrites.run(row.id, async () => {
     const now = await meetingMapRow(deps.db, meetingId);
-    if (!now || now.deletedAt || now.otherProject || now.id !== row.id) return;
+    if (!writable(now, row.id)) return;
+    await beforeFirstWrite(deps, collab, meetingId, row.id);
     await collab.editMap(row.id, { userId: MEETING_AI_USER_ID, kind: "ai" }, (doc) => {
       // plan first against the live doc, then write in one transaction that never throws
       const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
@@ -138,7 +137,8 @@ async function rewriteNodeFields(
   if (!row || row.deletedAt || row.otherProject) return [];
   return deps.mapWrites.run(row.id, async () => {
     const now = await meetingMapRow(deps.db, meetingId);
-    if (!now || now.deletedAt || now.otherProject || now.id !== row.id) return [];
+    if (!writable(now, row.id)) return [];
+    await beforeFirstWrite(deps, collab, meetingId, row.id);
     const changes: TermChange[] = [];
     for (const [actor, aiOwned] of [[MEETING_AI_USER_ID, true], [userId, false]] as const) {
       await collab.editMap(row.id, { userId: actor, kind: "ai" }, (doc) => {
@@ -192,18 +192,27 @@ export async function revertTermInMap(deps: MapWriterDeps, meetingId: string, us
 
 export const ADOPT_VERSION_LABEL = "회의 전 (자동 저장)";
 
+/** The in-queue recheck: the same live map, not trashed or moved, and the meeting not deleted (an adopted map outlives it). */
+function writable(now: Awaited<ReturnType<typeof meetingMapRow>>, mapId: string): boolean {
+  return !!now && !now.deletedAt && !now.otherProject && !now.meetingDeleted && now.id === mapId;
+}
+
 /**
- * 음성회의로 전환: before the meeting AI's first write to an adopted map, saves the map as it was (once per meeting;
- * the conditional update decides between racing writes). Runs inside the per-map queue. true = this call took it.
+ * 음성회의로 전환: before the meeting's first write to an adopted map (delta, speaker rename or term), saves the map as
+ * it was, then clears the spans left by an earlier meeting's recording, then marks it done. Runs inside the per-map
+ * queue, so writes of one meeting never race here. A failed save throws: the write does not happen without it.
  */
-async function claimAdoptSnapshot(deps: MapWriterDeps, meetingId: string, mapId: string): Promise<boolean> {
-  const won = await deps.db
-    .update(meeting)
-    .set({ adoptSnapshotAt: new Date() })
-    .where(and(eq(meeting.id, meetingId), eq(meeting.mapAdopted, true), isNull(meeting.adoptSnapshotAt)))
-    .returning({ id: meeting.id });
-  if (!won.length) return false;
-  const snapshot = await currentState(deps.db, deps.collab, mapId);
+export async function beforeFirstWrite(deps: MapWriterDeps, collab: CollabHandle, meetingId: string, mapId: string): Promise<void> {
+  const [m] = await deps.db
+    .select({ adopted: meeting.mapAdopted, at: meeting.adoptSnapshotAt })
+    .from(meeting)
+    .where(eq(meeting.id, meetingId))
+    .limit(1);
+  if (!m?.adopted || m.at) return;
+  const snapshot = await currentState(deps.db, collab, mapId);
   if (snapshot) await insertVersion(deps.db, { mapId, createdBy: MEETING_AI_USER_ID, label: ADOPT_VERSION_LABEL, snapshot });
-  return true;
+  await collab.editMap(mapId, { userId: MEETING_AI_USER_ID, kind: "ai" }, (doc) => {
+    for (const n of (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).values()) if (n.has(SPAN_KEY)) n.delete(SPAN_KEY);
+  });
+  await deps.db.update(meeting).set({ adoptSnapshotAt: new Date() }).where(and(eq(meeting.id, meetingId), isNull(meeting.adoptSnapshotAt)));
 }
