@@ -1,8 +1,11 @@
+import { and, eq, isNull } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
+import { meeting } from "@/server/db/schema";
+import { currentState, insertVersion } from "@/server/services/versions";
 import type { CollabHandle } from "@/server/runtime";
 import type { KeyedQueue } from "@/server/mcp/tools";
 import type * as Y from "yjs";
-import { FLAG_KEY } from "@/lib/mindmap/doc";
+import { FLAG_KEY, SPAN_KEY } from "@/lib/mindmap/doc";
 import { MAX_NOTE, MAX_TEXT } from "@/server/mcp/mapOps";
 import { applyMeetingDelta, isAiOwned, type MapDelta } from "./map-delta";
 import { meetingMapRow } from "./map";
@@ -42,8 +45,11 @@ export async function writeMeetingMap(
   return deps.mapWrites.run(row.id, async () => {
     const now = await meetingMapRow(deps.db, meetingId);
     if (!now || now.deletedAt || now.otherProject || now.id !== row.id) return null;
+    const first = await claimAdoptSnapshot(deps, meetingId, row.id);
     let result: DeltaResult | null = null;
     await collab.editMap(row.id, { userId: MEETING_AI_USER_ID, kind: "ai" }, (doc) => {
+      // spans on an adopted map belong to an earlier meeting's recording: this meeting's spans start fresh
+      if (first) for (const m of (doc.getMap("nodes") as Y.Map<Y.Map<unknown>>).values()) if (m.has(SPAN_KEY)) m.delete(SPAN_KEY);
       // an empty document (no root) has nothing to grow from: applyMeetingDelta drops every op
       result = applyMeetingDelta(doc, delta, o);
     });
@@ -182,4 +188,22 @@ export async function revertTermInMap(deps: MapWriterDeps, meetingId: string, us
     const c = byKey.get(`${id}:${field}`);
     return c && value === c.after ? c.before : null;
   });
+}
+
+export const ADOPT_VERSION_LABEL = "회의 전 (자동 저장)";
+
+/**
+ * 음성회의로 전환: before the meeting AI's first write to an adopted map, saves the map as it was (once per meeting;
+ * the conditional update decides between racing writes). Runs inside the per-map queue. true = this call took it.
+ */
+async function claimAdoptSnapshot(deps: MapWriterDeps, meetingId: string, mapId: string): Promise<boolean> {
+  const won = await deps.db
+    .update(meeting)
+    .set({ adoptSnapshotAt: new Date() })
+    .where(and(eq(meeting.id, meetingId), eq(meeting.mapAdopted, true), isNull(meeting.adoptSnapshotAt)))
+    .returning({ id: meeting.id });
+  if (!won.length) return false;
+  const snapshot = await currentState(deps.db, deps.collab, mapId);
+  if (snapshot) await insertVersion(deps.db, { mapId, createdBy: MEETING_AI_USER_ID, label: ADOPT_VERSION_LABEL, snapshot });
+  return true;
 }

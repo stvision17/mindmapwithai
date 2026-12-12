@@ -34,7 +34,10 @@ import {
   AI_SPENT_NOTE, FINAL_MAX_RETRIES, FINAL_TIMEOUT_MS, FinalNoMapSchema, FinalSchema, InterimReportSchema, InterimSchema, MAX_FINAL_REPORTS, MergeSchema, generateFinalReport, generateInterimReport,
   hasInterimTimer, saveFinal, type MeetingAiDeps,
 } from "@/server/meetings/ai";
-import { renameSpeakersInMap, writeMeetingMap } from "@/server/meetings/map-writer";
+import { ADOPT_VERSION_LABEL, renameSpeakersInMap, writeMeetingMap } from "@/server/meetings/map-writer";
+import { mapVersion } from "@/server/db/schema";
+import { createMap } from "@/server/services/maps";
+import { fromOutline } from "@/lib/mindmap/outline";
 import { applyReview } from "@/server/meetings/review";
 import { createMeetingAudioServer, type MeetingAudioHandle } from "@/server/meetings/audio-socket";
 import { signMeetingToken } from "@/server/meetings/audio-auth";
@@ -1233,5 +1236,58 @@ describe("meeting AI: report mail", () => {
     await generateFinalReport(deps(createFakeAiClient()), id);
     expect((await reportOf(id)).final).toBeTruthy();
     expect(await mails()).toHaveLength(0);
+  });
+});
+
+
+// ─────────────────────────────────────────────────────────────── 음성회의로 전환 (adopted map)
+
+describe("meeting AI on an adopted map", () => {
+  /** An existing map with a human node 「사람 메모」 carrying a span from an earlier meeting, and a meeting on it. */
+  async function adopted() {
+    const mapId = (await createMap(db, owner.id, { projectId, title: "기존 맵", templateKey: "blank" })).id;
+    const doc = new Y.Doc();
+    fromOutline(doc, ["- 기존 맵", "  - 사람 메모"].join("\n"));
+    const human = flat(getTree(doc)).find((n) => n.text === "사람 메모")!;
+    (doc.getMap("nodes").get(human.id) as Y.Map<unknown>).set(SPAN_KEY, { startMs: 5, endMs: 9 });
+    await db.update(map).set({ ydoc: Buffer.from(Y.encodeStateAsUpdate(doc)) }).where(eq(map.id, mapId));
+    const m = await createMeeting(db, owner, { projectId, title: "회의", source: "live", attendees: [], mapId });
+    await db.update(meeting).set({ status: "recording", startedAt: new Date() }).where(eq(meeting.id, m.id));
+    const root = getTree(doc).id;
+    return { id: m.id, mapId, root, human: human.id };
+  }
+  const add = (root: string, text: string) => ({ ...EMPTY_DELTA, add: [{ ref: "a", parent: root, text, lines: [1, 1] as [number, number] }] });
+  const versions = async (mapId: string) => db.select().from(mapVersion).where(eq(mapVersion.mapId, mapId));
+
+  it("saves one 회의 전 version before the first write, clears old spans, keeps human text", async () => {
+    const a = await adopted();
+    const spans = { lineSpans: [{ startMs: 100, endMs: 200 }] };
+    await writeMeetingMap(deps(null), a.id, add(a.root, "첫 추가"), { ...spans, mode: "live" });
+    await writeMeetingMap(deps(null), a.id, add(a.root, "둘째 추가"), { ...spans, mode: "final" });
+    const vs = await versions(a.mapId);
+    expect(vs.map((v) => v.label)).toEqual([ADOPT_VERSION_LABEL]);
+    expect(vs[0].createdBy).toBe(MEETING_AI_USER_ID);
+    expect((await meetingRow(a.id)).adoptSnapshotAt).not.toBeNull();
+    const doc = await liveDoc(a.mapId);
+    const human = doc.getMap("nodes").get(a.human) as Y.Map<unknown>;
+    expect(human.get("text")).toBe("사람 메모");
+    expect(human.get(SPAN_KEY) ?? null).toBeNull();
+    expect(await texts(a.mapId)).toEqual(expect.arrayContaining(["첫 추가", "둘째 추가"]));
+    expect((await nodeNamed(a.mapId, "첫 추가"))!.meetingSpan).toEqual({ startMs: 100, endMs: 200 });
+  });
+
+  it("a meeting that made its own map saves no such version", async () => {
+    const id = await newMeeting();
+    const mapId = await withMap(id);
+    await writeMeetingMap(deps(null), id, add(getTree(await liveDoc(mapId)).id, "추가"), { lineSpans: [{ startMs: 0, endMs: 1 }], mode: "live" });
+    expect((await versions(mapId)).filter((v) => v.label === ADOPT_VERSION_LABEL)).toEqual([]);
+  });
+
+  it("an adopted map trashed before the first write: no write, no version", async () => {
+    const a = await adopted();
+    // (softDeleteMap refuses while the meeting records; the guard under test only reads map.deletedAt)
+    await db.update(map).set({ deletedAt: new Date() }).where(eq(map.id, a.mapId));
+    expect(await writeMeetingMap(deps(null), a.id, add(a.root, "추가"), { lineSpans: [{ startMs: 0, endMs: 1 }], mode: "live" })).toBeNull();
+    expect(await versions(a.mapId)).toEqual([]);
   });
 });
