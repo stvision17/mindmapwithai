@@ -12,6 +12,7 @@ import { EFFORT, MEETING_FINAL_NO_MAP_SYSTEM, MEETING_INTERIM_REPORT_SYSTEM, SYS
 import { MAX_OUTLINE_CHARS, modelFor, runAiCall } from "@/server/ai/service";
 import { currentState } from "@/server/services/versions";
 import { getTree, type TreeNode } from "@/lib/mindmap/doc";
+import { meetingOutline } from "./outline";
 import { notifyMeetingReport } from "@/server/mail/notify";
 import { publish } from "./events";
 import { ensureMeetingMap, meetingMapRow } from "./map";
@@ -184,27 +185,7 @@ function toDelta(w: WireDeltaT): MapDelta {
 
 const deltaEmpty = (d: MapDelta) => !d.add.length && !d.rewrite.length && !d.remove.length && !d.flags.length;
 
-/**
- * The map as the AI sees it: `[<id>] (ai|사람) text`, indented two spaces per depth. `ai` only for AI-owned nodes
- * (isAiOwned); every other node, the root included, is `(사람)` (protected).
- */
-export function meetingOutline(doc: Y.Doc): string {
-  const nodes = doc.getMap("nodes") as Y.Map<Y.Map<unknown>>;
-  let tree: TreeNode;
-  try {
-    tree = getTree(doc);
-  } catch {
-    return "";
-  }
-  const out: string[] = [];
-  const walk = (n: TreeNode, depth: number) => {
-    const m = nodes.get(n.id);
-    out.push(`${"  ".repeat(depth)}[${n.id}] (${m && isAiOwned(m) ? "ai" : "사람"}) ${oneLine(n.text)}`);
-    for (const c of n.children) walk(c, depth + 1);
-  };
-  walk(tree, 0);
-  return out.join("\n");
-}
+export { meetingOutline };
 
 /** The meeting map's outline, or null when there is no live map (none, trashed, moved to another project, empty or too large). */
 async function loadOutline(deps: MeetingAiDeps, meetingId: string): Promise<string | null> {

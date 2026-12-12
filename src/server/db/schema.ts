@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   pgTable, text, timestamp, boolean, integer, date, jsonb, customType, doublePrecision,
   primaryKey, unique, index, uniqueIndex,
@@ -236,6 +237,10 @@ export const meeting = pgTable("meeting", {
   mapLinkedAt: timestamp("map_linked_at"),
   /** Who grows the meeting map: the AI during and after the meeting (auto), or the people only (manual; one-way switch). */
   mapMode: text("map_mode", { enum: ["auto", "manual"] }).default("auto").notNull(),
+  /** The meeting was started on an existing map (음성회의로 전환): deleting the meeting leaves the map. */
+  mapAdopted: boolean("map_adopted").default(false).notNull(),
+  /** When the 「회의 전 (자동 저장)」 version of an adopted map was taken (before the meeting AI's first write). */
+  adoptSnapshotAt: timestamp("adopt_snapshot_at"),
   /** meeting_terms model calls made for this meeting's materials (capped: MATERIAL_MAX_TERMS_CALLS). */
   materialTermsCalls: integer("material_terms_calls").default(0).notNull(),
   /** Speaker index (as string) → meeting_attendee.id; several speakers may share one attendee. */
@@ -243,7 +248,11 @@ export const meeting = pgTable("meeting", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
   deletedAt: timestamp("deleted_at"),
-}, (t) => [index("meeting_project_created_idx").on(t.projectId, t.createdAt)]);
+}, (t) => [
+  index("meeting_project_created_idx").on(t.projectId, t.createdAt),
+  // one map = at most one meeting that isn't deleted
+  uniqueIndex("meeting_map_live_uq").on(t.mapId).where(sql`${t.deletedAt} is null`),
+]);
 
 export const meetingAttendee = pgTable("meeting_attendee", {
   id: id(),

@@ -66,12 +66,14 @@ export async function meetingContextFor(
   if (!spans.length) return null;
 
   const [m] = await db
-    .select({ id: meeting.id })
+    .select({ id: meeting.id, mapAdopted: meeting.mapAdopted, adoptSnapshotAt: meeting.adoptSnapshotAt })
     .from(meeting)
     .where(and(eq(meeting.mapId, mapId), isNull(meeting.deletedAt)))
     .orderBy(desc(meeting.createdAt), desc(meeting.id))
     .limit(1);
   if (!m) return null;
+  // an adopted map keeps spans of an earlier meeting until the meeting AI first writes (it clears them then)
+  if (m.mapAdopted && !m.adoptSnapshotAt) return null;
   const access = await getMeetingAccessByUserId(db, userId, m.id);
   if (!access) return null;
 
