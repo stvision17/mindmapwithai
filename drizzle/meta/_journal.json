@@ -120,6 +120,13 @@
       "when": 1796778543076,
       "tag": "0016_map_view",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797036711707,
+      "tag": "0017_meeting_adopted_map",
+      "breakpoints": true
     }
   ]
 }

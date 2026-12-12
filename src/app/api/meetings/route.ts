@@ -29,6 +29,7 @@ export async function POST(req: Request) {
       source: b.source as "live" | "upload",
       attendees: (b.attendees ?? []) as AttendeeInput[],
       mapMode: b.mapMode as "auto" | "manual" | undefined,
+      mapId: typeof b.mapId === "string" ? b.mapId : undefined,
     });
     return Response.json({ meeting }, { status: 201 });
   } catch (e) {

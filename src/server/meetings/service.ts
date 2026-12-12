@@ -1,3 +1,4 @@
+import { ADOPT_TAKEN, checkAdoptable } from "./adopt";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
@@ -230,7 +231,7 @@ async function checkAttendees(
 export async function createMeeting(
   db: DB,
   u: SessionUser,
-  i: { projectId: string; title: string; source: "live" | "upload"; attendees: AttendeeInput[]; mapMode?: "auto" | "manual" },
+  i: { projectId: string; title: string; source: "live" | "upload"; attendees: AttendeeInput[]; mapMode?: "auto" | "manual"; mapId?: string },
 ): Promise<Meeting> {
   if (typeof i.projectId !== "string" || !i.projectId) throw new AppError("VALIDATION", "잘못된 요청입니다");
   const { role, ok } = await roleOf(db, u, i.projectId);
@@ -246,14 +247,30 @@ export async function createMeeting(
   const mapMode = i.source === "upload" ? "auto" : (i.mapMode ?? "auto");
   const attendees = await checkAttendees(db, i.projectId, i.attendees ?? []);
   const { maxMinutes } = await meetingSettings(db);
-  return db.transaction(async (tx) => {
-    const [m] = await tx
-      .insert(meeting)
-      .values({ projectId: i.projectId, createdBy: u.id, title, source: i.source, mapMode, limitSec: maxMinutes * 60 })
-      .returning();
-    if (attendees.length) await tx.insert(meetingAttendee).values(attendees.map((a) => ({ ...a, meetingId: m.id })));
-    return m;
-  });
+  // 음성회의로 전환: the existing map is linked now, so ensureMeetingMap never makes one
+  if (i.mapId !== undefined) await checkAdoptable(db, u, i.projectId, i.mapId);
+  const adopted = i.mapId !== undefined ? { mapId: i.mapId, mapLinkedAt: new Date(), mapAdopted: true } : {};
+  try {
+    return await db.transaction(async (tx) => {
+      const [m] = await tx
+        .insert(meeting)
+        .values({ projectId: i.projectId, createdBy: u.id, title, source: i.source, mapMode, limitSec: maxMinutes * 60, ...adopted })
+        .returning();
+      if (attendees.length) await tx.insert(meetingAttendee).values(attendees.map((a) => ({ ...a, meetingId: m.id })));
+      return m;
+    });
+  } catch (e) {
+    // two people took the same map at once: meeting_map_live_uq lets one through
+    if (i.mapId !== undefined && uniqueViolation(e)) throw new AppError("CONFLICT", ADOPT_TAKEN);
+    throw e;
+  }
+}
+
+function uniqueViolation(e: unknown): boolean {
+  for (let x: unknown = e; x && typeof x === "object"; x = (x as { cause?: unknown }).cause) {
+    if ((x as { code?: unknown }).code === "23505") return true;
+  }
+  return false;
 }
 
 export async function listMeetings(db: DB, u: SessionUser, projectId: string): Promise<MeetingListItem[]> {
@@ -420,8 +437,8 @@ export async function trashableMapId(db: DB, u: SessionUser, meetingId: string):
 export async function deleteMeeting(db: DB, u: SessionUser, meetingId: string): Promise<void> {
   const m = await requireManage(db, u, meetingId);
   if (m.status === "recording") throw new AppError("CONFLICT", "녹음 중인 회의는 지울 수 없어요");
-  // with a live map the user may delete, both go to the trash together (restorable)
-  const mapId = await trashableMapId(db, u, meetingId);
+  // with a live map the user may delete, both go to the trash together (restorable); an adopted map stays
+  const mapId = m.mapAdopted ? null : await trashableMapId(db, u, meetingId);
   if (mapId) return softDeleteMap(db, u.id, mapId);
   // no restorable path: hidden for good. Guarded so a recording that started after the check above is not cut off.
   const hidden = await db
