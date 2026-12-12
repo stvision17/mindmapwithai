@@ -37,3 +37,19 @@ export function mergeMeetingRows<M extends { recentAt: Date }, R extends { updat
   while (i < rows.length) out.push({ meeting: rows[i++] });
   return out;
 }
+
+/** 음성회의로 전환 for one map row: a link, the reason it can't be used, or no button. */
+export type MeetingStart = { href: string } | { off: string } | null;
+
+/** The meeting state the list pages compute for 새로 만들기 (NewItemMenu). */
+export type MeetingAvailability = { enabled: boolean; offReason: string | null };
+
+/**
+ * No button on a map that has a meeting or whose project the viewer can't start meetings in (only project
+ * owners/editors and admins may: the same rule as moving the map to the trash); the reason when meetings are off.
+ */
+export function meetingStartFor(m: { id: string; projectId: string; access: string; sharedWithMe: boolean; meeting?: unknown }, meeting?: MeetingAvailability): MeetingStart {
+  if (!meeting?.enabled || m.meeting || !canDeleteMap(m)) return null;
+  if (meeting.offReason) return { off: meeting.offReason };
+  return { href: `/meetings/new?project=${encodeURIComponent(m.projectId)}&map=${encodeURIComponent(m.id)}` };
+}

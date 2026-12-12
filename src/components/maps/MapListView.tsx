@@ -7,7 +7,7 @@ import type { MapListItem } from "@/server/services/maps";
 import type { MeetingOnlyRow } from "@/server/meetings/listing";
 import { EmptyState } from "@/components/ui/empty";
 import { MapCards } from "./MapCards";
-import type { MeetingAvailability } from "./MapActions";
+import type { MeetingAvailability } from "@/lib/mapViews";
 import { MapTable } from "./MapTable";
 import { MapCalendar } from "./MapCalendar";
 
