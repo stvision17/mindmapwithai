@@ -56,6 +56,8 @@ describe("a meeting on an existing map (음성회의로 전환)", () => {
     const other = await newMap("다른 맵");
     const both = await Promise.allSettled([createMeeting(db, owner, upload(other)), createMeeting(db, editor, upload(other))]);
     expect(both.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const refused = both.find((r): r is PromiseRejectedResult => r.status === "rejected")!;
+    expect(refused.reason).toMatchObject({ code: "CONFLICT", message: ADOPT_TAKEN });
   });
 
   it("refuses a map of another project, a trashed map, and a viewer", async () => {

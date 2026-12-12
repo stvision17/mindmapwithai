@@ -3,7 +3,8 @@ import * as Y from "yjs";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { map, meeting } from "@/server/db/schema";
-import { can, getMapAccess } from "@/server/authz/permissions";
+import { can, canCreateMapInProject, getMapAccess } from "@/server/authz/permissions";
+import { getProjectRole } from "@/server/services/projects";
 import { MAX_OUTLINE_CHARS } from "@/server/ai/service";
 import { AppError } from "@/server/errors";
 import { meetingOutline } from "./outline";
@@ -34,15 +35,17 @@ async function takenIds(db: DB, mapIds: string[]): Promise<Set<string>> {
   return new Set(rows.map((r) => r.mapId!));
 }
 
-/** The project's maps the user can edit, newest first; `reason` says why one can't take a meeting (null = it can). */
+/**
+ * The project's maps, newest first, for someone who may start meetings there (project owner/editor or admin: they can
+ * edit every map of it; anyone else gets []). `reason` says why one can't take a meeting (null = it can).
+ */
 export async function adoptableMaps(db: DB, u: SessionUser, projectId: string): Promise<{ id: string; title: string; reason: string | null }[]> {
-  const rows = await db
+  if (!canCreateMapInProject(u.role === "admin", await getProjectRole(db, u.id, projectId))) return [];
+  const editable = await db
     .select({ id: map.id, title: map.title, bytes: sql<number>`coalesce(octet_length(${map.ydoc}), 0)` })
     .from(map)
     .where(and(eq(map.projectId, projectId), isNull(map.deletedAt)))
     .orderBy(desc(map.updatedAt));
-  const editable: typeof rows = [];
-  for (const r of rows) if (can(await getMapAccess(db, u.id, r.id), "edit")) editable.push(r);
   const taken = await takenIds(db, editable.map((r) => r.id));
   const out: { id: string; title: string; reason: string | null }[] = [];
   for (const r of editable) {

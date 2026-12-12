@@ -903,7 +903,7 @@ describe("meeting AI: the meeting map", () => {
     expect(ev.some((e) => e.type === "status" && e.mapId === mapId)).toBe(true);
     // a second call returns the same map
     expect(await ensureMeetingMap(db, id)).toBe(mapId);
-    expect(await meetingMapRow(db, id)).toEqual({ id: mapId, deletedAt: null, otherProject: false });
+    expect(await meetingMapRow(db, id)).toEqual({ id: mapId, deletedAt: null, otherProject: false, meetingDeleted: false });
 
     // a 200-character title is cut to 200
     const long = await newMeeting();
@@ -1281,6 +1281,14 @@ describe("meeting AI on an adopted map", () => {
     const mapId = await withMap(id);
     await writeMeetingMap(deps(null), id, add(getTree(await liveDoc(mapId)).id, "추가"), { lineSpans: [{ startMs: 0, endMs: 1 }], mode: "live" });
     expect((await versions(mapId)).filter((v) => v.label === ADOPT_VERSION_LABEL)).toEqual([]);
+  });
+
+  it("a deleted adopted meeting no longer writes to the map it left behind", async () => {
+    const a = await adopted();
+    await db.update(meeting).set({ deletedAt: new Date() }).where(eq(meeting.id, a.id));
+    expect(await writeMeetingMap(deps(null), a.id, add(a.root, "늦은 추가"), { lineSpans: [{ startMs: 0, endMs: 1 }], mode: "final" })).toBeNull();
+    expect(await texts(a.mapId)).not.toContain("늦은 추가");
+    expect(await versions(a.mapId)).toEqual([]);
   });
 
   it("an adopted map trashed before the first write: no write, no version", async () => {

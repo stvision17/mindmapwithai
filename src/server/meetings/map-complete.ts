@@ -10,6 +10,7 @@ import { MAX_OUTLINE_CHARS, modelFor, runAiCall } from "@/server/ai/service";
 import { currentState, insertVersion } from "@/server/services/versions";
 import { publish } from "./events";
 import { meetingMapRow } from "./map";
+import { beforeFirstWrite } from "./map-writer";
 import { materialsForPrompt } from "./materials";
 import { attendeeNames, mmss, speakerLabel } from "./speakers";
 import { MEETING_AI_USER_ID } from "./system-user";
@@ -574,7 +575,9 @@ async function complete(
 
   const out = await deps.mapWrites.run(row.id, async () => {
     const cur = await meetingMapRow(db, meetingId);
-    if (!cur || cur.deletedAt || cur.otherProject || cur.id !== row.id) return null;
+    if (!cur || cur.deletedAt || cur.otherProject || cur.meetingDeleted || cur.id !== row.id) return null;
+    // an adopted map in 직접 정리 mode gets its first meeting write here: 회의 전 version and span reset first
+    await beforeFirstWrite(deps, collab, meetingId, row.id);
     const commented = new Set(
       (await db.selectDistinct({ nodeId: comment.nodeId }).from(comment).where(eq(comment.mapId, row.id))).map((c) => c.nodeId),
     );

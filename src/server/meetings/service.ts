@@ -266,9 +266,11 @@ export async function createMeeting(
   }
 }
 
+/** The one-meeting-per-map index refused the insert (another unique index is a different error). */
 function uniqueViolation(e: unknown): boolean {
   for (let x: unknown = e; x && typeof x === "object"; x = (x as { cause?: unknown }).cause) {
-    if ((x as { code?: unknown }).code === "23505") return true;
+    const err = x as { code?: unknown; constraint?: unknown; message?: unknown };
+    if (err.code === "23505" && (err.constraint === "meeting_map_live_uq" || String(err.message ?? "").includes("meeting_map_live_uq"))) return true;
   }
   return false;
 }

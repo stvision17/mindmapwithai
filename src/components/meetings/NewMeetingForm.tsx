@@ -38,11 +38,16 @@ export function NewMeetingForm({
 }) {
   const router = useRouter();
   const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
-  const initialMap = projects[0]?.maps.find((x) => x.id === initialMapId && !x.reason);
+  // from 음성회의로 전환: that map chosen; one that can't be used keeps 기존 맵 on with the reason (never a silent 새 맵)
+  const asked = initialMapId ? projects[0]?.maps.find((x) => x.id === initialMapId) : undefined;
+  const initialMap = asked && !asked.reason ? asked : undefined;
   const [title, setTitle] = useState(initialMap?.title ?? "");
-  // "" = 새 맵 (the meeting makes its own map)
+  // "" = no map chosen yet (with 기존 맵) or 새 맵
   const [mapId, setMapId] = useState(initialMap?.id ?? "");
-  const [existing, setExisting] = useState(!!initialMap);
+  const [existing, setExisting] = useState(!!initialMapId);
+  const [mapNote, setMapNote] = useState<string | null>(
+    initialMapId && !initialMap ? `${asked ? `「${asked.title}」은 고를 수 없어요: ${asked.reason}` : "이 맵으로는 회의를 시작할 수 없어요"}. 다른 맵을 고르거나 새 맵으로 시작하세요.` : null,
+  );
   const [picked, setPicked] = useState<Set<string>>(() => new Set([me.id]));
   const [names, setNames] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
@@ -116,6 +121,7 @@ export function NewMeetingForm({
               setPicked(new Set([me.id]));
               setExisting(false);
               setMapId("");
+              setMapNote(null);
             }}
           >
             {projects.map((p) => (
@@ -209,6 +215,11 @@ export function NewMeetingForm({
             </label>
           ))}
         </div>
+        {mapNote && (
+          <p role="status" data-testid="map-note" className="mt-1 rounded-control bg-muted px-3 py-2 text-sm">
+            {mapNote}
+          </p>
+        )}
         {existing && (
           <Select aria-label="회의에 쓸 맵" value={mapId} onChange={(e) => setMapId(e.target.value)} className="mt-1">
             <option value="">맵을 고르세요</option>
