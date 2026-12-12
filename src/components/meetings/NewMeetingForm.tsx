@@ -210,7 +210,10 @@ export function NewMeetingForm({
         <div className="flex flex-wrap gap-4 text-sm">
           {([[false, "새 맵"], [true, "기존 맵"]] as const).map(([v, label]) => (
             <label key={label} className="inline-flex min-h-11 cursor-pointer items-center gap-2">
-              <input type="radio" name="mapTarget" checked={existing === v} onChange={() => setExisting(v)} className="size-4 accent-primary" />
+              <input type="radio" name="mapTarget" checked={existing === v} onChange={() => {
+                  setExisting(v);
+                  setMapNote(null);
+                }} className="size-4 accent-primary" />
               {label}
             </label>
           ))}
@@ -221,7 +224,10 @@ export function NewMeetingForm({
           </p>
         )}
         {existing && (
-          <Select aria-label="회의에 쓸 맵" value={mapId} onChange={(e) => setMapId(e.target.value)} className="mt-1">
+          <Select aria-label="회의에 쓸 맵" value={mapId} onChange={(e) => {
+              setMapId(e.target.value);
+              setMapNote(null);
+            }} className="mt-1">
             <option value="">맵을 고르세요</option>
             {(project?.maps ?? []).map((x) => (
               <option key={x.id} value={x.id} disabled={!!x.reason}>
