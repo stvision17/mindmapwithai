@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 import type { MeetingStart } from "@/lib/mapViews";
 
 const iconBtn =
-  "grid size-11 shrink-0 cursor-pointer place-items-center rounded-control text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/35 focus-visible:outline-none disabled:opacity-50";
+  "grid h-11 w-9 shrink-0 cursor-pointer place-items-center rounded-control text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/35 focus-visible:outline-none disabled:opacity-50";
 
 /** Favorite toggle and two-step "move to trash" for one map. */
 export function MapActions({

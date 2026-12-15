@@ -48,9 +48,9 @@ export function MapCards({
             <span aria-hidden className="absolute inset-x-0 top-0 h-(--stripe)" style={{ background: hue }} />
             <div className="flex items-start gap-3">
               <MapGlyph seed={m.projectId} />
-              <div className="min-w-0 flex-1 pr-24">
+              <div className="min-w-0 flex-1">
                 {/* The title link stretches over the whole card; actions sit above it. */}
-                <Link href={mapHref(m)} className="line-clamp-2 font-semibold outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-3 focus-visible:after:ring-ring/35 focus-visible:after:rounded-xl">
+                <Link href={mapHref(m)} className="line-clamp-2 font-semibold break-words outline-none after:absolute after:inset-0 after:content-[''] focus-visible:after:ring-3 focus-visible:after:ring-ring/35 focus-visible:after:rounded-xl">
                   {m.title}
                 </Link>
                 <p className="mt-0.5 flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -64,20 +64,20 @@ export function MapCards({
                 </p>
                 {m.meeting && <MeetingBadge m={m.meeting} className="mt-1.5" />}
               </div>
+              <MapActions
+                key={String(m.isFavorite)}
+                mapId={m.id}
+                isFavorite={m.isFavorite}
+                canDelete={canDeleteMap(m)}
+                tags={m.tags}
+                folderId={m.folderId}
+                folders={canDeleteMap(m) ? (folders?.[m.projectId] ?? null) : null}
+                canEditTags={m.access !== "viewer"}
+                withMeeting={!!m.meeting}
+                meetingStart={meetingStartFor(m, meeting)}
+                className="relative z-10 -mt-2 -mr-2 shrink-0"
+              />
             </div>
-            <MapActions
-              key={String(m.isFavorite)}
-              mapId={m.id}
-              isFavorite={m.isFavorite}
-              canDelete={canDeleteMap(m)}
-              tags={m.tags}
-              folderId={m.folderId}
-              folders={canDeleteMap(m) ? (folders?.[m.projectId] ?? null) : null}
-              canEditTags={m.access !== "viewer"}
-              withMeeting={!!m.meeting}
-              meetingStart={meetingStartFor(m, meeting)}
-              className="absolute top-2 right-2 z-10"
-            />
             <div className="mt-auto space-y-1 pt-4 text-sm text-muted-foreground">
               {(tpl || m.tags.length > 0) && (
                 <p className="flex flex-wrap gap-x-2 gap-y-0.5">
