@@ -80,7 +80,7 @@ describe("connecting Google Drive", () => {
     const live = rows.find((r) => r.status === "ok")!;
     const folder = g.files.get(live.folderId!)!;
     expect(folder.name).toBe("영업팀");
-    expect(g.files.get(folder.parents[0])!.name).toBe("STVISION 마인드맵");
+    expect(g.files.get(folder.parents[0])!.name).toBe("생각지도");
   });
 
   it("disconnecting retires (Google's grant is kept for project connections); someone else's is not found", async () => {

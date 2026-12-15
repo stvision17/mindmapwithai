@@ -8,6 +8,7 @@ import { getMeetingAccess } from "@/server/meetings/service";
 import { getSetting } from "@/server/services/settings";
 import { localOpen, localPut, localRemove, newRef } from "./local";
 import { brokenError, connectionUsable, projectConnection, withDrive } from "./connections";
+import { ROOT_FOLDER } from "./connect";
 import { ensureFolder, GoogleHttpError, openStream, trash, upload } from "./google";
 import { storageConnection } from "@/server/db/schema";
 
@@ -112,7 +113,7 @@ async function saveToGoogle(
       // the project folder was deleted in Drive: make it again once
       if (!(e instanceof GoogleHttpError) || e.status !== 404) throw e;
       const [p] = await db.select({ name: project.name }).from(project).where(eq(project.id, input.projectId)).limit(1);
-      folderId = await withDrive(db, conn.id, (token) => ensureFolder(token, ["STVISION 마인드맵", p?.name ?? "프로젝트"]));
+      folderId = await withDrive(db, conn.id, (token) => ensureFolder(token, [ROOT_FOLDER, p?.name ?? "프로젝트"]));
       await db.update(storageConnection).set({ folderId }).where(eq(storageConnection.id, conn.id));
       return put();
     });

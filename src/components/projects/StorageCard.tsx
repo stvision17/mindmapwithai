@@ -57,7 +57,7 @@ export function StorageCard({
             <HardDrive aria-hidden className="size-4 text-muted-foreground" />
             <span className="font-semibold">구글 드라이브</span>
             <span className="text-muted-foreground">
-              {storage.ownerNickname}님 계정{storage.email ? ` (${storage.email})` : ""} · 「STVISION 마인드맵」 폴더
+              {storage.ownerNickname}님 계정{storage.email ? ` (${storage.email})` : ""} · 「생각지도」 폴더
             </span>
           </p>
           {storage.status === "broken" && (
