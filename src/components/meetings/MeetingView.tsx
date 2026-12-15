@@ -71,6 +71,8 @@ export type MeetingDetailDto = {
   minutes: StoredFileDto[];
   /** 「녹음 받기」 is offered: the assembled recording exists. */
   hasRecording: boolean;
+  /** Google Drive is set up on this server (「내 드라이브에서 / 내 드라이브에 저장」). */
+  driveEnabled: boolean;
   /** Materials were added or removed since the last final report. */
   materialsChanged: boolean;
   /** Final report attempts left (0: 「자료로 다시 정리」 and 다시 시도 are not offered). */
@@ -268,6 +270,7 @@ export function MeetingView({
         meetingId={id}
         materials={detail.materials}
         canEdit={manage}
+        driveEnabled={detail.driveEnabled}
         onChange={(materials) => {
           setDetail((d) => ({ ...d, materials }));
           // 「자료로 다시 정리」 shows once the materials differ from the last final report's (materialsChanged)
@@ -281,6 +284,7 @@ export function MeetingView({
         minutes={detail.minutes}
         canSave={manage}
         hasRecording={detail.hasRecording}
+        driveEnabled={detail.driveEnabled}
         onMinutes={(minutes) => setDetail((d) => ({ ...d, minutes }))}
       />
       {isDone && hasFinal && (

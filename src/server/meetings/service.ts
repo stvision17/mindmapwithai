@@ -1,5 +1,6 @@
 import { ADOPT_TAKEN, checkAdoptable } from "./adopt";
 import { listFiles, removeFilesWhere } from "@/server/storage/files";
+import { googleConfigured } from "@/server/storage/google";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
@@ -346,6 +347,7 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
     minutes: await listFiles(db, meetingId, "minutes"),
     // a finished meeting only: before that audio.wav may still be re-assembled
     hasRecording: m.status === "done" && (await hasAssembledAudio(meetingId)),
+    driveEnabled: googleConfigured(),
   };
 }
 

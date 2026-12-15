@@ -116,6 +116,8 @@ export interface MapEditorProps {
    * is billed to the acting user, so the AI buttons follow these on every map (a meeting map too).
    */
   features?: Features | null;
+  /** Google Drive is set up on this server (node attachments from my drive). */
+  driveEnabled?: boolean;
 }
 
 export function MapEditor(props: MapEditorProps) {
@@ -235,7 +237,7 @@ type BoxState = {
 
 const RECENT_KEY = "mindmap.recentEdits";
 
-function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin = false, embedded = false, features: givenFeatures, collab }: MapEditorProps & { collab: CollabDoc }) {
+function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin = false, embedded = false, features: givenFeatures, driveEnabled = false, collab }: MapEditorProps & { collab: CollabDoc }) {
   const { doc, status, readOnly, awareness, unsynced } = collab;
   const features = useFeatures(givenFeatures);
   const editable = !readOnly;
@@ -1465,6 +1467,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
                   key={`${sel}:${decor?.id === sel ? decor.nonce : 0}`}
                   node={selInfo.node}
                   mapId={mapId}
+                  driveEnabled={driveEnabled}
                   isRoot={sel === rootId}
                   initialSection={decor?.id === sel ? decor.section : null}
                   onPatch={(p) => patchNode(sel, p)}

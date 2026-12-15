@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { googleConfigured } from "@/server/storage/google";
 import type { Metadata } from "next";
 import { requireUser } from "@/server/auth/session";
 import { getRuntime } from "@/server/runtime";
@@ -39,6 +40,7 @@ export default async function MapPage({ params }: PageProps<"/maps/[mapId]">) {
       canModerate={m.access.isAdmin || m.access.projectRole === "owner"}
       isAdmin={me.role === "admin"}
       features={{ ai, search, meeting, storage }}
+      driveEnabled={googleConfigured()}
     />
   );
 }
