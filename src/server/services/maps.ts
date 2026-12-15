@@ -18,8 +18,7 @@ import {
 } from "@/server/authz/permissions";
 import type { MeetingBadge } from "@/server/meetings/listing";
 import { removeMeetingFiles } from "@/server/meetings/files";
-import { projectQuota, projectUsage, QUOTA_FULL_MESSAGE, removeFilesWhere } from "@/server/storage/files";
-import { localRemove } from "@/server/storage/local";
+import { dropBytes, projectQuota, projectUsage, QUOTA_FULL_MESSAGE, removeFilesWhere } from "@/server/storage/files";
 import { meetingsEnabled } from "@/server/meetings/flag";
 import { ensurePersonalProject, getProjectRole } from "@/server/services/projects";
 
@@ -407,7 +406,7 @@ export async function moveMapToProject(db: DB, userId: string, mapId: string, ta
     const [{ moving }] = await t
       .select({ moving: sql<number>`coalesce(sum(${storedFile.size}), 0)`.mapWith(Number) })
       .from(storedFile)
-      .where(eq(storedFile.mapId, mapId));
+      .where(and(eq(storedFile.mapId, mapId), eq(storedFile.driver, "local")));
     if (moving > 0 && (await projectUsage(t, targetProjectId)) + moving > quota) throw new AppError("VALIDATION", QUOTA_FULL_MESSAGE);
     affected = await accessUserIds(t, mapId, m.projectId);
     await t.delete(mapMember).where(eq(mapMember.mapId, mapId));
@@ -548,11 +547,14 @@ export async function purgeMap(db: DB, userId: string, mapId: string): Promise<v
       }
     }
     // the FK cascade drops the map's attachment rows: keep their keys to remove the bytes after commit
-    const files = await t.select({ ref: storedFile.ref }).from(storedFile).where(eq(storedFile.mapId, mapId));
+    const files = await t
+      .select({ ref: storedFile.ref, driver: storedFile.driver, connectionId: storedFile.connectionId })
+      .from(storedFile)
+      .where(eq(storedFile.mapId, mapId));
     await t.delete(map).where(eq(map.id, mapId));
-    return { hidden: rows.map((r) => r.id), attachmentRefs: files.map((f) => f.ref) };
+    return { hidden: rows.map((r) => r.id), attachmentRefs: files };
   });
-  for (const ref of attachmentRefs) await localRemove(ref).catch((e) => console.warn(`[storage] ${ref} not removed`, (e as Error).message));
+  for (const f of attachmentRefs) await dropBytes(db, f);
   const still = hidden.length
     ? await db.select({ id: meeting.id }).from(meeting).where(and(inArray(meeting.id, hidden), isNotNull(meeting.deletedAt)))
     : [];

@@ -7,6 +7,9 @@ import { can, getMapAccess } from "@/server/authz/permissions";
 import { getMeetingAccess } from "@/server/meetings/service";
 import { getSetting } from "@/server/services/settings";
 import { localOpen, localPut, localRemove, newRef } from "./local";
+import { accessTokenFor, brokenError, projectConnection } from "./connections";
+import { GoogleHttpError, openStream, trash, upload } from "./google";
+import { hasFeature } from "@/server/authz/features";
 
 /** Stored files (spec 2026-12-15-external-storage 4.1): records here, bytes in a driver (phase 1: `local` only). */
 
@@ -42,9 +45,9 @@ export async function projectUsage(db: Pick<DB, "select">, projectId: string): P
   const [{ used }] = await db
     .select({ used: sql<number>`coalesce(sum(${storedFile.size}), 0)`.mapWith(Number) })
     .from(storedFile)
-    // unused attachments still count until the sweep removes them: freeing earlier would let a detach-and-upload
-    // loop store past the quota
-    .where(eq(storedFile.projectId, projectId));
+    // our disk only (files in a project's Google Drive don't use it); unused attachments still count until the sweep
+    // removes them: freeing earlier would let a detach-and-upload loop store past the quota
+    .where(and(eq(storedFile.projectId, projectId), eq(storedFile.driver, "local")));
   return used;
 }
 
@@ -56,6 +59,9 @@ export async function saveFile(
   db: DB,
   input: { projectId: string; kind: FileKind; meetingId?: string; mapId?: string; name: string; bytes: Uint8Array; uploadedBy: string | null },
 ): Promise<StoredFileDto> {
+  // a project on an outside storage: there or nowhere (never silently to our disk — spec 4.3)
+  const conn = await projectConnection(db, input.projectId);
+  if (conn) return saveToGoogle(db, conn, input);
   const quota = await projectQuota(db);
   const ref = newRef(input.projectId);
   let written = false;
@@ -89,6 +95,50 @@ export async function saveFile(
   }
 }
 
+async function saveToGoogle(
+  db: DB,
+  conn: NonNullable<Awaited<ReturnType<typeof projectConnection>>>,
+  input: Parameters<typeof saveFile>[1],
+): Promise<StoredFileDto> {
+  if (conn.status !== "ok" || !conn.folderId || !(await hasFeature(db, conn.ownerUserId, "storage"))) throw await brokenError(db, conn);
+  const token = await accessTokenFor(db, conn.id);
+  const up = await upload(token, conn.folderId, input.name, input.bytes);
+  try {
+    const [r] = await db
+      .insert(storedFile)
+      .values({
+        projectId: input.projectId,
+        kind: input.kind,
+        meetingId: input.meetingId ?? null,
+        mapId: input.mapId ?? null,
+        name: input.name,
+        size: input.bytes.length,
+        driver: "google",
+        ref: up.id,
+        connectionId: conn.id,
+        uploadedBy: input.uploadedBy,
+      })
+      .returning();
+    return toDto(r);
+  } catch (e) {
+    await trash(token, up.id).catch((err) => console.warn(`[storage] drive file ${up.id} not trashed`, (err as Error).message));
+    throw e;
+  }
+}
+
+type BytesRef = { ref: string; driver: "local" | "google"; connectionId: string | null };
+const bytesCols = { ref: storedFile.ref, driver: storedFile.driver, connectionId: storedFile.connectionId };
+
+/** Removes a file's bytes from where they live (a Drive file goes to Drive's trash); failures are only logged. */
+export async function dropBytes(db: DB, r: BytesRef): Promise<void> {
+  try {
+    if (r.driver === "local") await localRemove(r.ref);
+    else if (r.connectionId) await trash(await accessTokenFor(db, r.connectionId), r.ref);
+  } catch (e) {
+    console.warn(`[storage] ${r.driver} ${r.ref} not removed`, (e as Error).message);
+  }
+}
+
 /** The file row if the user may see it: its meeting (view) or its map (view); NOT_FOUND otherwise. */
 export async function fileFor(db: DB, u: SessionUser, fileId: string): Promise<typeof storedFile.$inferSelect> {
   const [r] = await db.select().from(storedFile).where(eq(storedFile.id, fileId)).limit(1);
@@ -107,21 +157,31 @@ export async function fileFor(db: DB, u: SessionUser, fileId: string): Promise<t
 
 export async function openFile(db: DB, u: SessionUser, fileId: string): Promise<{ name: string; size: number; kind: FileKind; stream: ReadableStream<Uint8Array> }> {
   const r = await fileFor(db, u, fileId);
-  const stream = await localOpen(r.ref);
+  let stream: ReadableStream<Uint8Array> | null;
+  if (r.driver === "local") stream = await localOpen(r.ref);
+  else if (!r.connectionId) stream = null;
+  else {
+    // a broken grant answers the "다시 연결" message; a file gone from Drive reads as not found
+    const token = await accessTokenFor(db, r.connectionId);
+    stream = await openStream(token, r.ref).catch((e) => {
+      if (e instanceof GoogleHttpError) return null;
+      throw e;
+    });
+  }
   if (!stream) throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
   return { name: r.name, size: r.size, kind: r.kind, stream };
 }
 
 /** Drops the row, then the bytes; a failed byte removal is only logged (the row is what counts). */
 export async function removeFile(db: DB, fileId: string): Promise<void> {
-  const [r] = await db.delete(storedFile).where(eq(storedFile.id, fileId)).returning({ ref: storedFile.ref });
-  if (r) await localRemove(r.ref).catch((e) => console.warn(`[storage] ${r.ref} not removed`, (e as Error).message));
+  const [r] = await db.delete(storedFile).where(eq(storedFile.id, fileId)).returning(bytesCols);
+  if (r) await dropBytes(db, r);
 }
 
 export async function removeFilesWhere(db: DB, where: { meetingId: string } | { mapId: string }): Promise<void> {
   const cond = "meetingId" in where ? eq(storedFile.meetingId, where.meetingId) : eq(storedFile.mapId, where.mapId);
-  const rows = await db.delete(storedFile).where(and(cond)).returning({ ref: storedFile.ref });
-  for (const r of rows) await localRemove(r.ref).catch((e) => console.warn(`[storage] ${r.ref} not removed`, (e as Error).message));
+  const rows = await db.delete(storedFile).where(and(cond)).returning(bytesCols);
+  for (const r of rows) await dropBytes(db, r);
 }
 
 /** A meeting's stored files of one kind, newest first. */

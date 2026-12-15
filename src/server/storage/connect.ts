@@ -87,7 +87,7 @@ export async function finishConnect(db: DB, u: SessionUser, { state, code }: { s
 
 /**
  * 「연결 끊기」: a personal connection by its owner. Google's grant is revoked (best effort) and the row retired.
- * (A project's storage is switched back with useLocalStorage, which keeps the grant for the files stored through it.)
+ * (A project's storage is switched back with switchToLocalStorage, which keeps the grant for the files stored through it.)
  */
 export async function disconnect(db: DB, u: SessionUser, connectionId: string): Promise<void> {
   const [c] = await db

@@ -9,17 +9,32 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ProjectSettings } from "@/components/projects/ProjectSettings";
 import { ROLE_LABEL } from "@/lib/format";
+import { StorageCard } from "@/components/projects/StorageCard";
+import { projectStorage } from "@/server/storage/project";
+import { googleConfigured } from "@/server/storage/google";
+import { getFeatures } from "@/server/authz/features";
+import { featureOffMessage } from "@/lib/features";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "프로젝트 설정" };
 
-export default async function ProjectSettingsPage({ params }: PageProps<"/projects/[projectId]/settings">) {
+export default async function ProjectSettingsPage({ params, searchParams }: PageProps<"/projects/[projectId]/settings">) {
   const me = await requireUser(await headers());
   const { projectId } = await params;
   const db = getRuntime().db;
   // Members only: listMembers itself does no authorisation.
   const [p, role] = await Promise.all([getActiveProject(db, projectId), getProjectRole(db, me.id, projectId)]);
   if (!p || !role) notFound();
+  const storageError = (await searchParams).storage_error;
+  const storageCard = (
+    <StorageCard
+      projectId={p.id}
+      storage={await projectStorage(db, me, p.id)}
+      googleEnabled={googleConfigured()}
+      connectOff={featureOffMessage(await getFeatures(db, me.id), "storage")}
+      error={typeof storageError === "string" ? storageError : null}
+    />
+  );
 
   return (
     <div className="space-y-6">
@@ -36,6 +51,7 @@ export default async function ProjectSettingsPage({ params }: PageProps<"/projec
         </div>
       </header>
 
+      {storageCard}
       {p.isPersonal ? (
         <Card className="flex items-start gap-3 p-5">
           <Lock aria-hidden className="mt-0.5 size-5 text-muted-foreground" />

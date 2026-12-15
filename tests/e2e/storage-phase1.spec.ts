@@ -33,6 +33,8 @@ test("a meeting material's original downloads as uploaded", async ({ page }) => 
 
   const text = "# 안건\n\n원본 그대로 받기";
   await page.getByLabel("자료 파일").setInputFiles({ name: "안건.md", mimeType: "text/markdown", buffer: Buffer.from(text) });
+  // no Google settings in the e2e environment: no Drive button anywhere
+  await expect(page.getByRole("button", { name: "내 드라이브에서" })).toHaveCount(0);
   const item = page.getByTestId("material-item").filter({ hasText: "안건.md" });
   await expect(item).toBeVisible();
   const [dl] = await Promise.all([page.waitForEvent("download"), item.getByRole("link", { name: "안건.md 원본 받기" }).click()]);
