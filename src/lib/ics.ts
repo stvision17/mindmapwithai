@@ -66,7 +66,7 @@ export function buildCalendar(events: IcsEvent[]): string {
     "PRODID:-//STVISION//Mindmap//KO",
     "CALSCALE:GREGORIAN",
     "METHOD:PUBLISH",
-    "X-WR-CALNAME:STVISION 마인드맵 일정",
+    "X-WR-CALNAME:생각지도 일정",
     "X-WR-TIMEZONE:Asia/Seoul",
   ];
   for (const e of events) {

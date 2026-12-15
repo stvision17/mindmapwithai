@@ -118,7 +118,7 @@ async function ok(res: Response): Promise<Response> {
 
 const quote = (s: string) => `'${s.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}'`;
 
-/** The folder path (created when missing) in the user's drive, e.g. ["STVISION 마인드맵", "프로젝트"]; its id. */
+/** The folder path (created when missing) in the user's drive, e.g. ["생각지도", "프로젝트"]; its id. */
 export async function ensureFolder(token: string, path: string[]): Promise<string> {
   let parent = "root";
   for (const name of path) {

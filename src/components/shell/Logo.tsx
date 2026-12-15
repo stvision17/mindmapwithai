@@ -25,7 +25,7 @@ export function Logo({ className, compact }: { className?: string; compact?: boo
       {!compact && (
         <span className="leading-tight">
           <span className="block text-[0.625rem] font-bold tracking-[0.14em] text-muted-foreground">STVISION</span>
-          <span className="block text-[1.0625rem] font-bold tracking-tight text-foreground">마인드맵</span>
+          <span className="block text-[1.0625rem] font-bold tracking-tight text-foreground">생각지도</span>
         </span>
       )}
     </span>

@@ -9,7 +9,7 @@ import { getSessionUser } from "@/server/auth/session";
 const getMe = cache(async () => getSessionUser(await headers()).catch(() => null));
 
 export const metadata: Metadata = {
-  title: { default: "Stvision 마인드맵", template: "%s · Stvision 마인드맵" },
+  title: { default: "생각지도", template: "%s · 생각지도" },
   description: "함께 그리는 마인드맵",
 };
 

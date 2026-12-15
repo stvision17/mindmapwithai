@@ -3,7 +3,7 @@
  * report bodies or transcripts (contact addresses are unverified). No DB, no Yjs, no nodemailer.
  */
 
-export const SUBJECT_PREFIX = "[STVISION 마인드맵] ";
+export const SUBJECT_PREFIX = "[생각지도] ";
 export const SUBJECT_MAX = 120;
 
 export interface Mail {

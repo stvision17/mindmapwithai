@@ -54,7 +54,7 @@ describe("invite hooks", () => {
     await inviteToProject(db, owner.id, p.id, guest.username, "editor");
     const [r] = await rows("invite");
     expect(r).toMatchObject({ userId: guest.id, toAddr: `${guest.username}@example.com` });
-    expect(r.subject).toBe("[STVISION 마인드맵] 주인장님이 기획팀에 초대했어요");
+    expect(r.subject).toBe("[생각지도] 주인장님이 기획팀에 초대했어요");
     expect(r.text).toContain(`https://mind.example.com/projects/${p.id}`);
     await db.delete(mailOutbox);
     await inviteToProject(db, owner.id, p.id, guest.username, "viewer");
@@ -95,7 +95,7 @@ describe("signup hook", () => {
     const { userId } = await signUp(db, auth(), { username: `new_${++n}`, password: "password-1234", nickname: "새사람" });
     const r = await rows("signup");
     expect(r.map((x) => x.userId).sort()).toEqual([a1.id, a2.id].sort());
-    expect(r[0].subject).toBe(`[STVISION 마인드맵] 새 가입 신청: 새사람 (new_${n})`);
+    expect(r[0].subject).toBe(`[생각지도] 새 가입 신청: 새사람 (new_${n})`);
     expect(r[0].text).toContain("https://mind.example.com/admin");
     expect(r[0].dedupeKey).toMatch(new RegExp(`^signup:${userId}:`));
   });

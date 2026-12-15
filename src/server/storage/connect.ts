@@ -16,7 +16,7 @@ export type ConnectPurpose = { kind: "personal" } | { kind: "project"; projectId
 
 const STATE_TTL_MS = 10 * 60_000;
 const RESTART = "연결을 다시 시작해 주세요";
-export const ROOT_FOLDER = "STVISION 마인드맵";
+export const ROOT_FOLDER = "생각지도";
 
 /** The project, when the user may choose its storage (manage access, like moving a map to the trash). */
 async function manageableProject(db: DB, u: SessionUser, projectId: string): Promise<{ id: string; name: string }> {

@@ -140,7 +140,7 @@ export function ReportPanel({
           </div>
           {driveLink !== null && (
             <p role="status" className="text-muted-foreground">
-              내 드라이브의 「STVISION 마인드맵 / 내 회의록」에 저장했어요
+              내 드라이브의 「생각지도 / 내 회의록」에 저장했어요
               {driveLink && (
                 <>
                   {" · "}

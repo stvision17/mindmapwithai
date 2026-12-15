@@ -106,7 +106,7 @@ describe("my Google Drive", () => {
     expect(await importAttachmentFromDrive(db, editor, mapId, "csvabcdefgh1")).toMatchObject({ name: "견적.csv", size: 3 });
   });
 
-  it("minutes saved to my drive land in STVISION 마인드맵/내 회의록 and leave no project record", async () => {
+  it("minutes saved to my drive land in 생각지도/내 회의록 and leave no project record", async () => {
     await link(viewer.id);
     const id = await newMeeting(db, owner, projectId, { status: "done" });
     await db.insert(meetingReport).values({ meetingId: id, final: { summary: ["요약"], decisions: [], todos: [] } });
@@ -116,7 +116,7 @@ describe("my Google Drive", () => {
     const up = [...g.files.values()].find((f) => f.name === "주간 회의록.md")!;
     const folder = g.files.get(up.parents[0])!;
     expect(folder.name).toBe("내 회의록");
-    expect(g.files.get(folder.parents[0])!.name).toBe("STVISION 마인드맵");
+    expect(g.files.get(folder.parents[0])!.name).toBe("생각지도");
     expect(await db.select().from(storedFile).where(eq(storedFile.meetingId, id))).toHaveLength(0);
   });
 });

@@ -495,7 +495,7 @@ SMTP_PORT=587
 SMTP_SECURE=0
 SMTP_USER=<메일 계정>
 SMTP_PASS=<메일 비밀번호 또는 앱 비밀번호>
-MAIL_FROM=STVISION 마인드맵 <보내는주소@도메인>
+MAIL_FROM=생각지도 <보내는주소@도메인>
 ```
 
 - 465 포트(바로 TLS)를 쓰는 서버면 `SMTP_PORT=465`, `SMTP_SECURE=1`. Gmail은 계정 비밀번호가 아니라 **앱 비밀번호**를 쓴다.

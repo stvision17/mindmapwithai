@@ -64,7 +64,7 @@ export async function importAttachmentFromDrive(db: DB, u: SessionUser, mapId: s
   return saveAttachment(db, u.id, mapId, f.name, f.bytes);
 }
 
-/** The report file uploaded to `STVISION 마인드맵/내 회의록` in my drive (view access; no project record). */
+/** The report file uploaded to `생각지도/내 회의록` in my drive (view access; no project record). */
 export async function saveMinutesToDrive(db: DB, u: SessionUser, meetingId: string, format: ReportFormat): Promise<{ webViewLink: string | null }> {
   const r = await exportMeeting(db, u, meetingId, format);
   const token = await myToken(db, u);

@@ -1190,7 +1190,7 @@ describe("meeting AI: report mail", () => {
     await generateFinalReport(deps(createFakeAiClient()), id);
     const [m] = await mails();
     expect(m).toMatchObject({ userId: owner.id, toAddr: "owner@example.com", dedupeKey: `report:${id}:1` });
-    expect(m.subject).toBe("[STVISION 마인드맵] 회의 「예산 회의」 보고서가 완성됐어요");
+    expect(m.subject).toBe("[생각지도] 회의 「예산 회의」 보고서가 완성됐어요");
     expect(m.text).toContain(`https://mind.example.com/meetings/${id}`);
     expect(m.text).not.toContain("삼백만");
     // same transcript → skipped run, no new mail
