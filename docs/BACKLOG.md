@@ -111,3 +111,7 @@ Collected from per-task and final reviews on 2026-11-27/28. Items are small poli
 - Ruling: I-3 mitigated by config — set SIGNUP_RATE_LIMIT_MAX / AUTH_SIGNIN_MAX higher in .env.prod for launch day; verify office IP in morning — cost: weaker brute-force budget until verified.
 - Final review minors: proxy matcher skips *.png paths for CSRF guard; own password change leaves other sessions' realtime sockets ≤5 min; sign-in limit has two buckets (username/email); in-memory limiters reset on restart; schedule/invite/project-settings admin powers vs spec §3.5 table; uploads not deleted on purge; transient collab auth error → permanent noAccess.
 - ServerTray integration needs ServerTray code changes (see RUNBOOK §5) — awaiting user decision.
+
+## 기능 후보 (사용자 요청)
+
+- [2026-12-15] 회사 NAS 연결: 맵에서 NAS 폴더를 둘러보고 파일을 노드·회의에 붙이거나 NAS에 저장. 지금은 노드의 PC 경로(\\\\NAS\\폴더, 눌러서 복사)와 웹 링크(DSM 공유 링크)로만 가능. 서버의 NAS 계정 보관, 맵 권한과 NAS 폴더 권한 맞추기, NAS 쪽 설정(사용자가 직접)을 먼저 정해야 함.
