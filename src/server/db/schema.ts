@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   pgTable, text, timestamp, boolean, integer, date, jsonb, customType, doublePrecision,
-  primaryKey, unique, index, uniqueIndex,
+  primaryKey, unique, index, uniqueIndex, bigint,
 } from "drizzle-orm/pg-core";
 
 import type { CompletionState, MeetingReport, ReviewItem, ScheduleCandidate, TermReviewItem } from "@/server/meetings/types";
@@ -385,3 +385,28 @@ export const mailPref = pgTable("mail_pref", {
   signup: boolean("signup").default(true).notNull(),
   updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
 });
+
+/**
+ * Every stored file (spec 2026-12-15-external-storage): meeting material originals, saved minutes and node
+ * attachments. The bytes live in a storage driver (`local` = our server, FILE_DIR); `ref` is the driver's key.
+ * Recordings and node images are not here.
+ */
+export const storedFile = pgTable("stored_file", {
+  id: id(),
+  projectId: text("project_id").notNull().references(() => project.id, { onDelete: "cascade" }),
+  kind: text("kind", { enum: ["material", "minutes", "attachment"] }).notNull(),
+  meetingId: text("meeting_id").references(() => meeting.id, { onDelete: "cascade" }),
+  mapId: text("map_id").references(() => map.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  size: bigint("size", { mode: "number" }).notNull(),
+  driver: text("driver", { enum: ["local"] }).notNull(),
+  ref: text("ref").notNull(),
+  uploadedBy: text("uploaded_by").references(() => user.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+  /** Node attachments: when the sweep first found no node pointing at it; null = in use (or not an attachment). */
+  orphanSince: timestamp("orphan_since"),
+}, (t) => [
+  index("stored_file_project_idx").on(t.projectId),
+  index("stored_file_meeting_idx").on(t.meetingId),
+  index("stored_file_map_idx").on(t.mapId),
+]);
