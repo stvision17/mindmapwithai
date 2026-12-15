@@ -1,4 +1,7 @@
+import { useState } from "react";
+import { Download, Trash2 } from "lucide-react";
 import type { MeetingReport } from "@/server/meetings/types";
+import type { StoredFileDto } from "@/server/storage/files";
 
 /** The AI report: the final one once written, else the latest interim one (every few minutes while recording). */
 const FORMATS = [
@@ -8,8 +11,53 @@ const FORMATS = [
   ["hwpx", "한글"],
 ] as const;
 
-export function ReportPanel({ meetingId, interim, final }: { meetingId: string; interim: MeetingReport | null; final: MeetingReport | null }) {
+export function ReportPanel({
+  meetingId,
+  interim,
+  final,
+  minutes = [],
+  canSave = false,
+  hasRecording = false,
+  onMinutes,
+}: {
+  meetingId: string;
+  interim: MeetingReport | null;
+  final: MeetingReport | null;
+  /** Minutes saved to the project storage (newest first). */
+  minutes?: StoredFileDto[];
+  canSave?: boolean;
+  hasRecording?: boolean;
+  onMinutes?: (list: StoredFileDto[]) => void;
+}) {
   const r = final ?? interim;
+  const [saveFormat, setSaveFormat] = useState<(typeof FORMATS)[number][0]>("docx");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const errorOf = async (res: Response) => ((await res.json().catch(() => ({}))) as { message?: string }).message ?? "저장하지 못했어요";
+
+  async function save() {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}/export/save`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ format: saveFormat }),
+      });
+      if (!res.ok) return setError(await errorOf(res));
+      const { file } = (await res.json()) as { file: StoredFileDto };
+      onMinutes?.([file, ...minutes]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(f: StoredFileDto) {
+    if (!window.confirm(`「${f.name}」을 지울까요?`)) return;
+    const res = await fetch(`/api/files/${f.id}`, { method: "DELETE" });
+    if (!res.ok) return setError(await errorOf(res));
+    onMinutes?.(minutes.filter((x) => x.id !== f.id));
+  }
   return (
     <section aria-labelledby="report-title" data-testid="report-panel" className="rounded-tile border border-border bg-card shadow-card">
       <div className="flex h-12 items-center gap-2 border-b border-border px-4">
@@ -34,6 +82,60 @@ export function ReportPanel({ meetingId, interim, final }: { meetingId: string; 
           </nav>
         )}
       </div>
+      {(final || hasRecording || minutes.length > 0) && (
+        <div data-testid="minutes-files" className="space-y-2 border-b border-border px-4 py-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            {final && canSave && (
+              <>
+                <select
+                  aria-label="저장할 형식"
+                  value={saveFormat}
+                  onChange={(e) => setSaveFormat(e.target.value as typeof saveFormat)}
+                  className="h-11 rounded-control border border-input bg-card px-2"
+                >
+                  {FORMATS.map(([f, label]) => (
+                    <option key={f} value={f}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" disabled={busy} onClick={save} className="inline-flex h-11 cursor-pointer items-center rounded-control border border-border px-3 hover:bg-muted disabled:opacity-50">
+                  프로젝트에 저장
+                </button>
+              </>
+            )}
+            {hasRecording && (
+              <a href={`/api/meetings/${encodeURIComponent(meetingId)}/recording`} download className="inline-flex h-11 items-center gap-1.5 rounded-control border border-border px-3 hover:bg-muted">
+                <Download aria-hidden className="size-4" />
+                녹음 받기
+              </a>
+            )}
+          </div>
+          {error && (
+            <p role="alert" className="text-destructive">
+              {error}
+            </p>
+          )}
+          {minutes.length > 0 && (
+            <ul aria-label="저장된 회의록" className="divide-y divide-border">
+              {minutes.map((f) => (
+                <li key={f.id} data-testid="saved-minutes" className="flex items-center gap-2 py-1.5">
+                  <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{new Date(f.createdAt).toLocaleString("ko-KR")}</span>
+                  <a href={`/api/files/${f.id}`} download aria-label={`${f.name} 받기`} className="inline-flex size-9 items-center justify-center rounded-control hover:bg-muted">
+                    <Download aria-hidden className="size-4" />
+                  </a>
+                  {canSave && (
+                    <button type="button" aria-label={`${f.name} 지우기`} onClick={() => remove(f)} className="inline-flex size-9 cursor-pointer items-center justify-center rounded-control hover:bg-muted">
+                      <Trash2 aria-hidden className="size-4" />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       {!r ? (
         <p className="px-4 py-6 text-center text-sm text-muted-foreground">녹음이 쌓이면 AI가 보고서를 써요</p>
       ) : (

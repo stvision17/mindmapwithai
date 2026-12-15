@@ -7,6 +7,7 @@ import { FileText, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { MeetingEvent } from "@/server/meetings/events";
+import type { StoredFileDto } from "@/server/storage/files";
 import type { CompletionState, MaterialDto, MeetingReport, ReviewItem, ScheduleCandidate, TermReviewDto } from "@/server/meetings/types";
 import {
   applyTranscriptEvent,
@@ -66,6 +67,10 @@ export type MeetingDetailDto = {
   mapGone: boolean;
   /** Uploaded materials (자료), without their text. */
   materials: MaterialDto[];
+  /** Minutes saved to the project storage, newest first. */
+  minutes: StoredFileDto[];
+  /** 「녹음 받기」 is offered: the assembled recording exists. */
+  hasRecording: boolean;
   /** Materials were added or removed since the last final report. */
   materialsChanged: boolean;
   /** Final report attempts left (0: 「자료로 다시 정리」 and 다시 시도 are not offered). */
@@ -269,7 +274,15 @@ export function MeetingView({
           if (live.status === "done") void refetch();
         }}
       />
-      <ReportPanel meetingId={m.id} interim={interim} final={detail.report?.final ?? null} />
+      <ReportPanel
+        meetingId={m.id}
+        interim={interim}
+        final={detail.report?.final ?? null}
+        minutes={detail.minutes}
+        canSave={manage}
+        hasRecording={detail.hasRecording}
+        onMinutes={(minutes) => setDetail((d) => ({ ...d, minutes }))}
+      />
       {isDone && hasFinal && (
         <SpeakerNamer<MeetingDetailDto>
           // picks reset when the names change elsewhere or a re-run brings new final segments

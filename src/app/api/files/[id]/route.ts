@@ -2,7 +2,7 @@ import { requireUser } from "@/server/auth/session";
 import { errorResponse } from "@/server/api";
 import { getRuntime } from "@/server/runtime";
 import { contentDisposition } from "@/server/export/filename";
-import { openFile } from "@/server/storage/files";
+import { deleteStoredFile, openFile } from "@/server/storage/files";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +24,18 @@ export async function GET(req: Request, { params }: Ctx) {
         "X-Content-Type-Options": "nosniff",
       },
     });
+  } catch (e) {
+    return errorResponse(e);
+  }
+}
+
+/** DELETE /api/files/{id}: saved minutes only (manage access to the meeting). */
+export async function DELETE(req: Request, { params }: Ctx) {
+  try {
+    const me = await requireUser(req.headers);
+    const { id } = await params;
+    await deleteStoredFile(getRuntime().db, me, id);
+    return new Response(null, { status: 204 });
   } catch (e) {
     return errorResponse(e);
   }

@@ -559,6 +559,19 @@ export async function hasAssembledAudio(id: string): Promise<boolean> {
   }
 }
 
+/** The assembled recording (audio.wav) as a stream for 「녹음 받기」; null when there is none. */
+export async function openRecording(id: string): Promise<{ stream: ReadableStream<Uint8Array>; size: number } | null> {
+  const file = path.join(meetingDir(id), "audio.wav");
+  try {
+    const st = await fs.stat(file);
+    if (!st.isFile()) return null;
+    return { stream: Readable.toWeb(createReadStream(file)) as ReadableStream<Uint8Array>, size: st.size };
+  } catch (e) {
+    if (isNotFound(e)) return null;
+    throw e;
+  }
+}
+
 /** Removes the meeting's whole folder (deleted meeting). Retries briefly; a file still held open throws. */
 export async function removeMeetingFiles(id: string): Promise<void> {
   await fs.rm(meetingDir(id), { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });

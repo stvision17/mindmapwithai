@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { project, storedFile } from "@/server/db/schema";
@@ -120,4 +120,26 @@ export async function removeFilesWhere(db: DB, where: { meetingId: string } | { 
   const cond = "meetingId" in where ? eq(storedFile.meetingId, where.meetingId) : eq(storedFile.mapId, where.mapId);
   const rows = await db.delete(storedFile).where(and(cond)).returning({ ref: storedFile.ref });
   for (const r of rows) await localRemove(r.ref).catch((e) => console.warn(`[storage] ${r.ref} not removed`, (e as Error).message));
+}
+
+/** A meeting's stored files of one kind, newest first. */
+export async function listFiles(db: DB, meetingId: string, kind: FileKind): Promise<StoredFileDto[]> {
+  const rows = await db
+    .select()
+    .from(storedFile)
+    .where(and(eq(storedFile.meetingId, meetingId), eq(storedFile.kind, kind)))
+    .orderBy(desc(storedFile.createdAt), desc(storedFile.id));
+  return rows.map(toDto);
+}
+
+/**
+ * DELETE /api/files/{id}: only saved minutes, by manage access to their meeting. Materials are deleted through the
+ * material route; attachments are removed by the orphan sweep (a node may still be brought back by undo).
+ */
+export async function deleteStoredFile(db: DB, u: SessionUser, fileId: string): Promise<void> {
+  const r = await fileFor(db, u, fileId);
+  if (r.kind !== "minutes" || !r.meetingId) throw new AppError("VALIDATION", "이 파일은 여기서 지울 수 없어요");
+  const { access } = await getMeetingAccess(db, u, r.meetingId);
+  if (access !== "manage") throw new AppError("FORBIDDEN", "회의록을 지울 권한이 없어요");
+  await removeFile(db, fileId);
 }
