@@ -122,7 +122,8 @@ describe("the recording download", () => {
   it("at most two recording downloads run at once (each holds a copy on disk)", async () => {
     const id = await withReport();
     await fs.mkdir(path.join(dir, "meetings", id), { recursive: true });
-    await fs.writeFile(path.join(dir, "meetings", id, "audio.wav"), Buffer.alloc(1000, 1));
+    // big enough that the stream can't be read to the end (and its copy removed) before the test goes on
+    await fs.writeFile(path.join(dir, "meetings", id, "audio.wav"), Buffer.alloc(4_000_000, 1));
     const a = await openRecording(id);
     const b = await openRecording(id);
     await expect(openRecording(id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
