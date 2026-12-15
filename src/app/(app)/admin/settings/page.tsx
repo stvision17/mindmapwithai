@@ -19,6 +19,7 @@ const MEETING_FIELDS: { key: string; label: string; min: number; max: number; hi
   { key: "uploadMaxMinutes", label: "업로드 최대 길이(분)", min: 10, max: 600 },
 ];
 const MB = 1024 * 1024;
+const GB = 1024 * MB;
 const STT_MODELS = ["large-v3-turbo", "large-v3"];
 
 const errorText = async (res: Response) =>
@@ -27,6 +28,8 @@ const errorText = async (res: Response) =>
 export default function AdminSettingsPage() {
   const [limit, setLimit] = useState("");
   const [msg, setMsg] = useState("");
+  const [quotaGb, setQuotaGb] = useState("");
+  const [quotaMsg, setQuotaMsg] = useState("");
   // null: meetings are off (the API sends no `meeting` block) → no 회의 section
   const [meeting, setMeeting] = useState<Record<string, string> | null>(null);
   // the values as last loaded / saved: only changed fields are sent, so a stored value outside the admin range
@@ -37,8 +40,9 @@ export default function AdminSettingsPage() {
   useEffect(() => {
     fetch("/api/admin/settings")
       .then((r) => r.json())
-      .then((b: { aiMonthlyLimit?: number; meeting?: MeetingSettings }) => {
+      .then((b: { aiMonthlyLimit?: number; storageQuotaBytes?: number; meeting?: MeetingSettings }) => {
         setLimit(String(b.aiMonthlyLimit ?? ""));
+        if (b.storageQuotaBytes) setQuotaGb(String(Math.round((b.storageQuotaBytes / GB) * 10) / 10));
         if (b.meeting) {
           setMeeting(toForm(b.meeting));
           setSavedMeeting(toForm(b.meeting));
@@ -54,6 +58,16 @@ export default function AdminSettingsPage() {
       body: JSON.stringify({ aiMonthlyLimit: Number(limit) }),
     });
     setMsg(res.ok ? "저장했습니다" : await errorText(res));
+  }
+
+  async function saveQuota(e: FormEvent) {
+    e.preventDefault();
+    const res = await fetch("/api/admin/settings", {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ storageQuotaBytes: Math.round(Number(quotaGb) * GB) }),
+    });
+    setQuotaMsg(res.ok ? "저장했습니다" : await errorText(res));
   }
 
   async function saveMeeting(e: FormEvent) {
@@ -97,6 +111,21 @@ export default function AdminSettingsPage() {
         {msg && (
           <p role="status" className="mt-3 text-sm text-muted-foreground">
             {msg}
+          </p>
+        )}
+      </Card>
+      <Card className="max-w-xl p-5">
+        <form onSubmit={saveQuota} className="flex flex-wrap items-end gap-3">
+          <label className="min-w-48 flex-1 space-y-1.5">
+            <span className="text-sm font-medium">프로젝트당 저장 공간(GB)</span>
+            <Input name="storageQuotaGb" type="number" min={0.1} max={100} step={0.1} value={quotaGb} onChange={(e) => setQuotaGb(e.target.value)} />
+            <span className="block text-xs text-muted-foreground">0.1~100 · 회의 자료 원본·회의록·노드 첨부에 쓰여요</span>
+          </label>
+          <Button type="submit">저장</Button>
+        </form>
+        {quotaMsg && (
+          <p role="status" className="mt-3 text-sm text-muted-foreground">
+            {quotaMsg}
           </p>
         )}
       </Card>
