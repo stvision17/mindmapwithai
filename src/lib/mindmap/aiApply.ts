@@ -119,13 +119,14 @@ export type CommentMove = { to: string; from: string[] };
 /**
  * The `통합: …` lines a survivor's note gains: its own previous text (`ownText`, when the
  * merge renames it; its note is already there, so not repeated), then every merged-away node
- * with its link, PC path and note.
+ * with its link, PC path, attached file name and note.
  */
 function mergedNote(note: string, ownText: string | null, merged: TreeNode[]): string {
   const lines: string[] = ownText === null ? [] : [`통합: ${norm(ownText) || "(빈 노드)"}`];
   for (const m of merged) {
     lines.push(`통합: ${norm(m.text) || "(빈 노드)"}${m.link ? ` (${m.link})` : ""}`);
     if (m.path) lines.push(`경로: ${m.path}`);
+    if (m.file) lines.push(`첨부: ${m.file.name}`);
     if (m.note.trim()) lines.push(m.note.trim());
   }
   if (!lines.length) return note;

@@ -27,6 +27,7 @@ function node(id: string, children: TreeNode[] = [], extra: Partial<TreeNode> = 
     note: "",
     link: null,
     path: null,
+    file: null,
     imageUrl: null,
     checked: null,
     editedBy: null,

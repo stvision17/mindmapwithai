@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, getTableColumns, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import * as Y from "yjs";
 import type { DB } from "@/server/db/client";
-import { folder, map, mapActivity, mapFavorite, mapMember, mapView, meeting, project, projectMember, scheduleItem, user } from "@/server/db/schema";
+import { folder, map, mapActivity, mapFavorite, mapMember, mapView, meeting, project, projectMember, scheduleItem, storedFile, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { emitAccessChanged } from "@/server/events";
 import { fromOutline } from "@/lib/mindmap/outline";
@@ -19,6 +19,7 @@ import {
 import type { MeetingBadge } from "@/server/meetings/listing";
 import { removeMeetingFiles } from "@/server/meetings/files";
 import { removeFilesWhere } from "@/server/storage/files";
+import { localRemove } from "@/server/storage/local";
 import { meetingsEnabled } from "@/server/meetings/flag";
 import { ensurePersonalProject, getProjectRole } from "@/server/services/projects";
 
@@ -517,7 +518,7 @@ export async function purgeMap(db: DB, userId: string, mapId: string): Promise<v
   const { access, deleted } = await trashAccess(db, userId, mapId);
   if (!deleted) throw notFound();
   if (!can(access, "manageProject")) throw forbidden();
-  const hidden = await db.transaction(async (tx) => {
+  const { hidden, attachmentRefs } = await db.transaction(async (tx) => {
     const t = tx as unknown as DB;
     const [m] = await t
       .select({ deletedAt: map.deletedAt })
@@ -536,9 +537,12 @@ export async function purgeMap(db: DB, userId: string, mapId: string): Promise<v
         throw new AppError("CONFLICT", FOREIGN_MEETING_PURGE_MESSAGE);
       }
     }
+    // the FK cascade drops the map's attachment rows: keep their keys to remove the bytes after commit
+    const files = await t.select({ ref: storedFile.ref }).from(storedFile).where(eq(storedFile.mapId, mapId));
     await t.delete(map).where(eq(map.id, mapId));
-    return rows.map((r) => r.id);
+    return { hidden: rows.map((r) => r.id), attachmentRefs: files.map((f) => f.ref) };
   });
+  for (const ref of attachmentRefs) await localRemove(ref).catch((e) => console.warn(`[storage] ${ref} not removed`, (e as Error).message));
   const still = hidden.length
     ? await db.select({ id: meeting.id }).from(meeting).where(and(inArray(meeting.id, hidden), isNotNull(meeting.deletedAt)))
     : [];

@@ -59,6 +59,7 @@ const NODE_KEYS: (keyof NodeData)[] = [
   "note",
   "link",
   "path",
+  "file",
   "imageUrl",
   "checked",
   "editedBy",
