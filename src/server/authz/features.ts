@@ -32,13 +32,13 @@ export async function isMaster(db: DB, userId: string): Promise<boolean> {
 
 /** The user's effective bundles (master → all on). An unknown user has none. */
 export async function getFeatures(db: DB, userId: string): Promise<Features & { isMaster: boolean }> {
-  if (await isMaster(db, userId)) return { ai: true, search: true, meeting: true, isMaster: true };
+  if (await isMaster(db, userId)) return { ai: true, search: true, meeting: true, storage: true, isMaster: true };
   const [u] = await db
-    .select({ ai: user.featAi, search: user.featSearch, meeting: user.featMeeting })
+    .select({ ai: user.featAi, search: user.featSearch, meeting: user.featMeeting, storage: user.featStorage })
     .from(user)
     .where(eq(user.id, userId))
     .limit(1);
-  return { ai: !!u?.ai, search: !!u?.search, meeting: !!u?.meeting, isMaster: false };
+  return { ai: !!u?.ai, search: !!u?.search, meeting: !!u?.meeting, storage: !!u?.storage, isMaster: false };
 }
 
 export async function hasFeature(db: DB, userId: string, bundle: FeatureBundle): Promise<boolean> {

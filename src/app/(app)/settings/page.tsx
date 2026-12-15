@@ -16,11 +16,16 @@ import { MailSection } from "./MailSection";
 import { mailEnabled } from "@/server/mail/config";
 import { getMailPrefs } from "@/server/mail/recipients";
 import { isValidContactEmail } from "@/lib/email";
+import { StorageSection } from "./StorageSection";
+import { googleConfigured } from "@/server/storage/google";
+import { personalConnection } from "@/server/storage/connections";
+import { featureOffMessage } from "@/lib/features";
+import { getFeatures } from "@/server/authz/features";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "내 설정" };
 
-export default async function MySettingsPage() {
+export default async function MySettingsPage({ searchParams }: { searchParams: Promise<{ storage_error?: string }> }) {
   const me = await requireUser(await headers());
   const db = getRuntime().db;
   const profile = await getProfile(db, me.id);
@@ -33,6 +38,9 @@ export default async function MySettingsPage() {
   const mailOn = mailEnabled();
   // no mail_pref query while mail is off (the section only shows the off notice)
   const mailPrefs = mailOn ? await getMailPrefs(db, me.id) : { invite: true, digest: true, meeting_report: true, signup: true };
+  const google = googleConfigured();
+  const conn = google ? await personalConnection(db, me.id) : null;
+  const storageError = (await searchParams).storage_error ?? null;
   const feed = fs ? { createdAt: fs.createdAt.toISOString(), lastUsedAt: fs.lastUsedAt?.toISOString() ?? null } : null;
   return (
     <div className="space-y-6">
@@ -51,6 +59,15 @@ export default async function MySettingsPage() {
           <Panel title="Claude CLI 연결">
             <TokensSection tokens={tokens} />
           </Panel>
+          {google && (
+            <Panel title="내 저장소">
+              <StorageSection
+                connection={conn ? { id: conn.id, email: conn.accountEmail, status: conn.status === "broken" ? "broken" : "ok" } : null}
+                offReason={featureOffMessage(await getFeatures(db, me.id), "storage")}
+                error={storageError}
+              />
+            </Panel>
+          )}
           <Panel title="달력 구독">
             <CalendarFeedSection feed={feed} />
           </Panel>

@@ -233,16 +233,19 @@ export async function listUsers(
       featAi: user.featAi,
       featSearch: user.featSearch,
       featMeeting: user.featMeeting,
+      featStorage: user.featStorage,
     })
     .from(user)
     .where(and(...conds))
     .orderBy(desc(user.createdAt));
   const masters = new Set(await getMasterUserIds(db));
-  return rows.map(({ featAi, featSearch, featMeeting, ...r }) => {
+  return rows.map(({ featAi, featSearch, featMeeting, featStorage, ...r }) => {
     const master = masters.has(r.id);
     return {
       ...r,
-      features: master ? { ai: true, search: true, meeting: true } : { ai: featAi, search: featSearch, meeting: featMeeting },
+      features: master
+        ? { ai: true, search: true, meeting: true, storage: true }
+        : { ai: featAi, search: featSearch, meeting: featMeeting, storage: featStorage },
       isMaster: master,
     };
   });
@@ -272,7 +275,7 @@ export type FeaturesPatch = Partial<Features>;
 export async function setFeatures(db: DB, _actorId: string, userId: string, patch: FeaturesPatch): Promise<Features> {
   if (!patch || typeof patch !== "object") throw new AppError("VALIDATION", "잘못된 요청입니다");
   for (const [k, v] of Object.entries(patch)) {
-    if ((k !== "ai" && k !== "search" && k !== "meeting") || typeof v !== "boolean") {
+    if ((k !== "ai" && k !== "search" && k !== "meeting" && k !== "storage") || typeof v !== "boolean") {
       throw new AppError("VALIDATION", "잘못된 요청입니다");
     }
   }
@@ -282,9 +285,10 @@ export async function setFeatures(db: DB, _actorId: string, userId: string, patc
   if (patch.ai !== undefined) set.featAi = patch.ai;
   if (patch.search !== undefined) set.featSearch = patch.search;
   if (patch.meeting !== undefined) set.featMeeting = patch.meeting;
+  if (patch.storage !== undefined) set.featStorage = patch.storage;
   if (Object.keys(set).length) await db.update(user).set(set).where(eq(user.id, userId));
   const [u] = await db
-    .select({ ai: user.featAi, search: user.featSearch, meeting: user.featMeeting })
+    .select({ ai: user.featAi, search: user.featSearch, meeting: user.featMeeting, storage: user.featStorage })
     .from(user)
     .where(eq(user.id, userId))
     .limit(1);
