@@ -19,7 +19,8 @@ export async function GET(req: Request, { params }: Ctx) {
         // never rendered by the browser: an attachment could be HTML or a script
         "Content-Type": "application/octet-stream",
         "Content-Disposition": contentDisposition(f.name),
-        "Content-Length": String(f.size),
+        // a Drive file may have been edited there since: its recorded size is not trusted
+        ...(f.driver === "local" ? { "Content-Length": String(f.size) } : {}),
         "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
       },

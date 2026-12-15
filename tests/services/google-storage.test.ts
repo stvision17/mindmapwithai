@@ -48,7 +48,7 @@ describe("Google client", () => {
   });
 
   it("exchanges a code for tokens and the account email", async () => {
-    expect(await exchangeCode("code", "verifier")).toEqual({ refreshToken: "refresh-1", accessToken: "access-1", expiresIn: 3600, email: "kim@example.com" });
+    expect(await exchangeCode("code", "verifier")).toEqual({ refreshToken: "refresh-1", accessToken: "access-1", expiresIn: 3600, email: "kim@example.com", sub: "google-sub-1" });
   });
 
   it("exports Google documents as docx; other files come as they are; big files stop at the limit", async () => {

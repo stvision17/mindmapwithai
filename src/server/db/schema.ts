@@ -427,6 +427,8 @@ export const storageConnection = pgTable("storage_connection", {
   ownerUserId: text("owner_user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
   projectId: text("project_id").references(() => project.id, { onDelete: "cascade" }),
   accountEmail: text("account_email"),
+  /** Google's stable account id (id_token `sub`): a reconnect with the same account takes over the files. */
+  accountSub: text("account_sub"),
   refreshToken: text("refresh_token").notNull(),
   accessToken: text("access_token"),
   accessExpiresAt: timestamp("access_expires_at"),

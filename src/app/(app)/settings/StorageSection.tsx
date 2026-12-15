@@ -14,7 +14,7 @@ export function StorageSection({ connection, offReason, error }: { connection: S
   const [msg, setMsg] = useState(error ?? "");
 
   async function unlink() {
-    if (!connection || !window.confirm("구글 드라이브 연결을 끊을까요? 드라이브의 파일은 그대로 남아요.")) return;
+    if (!connection || !window.confirm("구글 드라이브 연결을 끊을까요? 드라이브의 파일은 그대로 남아요. 프로젝트 저장소 연결은 그대로예요. 이 앱의 접근 권한까지 없애려면 구글 계정 설정에서 지워 주세요.")) return;
     setBusy(true);
     try {
       const res = await fetch(`/api/storage/connections/${connection.id}`, { method: "DELETE" });

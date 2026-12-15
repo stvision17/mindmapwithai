@@ -1,0 +1,1 @@
+ALTER TABLE "storage_connection" ADD COLUMN "account_sub" text;

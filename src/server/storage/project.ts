@@ -3,10 +3,9 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import { storageConnection, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
-import { hasFeature } from "@/server/authz/features";
 import { canCreateMapInProject } from "@/server/authz/permissions";
 import { getProjectRole } from "@/server/services/projects";
-import { projectConnection } from "./connections";
+import { connectionUsable, projectConnection } from "./connections";
 
 /** A project's storage (spec 2026-12-15-external-storage 4.3): ours, or a Google Drive connected by a manager. */
 
@@ -26,8 +25,9 @@ export async function projectStorage(db: DB, u: SessionUser, projectId: string):
   const c = await projectConnection(db, projectId);
   if (!c) return { kind: "local", canManage };
   const [o] = await db.select({ name: user.name }).from(user).where(eq(user.id, c.ownerUserId)).limit(1);
-  const ok = c.status === "ok" && (await hasFeature(db, c.ownerUserId, "storage"));
-  return { kind: "google", email: c.accountEmail, ownerNickname: o?.name ?? "연결한 사람", status: ok ? "ok" : "broken", canManage };
+  const ok = await connectionUsable(db, c);
+  // the Google address is for the people who manage the storage; members see whose account it is
+  return { kind: "google", email: canManage ? c.accountEmail : null, ownerNickname: o?.name ?? "연결한 사람", status: ok ? "ok" : "broken", canManage };
 }
 
 /**

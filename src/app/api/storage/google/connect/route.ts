@@ -22,7 +22,9 @@ export async function GET(req: Request) {
     if (purpose.kind === "project") back = `/projects/${encodeURIComponent(purpose.projectId)}/settings#storage`;
     return Response.redirect(await startConnect(getRuntime().db, me, purpose), 303);
   } catch (e) {
-    if (e instanceof AppError && e.code !== "NOT_FOUND" && e.code !== "UNAUTHORIZED") return backWithError(back, e.message);
+    if (e instanceof AppError && e.code !== "NOT_FOUND" && e.code !== "UNAUTHORIZED") {
+      return backWithError(back, e.code === "FEATURE_OFF" ? "featureoff" : e.code === "FORBIDDEN" ? "forbidden" : e);
+    }
     return errorResponse(e);
   }
 }

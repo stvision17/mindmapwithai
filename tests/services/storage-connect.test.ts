@@ -83,13 +83,13 @@ describe("connecting Google Drive", () => {
     expect(g.files.get(folder.parents[0])!.name).toBe("STVISION 마인드맵");
   });
 
-  it("disconnecting revokes and retires; someone else's personal connection is not found", async () => {
+  it("disconnecting retires (Google's grant is kept for project connections); someone else's is not found", async () => {
     const url = await startConnect(db, owner, { kind: "personal" });
     await finishConnect(db, owner, { state: stateOf(url), code: "c" });
     const [c] = await db.select().from(storageConnection).where(and(eq(storageConnection.ownerUserId, owner.id)));
     await expect(disconnect(db, other, c.id)).rejects.toMatchObject({ code: "NOT_FOUND" });
     await disconnect(db, owner, c.id);
     expect((await db.select().from(storageConnection).where(eq(storageConnection.id, c.id)))[0].status).toBe("retired");
-    expect(g.calls.some((x) => x.url.startsWith("https://oauth2.googleapis.com/revoke"))).toBe(true);
+    expect(g.calls.some((x) => x.url.startsWith("https://oauth2.googleapis.com/revoke"))).toBe(false);
   });
 });

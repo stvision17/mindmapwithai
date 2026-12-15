@@ -7,9 +7,12 @@ import { can, getMapAccess } from "@/server/authz/permissions";
 import { getMeetingAccess } from "@/server/meetings/service";
 import { getSetting } from "@/server/services/settings";
 import { localOpen, localPut, localRemove, newRef } from "./local";
-import { accessTokenFor, brokenError, projectConnection } from "./connections";
-import { GoogleHttpError, openStream, trash, upload } from "./google";
-import { hasFeature } from "@/server/authz/features";
+import { brokenError, connectionUsable, projectConnection, withDrive } from "./connections";
+import { ensureFolder, GoogleHttpError, openStream, trash, upload } from "./google";
+import { storageConnection } from "@/server/db/schema";
+
+const DRIVE_SAVE_FAILED = "구글 드라이브에 저장하지 못했어요 — 드라이브 저장 공간과 권한을 확인해 주세요";
+const DRIVE_READ_FAILED = "구글 드라이브에서 파일을 가져오지 못했어요 — 잠시 뒤 다시 시도해 주세요";
 
 /** Stored files (spec 2026-12-15-external-storage 4.1): records here, bytes in a driver (phase 1: `local` only). */
 
@@ -100,9 +103,23 @@ async function saveToGoogle(
   conn: NonNullable<Awaited<ReturnType<typeof projectConnection>>>,
   input: Parameters<typeof saveFile>[1],
 ): Promise<StoredFileDto> {
-  if (conn.status !== "ok" || !conn.folderId || !(await hasFeature(db, conn.ownerUserId, "storage"))) throw await brokenError(db, conn);
-  const token = await accessTokenFor(db, conn.id);
-  const up = await upload(token, conn.folderId, input.name, input.bytes);
+  if (!(await connectionUsable(db, conn))) throw await brokenError(db, conn);
+  let folderId = conn.folderId!;
+  const put = () => withDrive(db, conn.id, (token) => upload(token, folderId, input.name, input.bytes));
+  let up: Awaited<ReturnType<typeof upload>>;
+  try {
+    up = await put().catch(async (e) => {
+      // the project folder was deleted in Drive: make it again once
+      if (!(e instanceof GoogleHttpError) || e.status !== 404) throw e;
+      const [p] = await db.select({ name: project.name }).from(project).where(eq(project.id, input.projectId)).limit(1);
+      folderId = await withDrive(db, conn.id, (token) => ensureFolder(token, ["STVISION 마인드맵", p?.name ?? "프로젝트"]));
+      await db.update(storageConnection).set({ folderId }).where(eq(storageConnection.id, conn.id));
+      return put();
+    });
+  } catch (e) {
+    if (e instanceof GoogleHttpError) throw new AppError("CONFLICT", DRIVE_SAVE_FAILED);
+    throw e;
+  }
   try {
     const [r] = await db
       .insert(storedFile)
@@ -121,7 +138,7 @@ async function saveToGoogle(
       .returning();
     return toDto(r);
   } catch (e) {
-    await trash(token, up.id).catch((err) => console.warn(`[storage] drive file ${up.id} not trashed`, (err as Error).message));
+    await withDrive(db, conn.id, (token) => trash(token, up.id)).catch((err) => console.warn(`[storage] drive file ${up.id} not trashed`, (err as Error).message));
     throw e;
   }
 }
@@ -133,7 +150,7 @@ const bytesCols = { ref: storedFile.ref, driver: storedFile.driver, connectionId
 export async function dropBytes(db: DB, r: BytesRef): Promise<void> {
   try {
     if (r.driver === "local") await localRemove(r.ref);
-    else if (r.connectionId) await trash(await accessTokenFor(db, r.connectionId), r.ref);
+    else if (r.connectionId) await withDrive(db, r.connectionId, (token) => trash(token, r.ref));
   } catch (e) {
     console.warn(`[storage] ${r.driver} ${r.ref} not removed`, (e as Error).message);
   }
@@ -155,21 +172,26 @@ export async function fileFor(db: DB, u: SessionUser, fileId: string): Promise<t
   return r;
 }
 
-export async function openFile(db: DB, u: SessionUser, fileId: string): Promise<{ name: string; size: number; kind: FileKind; stream: ReadableStream<Uint8Array> }> {
+export async function openFile(
+  db: DB,
+  u: SessionUser,
+  fileId: string,
+): Promise<{ name: string; size: number; kind: FileKind; driver: "local" | "google"; stream: ReadableStream<Uint8Array> }> {
   const r = await fileFor(db, u, fileId);
   let stream: ReadableStream<Uint8Array> | null;
   if (r.driver === "local") stream = await localOpen(r.ref);
   else if (!r.connectionId) stream = null;
   else {
-    // a broken grant answers the "다시 연결" message; a file gone from Drive reads as not found
-    const token = await accessTokenFor(db, r.connectionId);
-    stream = await openStream(token, r.ref).catch((e) => {
-      if (e instanceof GoogleHttpError) return null;
-      throw e;
+    // a broken grant answers the "다시 연결" message; a file gone from Drive reads as not found; anything else says so
+    const connectionId = r.connectionId;
+    stream = await withDrive(db, connectionId, (token) => openStream(token, r.ref)).catch((e) => {
+      if (!(e instanceof GoogleHttpError)) throw e;
+      if (e.status === 404) return null;
+      throw new AppError("CONFLICT", DRIVE_READ_FAILED);
     });
   }
   if (!stream) throw new AppError("NOT_FOUND", NOT_FOUND_MESSAGE);
-  return { name: r.name, size: r.size, kind: r.kind, stream };
+  return { name: r.name, size: r.size, kind: r.kind, driver: r.driver, stream };
 }
 
 /** Drops the row, then the bytes; a failed byte removal is only logged (the row is what counts). */

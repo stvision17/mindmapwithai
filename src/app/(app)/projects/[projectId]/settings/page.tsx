@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { ProjectSettings } from "@/components/projects/ProjectSettings";
 import { ROLE_LABEL } from "@/lib/format";
 import { StorageCard } from "@/components/projects/StorageCard";
+import { storageErrorText } from "@/lib/storageErrors";
 import { projectStorage } from "@/server/storage/project";
 import { googleConfigured } from "@/server/storage/google";
 import { getFeatures } from "@/server/authz/features";
@@ -32,7 +33,7 @@ export default async function ProjectSettingsPage({ params, searchParams }: Page
       storage={await projectStorage(db, me, p.id)}
       googleEnabled={googleConfigured()}
       connectOff={featureOffMessage(await getFeatures(db, me.id), "storage")}
-      error={typeof storageError === "string" ? storageError : null}
+      error={storageErrorText(storageError)}
     />
   );
 

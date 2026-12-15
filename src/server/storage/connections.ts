@@ -3,7 +3,10 @@ import type { DB } from "@/server/db/client";
 import { storageConnection, user } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { open, seal } from "@/server/crypto/secretBox";
-import { GoogleRevokedError, refreshAccess } from "./google";
+import { hasFeature } from "@/server/authz/features";
+import { canCreateMapInProject } from "@/server/authz/permissions";
+import { getProjectRole } from "@/server/services/projects";
+import { GoogleHttpError, GoogleRevokedError, refreshAccess } from "./google";
 
 /** Outside storage connections (spec 2026-12-15-external-storage 4.3, 4.4). */
 
@@ -24,10 +27,10 @@ export async function brokenError(db: DB, c: Pick<StorageConnectionRow, "ownerUs
  * A usable access token for the connection: the stored one while it has a minute left, else refreshed and stored
  * (sealed). A refresh Google refuses marks the connection broken (CONFLICT naming who connected it).
  */
-export async function accessTokenFor(db: DB, connectionId: string): Promise<string> {
+export async function accessTokenFor(db: DB, connectionId: string, o: { force?: boolean } = {}): Promise<string> {
   const [c] = await db.select().from(storageConnection).where(eq(storageConnection.id, connectionId)).limit(1);
   if (!c) throw new AppError("NOT_FOUND", "저장소 연결을 찾을 수 없어요");
-  if (c.accessToken && c.accessExpiresAt && c.accessExpiresAt.getTime() - Date.now() > 60_000) return open(c.accessToken);
+  if (!o.force && c.accessToken && c.accessExpiresAt && c.accessExpiresAt.getTime() - Date.now() > 60_000) return open(c.accessToken);
   try {
     const r = await refreshAccess(open(c.refreshToken));
     await db
@@ -42,6 +45,31 @@ export async function accessTokenFor(db: DB, connectionId: string): Promise<stri
     }
     throw e;
   }
+}
+
+/**
+ * Runs a Drive call with the connection's token. A 401 (access removed while the cached token was still valid) forces
+ * one refresh: a refused refresh marks the connection broken and answers the reconnect message.
+ */
+export async function withDrive<T>(db: DB, connectionId: string, call: (token: string) => Promise<T>): Promise<T> {
+  try {
+    return await call(await accessTokenFor(db, connectionId));
+  } catch (e) {
+    if (!(e instanceof GoogleHttpError) || e.status !== 401) throw e;
+    return call(await accessTokenFor(db, connectionId, { force: true }));
+  }
+}
+
+/**
+ * A project connection stores new files only while it is ok and its owner still has the storage bundle, an active
+ * account and manage rights in the project (a removed or demoted owner's drive is not used any more).
+ */
+export async function connectionUsable(db: DB, c: StorageConnectionRow): Promise<boolean> {
+  if (c.status !== "ok" || !c.folderId || !c.projectId) return false;
+  const [o] = await db.select({ role: user.role, status: user.status, banned: user.banned }).from(user).where(eq(user.id, c.ownerUserId)).limit(1);
+  if (!o || o.status !== "active" || o.banned) return false;
+  if (!canCreateMapInProject(o.role === "admin", await getProjectRole(db, c.ownerUserId, c.projectId))) return false;
+  return hasFeature(db, c.ownerUserId, "storage");
 }
 
 /** The user's personal Google connection (not retired), or null. */
