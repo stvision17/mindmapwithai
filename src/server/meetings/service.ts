@@ -1,5 +1,5 @@
 import { ADOPT_TAKEN, checkAdoptable } from "./adopt";
-import { removeFilesWhere } from "@/server/storage/files";
+import { listFiles, removeFilesWhere } from "@/server/storage/files";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
@@ -343,6 +343,8 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
     meeting: m, attendees, access, report, mapGone, segments, materialsChanged, attemptsLeft,
     canAddSchedule: await canAddSchedule(db, u.id, m.projectId),
     materials: await listMaterials(db, meetingId),
+    minutes: await listFiles(db, meetingId, "minutes"),
+    hasRecording: await hasAssembledAudio(meetingId),
   };
 }
 

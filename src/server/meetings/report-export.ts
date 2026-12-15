@@ -8,7 +8,8 @@ import { mapToDocx } from "@/server/export/docx";
 import { mapToPptx } from "@/server/export/pptx";
 import { mapToHwpx } from "@/server/export/hwpx";
 import type { ExportFormat, ExportResult } from "@/server/export";
-import { getMeetingDetail, type Meeting, type MeetingAttendee } from "./service";
+import { getMeetingAccess, getMeetingDetail, type Meeting, type MeetingAttendee } from "./service";
+import { saveFile, type StoredFileDto } from "@/server/storage/files";
 import type { SegmentDto } from "./events";
 import { mmss, speakerLabel } from "./speakers";
 import type { MeetingReport } from "./types";
@@ -125,4 +126,12 @@ export async function exportMeeting(db: DB, user: SessionUser, meetingId: string
     : await mapToHwpx(title, tree);
   const name = [...title].slice(0, 100).join("");
   return { filename: `${name} 회의록.${format}`, contentType: CONTENT_TYPES[format], body };
+}
+
+/** 「프로젝트에 저장」: the same file as the download, kept in the project storage (manage access). */
+export async function saveMinutes(db: DB, user: SessionUser, meetingId: string, format: ReportFormat): Promise<StoredFileDto> {
+  const { meeting: m, access } = await getMeetingAccess(db, user, meetingId);
+  if (access !== "manage") throw new AppError("FORBIDDEN", "회의록을 저장할 권한이 없어요");
+  const r = await exportMeeting(db, user, meetingId, format);
+  return saveFile(db, { projectId: m.projectId, kind: "minutes", meetingId, name: r.filename, bytes: new Uint8Array(r.body), uploadedBy: user.id });
 }
