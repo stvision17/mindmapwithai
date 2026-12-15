@@ -559,17 +559,23 @@ export async function hasAssembledAudio(id: string): Promise<boolean> {
   }
 }
 
-/** The assembled recording (audio.wav) as a stream for 「녹음 받기」; null when there is none. */
+/**
+ * The assembled recording for 「녹음 받기」 as a stream; null when there is none. Streams a private copy (like an STT
+ * job), so a download in flight never holds audio.wav open and a re-assembly can still rename over it (Windows EPERM).
+ * The copy is removed once the stream closes.
+ */
 export async function openRecording(id: string): Promise<{ stream: ReadableStream<Uint8Array>; size: number } | null> {
-  const file = path.join(meetingDir(id), "audio.wav");
+  let copy: string;
   try {
-    const st = await fs.stat(file);
-    if (!st.isFile()) return null;
-    return { stream: Readable.toWeb(createReadStream(file)) as ReadableStream<Uint8Array>, size: st.size };
+    copy = await copyForJob(id);
   } catch (e) {
     if (isNotFound(e)) return null;
     throw e;
   }
+  const { size } = await fs.stat(copy);
+  const rs = createReadStream(copy);
+  rs.on("close", () => void removeJobCopy(copy));
+  return { stream: Readable.toWeb(rs) as ReadableStream<Uint8Array>, size };
 }
 
 /** Removes the meeting's whole folder (deleted meeting). Retries briefly; a file still held open throws. */

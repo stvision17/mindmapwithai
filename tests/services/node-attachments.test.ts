@@ -7,8 +7,8 @@ import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
 import type { NodeData } from "@/lib/mindmap/doc";
 import { projectMember, storedFile } from "@/server/db/schema";
-import { createMap, purgeMap, softDeleteMap } from "@/server/services/maps";
-import { openFile } from "@/server/storage/files";
+import { createMap, moveMapToProject, purgeMap, softDeleteMap } from "@/server/services/maps";
+import { openFile, projectUsage } from "@/server/storage/files";
 import { localOpen } from "@/server/storage/local";
 import { ORPHAN_KEEP_MS, saveAttachment, sweepOrphanAttachments } from "@/server/storage/attachments";
 import { createTestDb } from "../helpers/testDb";
@@ -60,6 +60,15 @@ describe("node attachments", () => {
     expect(otherProjectId).toBeTruthy();
   });
 
+  it("moving the map moves its attachments' storage to the new project", async () => {
+    const mapId = await newMap();
+    await saveAttachment(db, owner.id, mapId, "a.bin", bytes("abcd"));
+    const target = (await createProjectFor(db, owner.id, "R")).id;
+    await moveMapToProject(db, owner.id, mapId, target);
+    expect(await projectUsage(db, projectId)).toBe(0);
+    expect(await projectUsage(db, target)).toBe(4);
+  });
+
   it("purging the map removes its attachments and their bytes", async () => {
     const mapId = await newMap();
     const f = await saveAttachment(db, owner.id, mapId, "a.bin", bytes("abc"));
@@ -97,6 +106,16 @@ describe("node attachments", () => {
     await sweepOrphanAttachments(db, readNodes, new Date(t1.getTime() + ORPHAN_KEEP_MS + 1));
     expect(await rowOf(loose.id)).toBeUndefined();
     expect(await rowOf(used.id)).toBeTruthy();
+  });
+
+  it("an attachment no node uses stops counting toward the quota once the sweep marks it", async () => {
+    const mapId = await newMap();
+    const f = await saveAttachment(db, owner.id, mapId, "a.bin", bytes("abcdef"));
+    expect(await projectUsage(db, projectId)).toBe(6);
+    await sweepOrphanAttachments(db, async () => [node(null)], new Date());
+    expect(await projectUsage(db, projectId)).toBe(0);
+    await sweepOrphanAttachments(db, async () => [node(f.id)], new Date());
+    expect(await projectUsage(db, projectId)).toBe(6);
   });
 
   it("a map whose document can't be read keeps its attachments", async () => {

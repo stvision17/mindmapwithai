@@ -188,6 +188,16 @@ export function applyReduce(doc: Y.Doc, branchId: string, items: ReduceItem[]): 
       const label = text || survivor.text;
       const ownText = label !== survivor.text ? survivor.text : null;
       updateNode(doc, survivor.id, { text: label, note: mergedNote(survivor.note, ownText, merged) });
+      // a node holds one attachment: the survivor takes the first merged one; a node whose file has nowhere to go
+      // stays (deleting it would let the orphan sweep remove the file)
+      let file = survivor.file;
+      for (const m of merged) {
+        if (!m.file) continue;
+        if (!file) {
+          file = m.file;
+          updateNode(doc, survivor.id, { file });
+        } else survivorOf.delete(m.id);
+      }
       markAi(doc, survivor.id);
     }
 

@@ -16,6 +16,7 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
     const me = await requireUser(req.headers);
     const { id } = await ctx.params;
     const { meeting: m } = await getMeetingAccess(getRuntime().db, me, id);
+    if (m.status !== "done") throw new AppError("CONFLICT", "회의가 끝난 뒤에 받을 수 있어요");
     const r = await openRecording(id);
     if (!r) throw new AppError("NOT_FOUND", "녹음 파일을 찾을 수 없어요");
     return new Response(r.stream, {

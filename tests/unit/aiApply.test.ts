@@ -176,6 +176,20 @@ describe("AI apply helpers", () => {
       expect(at(doc, 0, 0).note).toBe("기존 메모\n통합: 나 (https://example.com/na)\n경로: D:\\자료\n나의 메모");
     });
 
+    it("never drops an attachment: the survivor takes the first merged file; a second file keeps its node", () => {
+      const F = (n: number) => ({ id: `6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5${n}`, name: `f${n}.pdf`, size: n });
+      const doc = docOf("- r\n  - b\n    - 가\n    - 나\n    - 다");
+      const b = at(doc, 0);
+      const [ga, na, da] = b.children.map((n) => n.id);
+      updateNode(doc, na, { file: F(1) });
+      updateNode(doc, da, { file: F(2) });
+      applyReduce(doc, b.id, [{ depth: 0, text: "가", ids: [ga, na, da], from: ["가", "나", "다"] }]);
+      const kids = at(doc, 0).children;
+      expect(kids.find((k) => k.id === ga)?.file).toEqual(F(1));
+      expect(kids.find((k) => k.id === da)?.file).toEqual(F(2));
+      expect(kids.some((k) => k.id === na)).toBe(false);
+    });
+
     it("a renamed survivor with a note keeps that note once, then 통합 lines for itself and the merged node", () => {
       const doc = docOf("- r\n  - b\n    - 사과\n    - 능금");
       const b = at(doc, 0);

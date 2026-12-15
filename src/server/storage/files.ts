@@ -42,7 +42,8 @@ export async function projectUsage(db: Pick<DB, "select">, projectId: string): P
   const [{ used }] = await db
     .select({ used: sql<number>`coalesce(sum(${storedFile.size}), 0)`.mapWith(Number) })
     .from(storedFile)
-    .where(eq(storedFile.projectId, projectId));
+    // an attachment no node uses (marked by the sweep, removed 30 days later) no longer counts
+    .where(and(eq(storedFile.projectId, projectId), sql`not (${storedFile.kind} = 'attachment' and ${storedFile.orphanSince} is not null)`));
   return used;
 }
 
