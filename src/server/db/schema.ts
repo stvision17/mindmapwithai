@@ -36,6 +36,8 @@ export const user = pgTable("user", {
   // paid feature bundles (admin switches; a master has all regardless: src/server/authz/features.ts)
   featAi: boolean("feat_ai").default(false).notNull(),
   featSearch: boolean("feat_search").default(false).notNull(),
+  /** Outside storage connections (spec 2026-12-15-external-storage 4.12). */
+  featStorage: boolean("feat_storage").default(false).notNull(),
   featMeeting: boolean("feat_meeting").default(false).notNull(),
 });
 

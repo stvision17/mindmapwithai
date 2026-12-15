@@ -54,7 +54,7 @@ beforeEach(async () => {
 });
 
 const tag = () => Math.random().toString(36).slice(2, 8);
-const OFF = { ai: false, search: false, meeting: false };
+const OFF = { ai: false, search: false, meeting: false, storage: false };
 const usageCount = async (userId: string) => (await db.select().from(aiUsage).where(eq(aiUsage.userId, userId)))[0]?.count ?? 0;
 
 /** An AiClient that answers expand / search requests and counts every call. */
@@ -91,7 +91,7 @@ describe("features helper", () => {
     const u = await createUser(db, { username: `fh_${tag()}`, features: { ai: true, search: false, meeting: true } });
     expect(await getMasterUserIds(db)).toEqual([]);
     expect(await isMaster(db, u.id)).toBe(false);
-    expect(await getFeatures(db, u.id)).toEqual({ ai: true, search: false, meeting: true, isMaster: false });
+    expect(await getFeatures(db, u.id)).toEqual({ ai: true, search: false, meeting: true, storage: true, isMaster: false });
     await expect(requireFeature(db, u.id, "search")).rejects.toMatchObject({ code: "FEATURE_OFF", message: FEATURE_OFF_MESSAGES.search });
     await expect(requireFeature(db, u.id, "ai")).resolves.toBeUndefined();
   });
@@ -100,7 +100,7 @@ describe("features helper", () => {
     const a = await createUser(db, { username: `fm_${tag()}`, features: OFF });
     const b = await createUser(db, { username: `fm_${tag()}`, features: OFF });
     await setSetting(db, MASTER_USER_IDS_KEY, [a.id, b.id]);
-    for (const id of [a.id, b.id]) expect(await getFeatures(db, id)).toEqual({ ai: true, search: true, meeting: true, isMaster: true });
+    for (const id of [a.id, b.id]) expect(await getFeatures(db, id)).toEqual({ ai: true, search: true, meeting: true, storage: true, isMaster: true });
     await setSetting(db, MASTER_USER_IDS_KEY, "not-a-list");
     expect(await getMasterUserIds(db)).toEqual([]);
     expect((await getFeatures(db, a.id)).ai).toBe(false);
@@ -110,7 +110,7 @@ describe("features helper", () => {
 
   it("a real account starts with every bundle off", async () => {
     const { userId } = await createActiveUser(db, auth, { username: `real_${tag()}`, password: "password-1234", nickname: "새사람" });
-    expect(await getFeatures(db, userId)).toEqual({ ai: false, search: false, meeting: false, isMaster: false });
+    expect(await getFeatures(db, userId)).toEqual({ ai: false, search: false, meeting: false, storage: false, isMaster: false });
   });
 
   it("bundleFor maps every AI feature", () => {
@@ -263,8 +263,8 @@ describe("admin: switches, masters", () => {
     const u = await createUser(db, { username: `sw_${tag()}`, features: OFF });
     const res = await put(u.id, { ai: true, meeting: true }, adminCookie);
     expect(res.status).toBe(200);
-    expect((await res.json()).features).toEqual({ ai: true, search: false, meeting: true });
-    expect(await (await put(u.id, { ai: false }, adminCookie)).json()).toEqual({ features: { ai: false, search: false, meeting: true } });
+    expect((await res.json()).features).toEqual({ ai: true, search: false, meeting: true, storage: false });
+    expect(await (await put(u.id, { ai: false }, adminCookie)).json()).toEqual({ features: { ai: false, search: false, meeting: true, storage: false } });
   });
 
   it("an admin may switch their own bundles", async () => {
@@ -325,7 +325,7 @@ describe("admin: switches, masters", () => {
     await setFeatures(db, adminId, (await db.select().from(user).where(eq(user.username, "fp_plain")))[0].id, { ai: true });
     const res = await myFeaturesGET(new Request("http://localhost:9194/api/account/features", { headers: { cookie: userCookie } }));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ features: { ai: true, search: false, meeting: false }, isMaster: false });
+    expect(await res.json()).toEqual({ features: { ai: true, search: false, meeting: false, storage: false }, isMaster: false });
     expect((await myFeaturesGET(new Request("http://localhost:9194/api/account/features"))).status).toBe(401);
   });
 });

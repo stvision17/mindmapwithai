@@ -29,7 +29,7 @@ export async function seedUsers(db: DB) {
   }
   // accounts start with the paid bundles off; the e2e users exercise AI, web search and meetings
   const names = Object.values(E2E_USERS).map((u) => u.username);
-  await db.update(user).set({ featAi: true, featSearch: true, featMeeting: true }).where(inArray(user.username, names));
+  await db.update(user).set({ featAi: true, featSearch: true, featMeeting: true, featStorage: true }).where(inArray(user.username, names));
 }
 
 /**

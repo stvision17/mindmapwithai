@@ -24,6 +24,7 @@ const BUNDLES: { key: FeatureBundle; label: string }[] = [
   { key: "ai", label: "AI 기능" },
   { key: "search", label: "웹 검색" },
   { key: "meeting", label: "회의" },
+  { key: "storage", label: "저장소 연결" },
 ];
 
 export default function AdminUsersPage() {

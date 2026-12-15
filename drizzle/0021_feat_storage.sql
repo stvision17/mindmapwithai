@@ -1,0 +1,1 @@
+ALTER TABLE "user" ADD COLUMN "feat_storage" boolean DEFAULT false NOT NULL;

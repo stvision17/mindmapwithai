@@ -2,17 +2,19 @@
  * Paid feature bundles, client-safe part (spec 2026-12-03-paid-feature-permissions). The server gate lives in
  * src/server/authz/features.ts and re-exports these; the client only uses them to disable buttons and explain why.
  */
-export type FeatureBundle = "ai" | "search" | "meeting";
+export type FeatureBundle = "ai" | "search" | "meeting" | "storage";
 export interface Features {
   ai: boolean;
   search: boolean;
   meeting: boolean;
+  storage: boolean;
 }
 
 export const FEATURE_OFF_MESSAGES: Record<FeatureBundle, string> = {
   ai: "AI 기능 권한이 없어요. 관리자에게 요청하세요",
   search: "웹 검색 권한이 없어요. 관리자에게 요청하세요",
   meeting: "회의 기능 권한이 없어요. 관리자에게 요청하세요",
+  storage: "저장소 연결 권한이 없어요. 관리자에게 요청하세요",
 };
 
 /** Branch AI kinds the map editor can start. */

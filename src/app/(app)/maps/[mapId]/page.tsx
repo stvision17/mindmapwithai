@@ -26,7 +26,7 @@ export default async function MapPage({ params }: PageProps<"/maps/[mapId]">) {
   const { mapId } = await params;
   const { me, m } = await load(mapId);
   if (!m) return <NoAccess />;
-  const { ai, search, meeting } = await getFeatures(getRuntime().db, me.id);
+  const { ai, search, meeting, storage } = await getFeatures(getRuntime().db, me.id);
   return (
     <MapEditor
       key={mapId}
@@ -38,7 +38,7 @@ export default async function MapPage({ params }: PageProps<"/maps/[mapId]">) {
       me={{ id: me.id, nickname: me.nickname, username: me.username }}
       canModerate={m.access.isAdmin || m.access.projectRole === "owner"}
       isAdmin={me.role === "admin"}
-      features={{ ai, search, meeting }}
+      features={{ ai, search, meeting, storage }}
     />
   );
 }
