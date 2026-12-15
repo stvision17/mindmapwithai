@@ -16,13 +16,13 @@ export async function GET(req: Request) {
     const q = new URL(req.url).searchParams;
     const state = q.get("state") ?? "";
     const db = getRuntime().db;
-    if (q.get("error")) return backWithError(await backToFor(db, me, state), "구글 드라이브 연결을 취소했어요");
+    if (q.get("error")) return backWithError(await backToFor(db, me, state), "denied");
     try {
       const { redirect } = await finishConnect(db, me, { state, code: q.get("code") ?? "" });
       return Response.redirect(siteUrl(redirect), 303);
     } catch (e) {
       console.warn("[storage] connect failed", (e as Error).message);
-      return backWithError("/settings#storage", e instanceof AppError ? e.message : "구글 드라이브를 연결하지 못했어요");
+      return backWithError("/settings#storage", e instanceof AppError ? e : "failed");
     }
   } catch (e) {
     return errorResponse(e);

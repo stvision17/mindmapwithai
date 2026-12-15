@@ -155,6 +155,13 @@
       "when": 1797309239755,
       "tag": "0021_feat_storage",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797311849969,
+      "tag": "0022_connection_account_sub",
+      "breakpoints": true
     }
   ]
 }

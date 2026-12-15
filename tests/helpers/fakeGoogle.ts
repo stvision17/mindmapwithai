@@ -2,13 +2,22 @@
  * A fake of the Google endpoints the storage code calls (OAuth token/revoke, Drive v3 files, upload, export).
  * Install with `setGoogleFetch(fake.fetch)`; inspect `fake.calls` and `fake.files`.
  */
-export type FakeFile = { id: string; name: string; mimeType: string; bytes: Uint8Array; parents: string[]; trashed?: boolean };
+export type FakeFile = { id: string; name: string; mimeType: string; bytes: Uint8Array; parents: string[]; trashed?: boolean; noSize?: boolean };
 
 export function fakeGoogle() {
   const files = new Map<string, FakeFile>();
   const calls: { method: string; url: string }[] = [];
   let seq = 0;
-  const state = { revoked: false, refreshes: 0, deny: new Set<string>() };
+  const state = {
+    revoked: false,
+    refreshes: 0,
+    deny: new Set<string>(),
+    /** Scopes the consent screen hands back (the user may untick drive.file). */
+    scope: "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/drive.file",
+    sub: "google-sub-1",
+    /** Access tokens Drive answers 401 to (access removed, token not yet expired). */
+    deadAccess: new Set<string>(),
+  };
   const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
 
   async function fetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
@@ -23,10 +32,12 @@ export function fakeGoogle() {
         return json({ access_token: `access-${state.refreshes + 1}`, expires_in: 3600 });
       }
       // a fake id_token: header.payload.sig with the email in the payload
-      const payload = Buffer.from(JSON.stringify({ email: "kim@example.com" })).toString("base64url");
-      return json({ access_token: "access-1", refresh_token: "refresh-1", expires_in: 3600, id_token: `e30.${payload}.sig` });
+      const payload = Buffer.from(JSON.stringify({ email: "kim@example.com", sub: state.sub })).toString("base64url");
+      return json({ access_token: "access-1", refresh_token: "refresh-1", expires_in: 3600, scope: state.scope, id_token: `e30.${payload}.sig` });
     }
     if (url.href.startsWith("https://oauth2.googleapis.com/revoke")) return new Response(null, { status: 200 });
+    const bearer = String((init?.headers as Record<string, string> | undefined)?.authorization ?? "").replace(/^Bearer /, "");
+    if (state.deadAccess.has(bearer)) return json({ error: { code: 401 } }, 401);
     if (url.pathname.startsWith("/upload/drive/v3/files")) {
       const raw = new Uint8Array(await new Response(init?.body as BodyInit).arrayBuffer());
       const text = Buffer.from(raw).toString("latin1");
@@ -35,6 +46,7 @@ export function fakeGoogle() {
       const boundary = /boundary=([^;]+)/.exec(String((init?.headers as Record<string, string>)?.["content-type"] ?? ""))![1];
       const partStart = text.indexOf("\r\n\r\n", text.indexOf(`--${boundary}`, text.indexOf("}"))) + 4;
       const partEnd = text.lastIndexOf(`\r\n--${boundary}--`);
+      if ((meta.parents ?? []).some((p) => !files.has(p))) return json({ error: { code: 404 } }, 404);
       const id = `file${++seq}abcdefgh`;
       files.set(id, { id, name: meta.name, mimeType: "application/octet-stream", bytes: raw.slice(partStart, partEnd), parents: meta.parents ?? [] });
       return json({ id, webViewLink: `https://drive.google.com/file/d/${id}/view` });
@@ -63,7 +75,7 @@ export function fakeGoogle() {
       }
       if (isExport) return new Response(Buffer.from(`exported:${url.searchParams.get("mimeType")}`), { status: 200 });
       if (url.searchParams.get("alt") === "media") return new Response(Buffer.from(f.bytes), { status: 200 });
-      return json({ id: f.id, name: f.name, mimeType: f.mimeType, size: String(f.bytes.length) });
+      return json(f.noSize ? { id: f.id, name: f.name, mimeType: f.mimeType } : { id: f.id, name: f.name, mimeType: f.mimeType, size: String(f.bytes.length) });
     }
     return json({ error: "unexpected" }, 500);
   }

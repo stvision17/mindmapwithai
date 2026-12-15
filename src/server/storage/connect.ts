@@ -1,14 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, eq, gt, isNull, ne } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, lt, ne } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { project, storageConnection, storageConnectState } from "@/server/db/schema";
+import { project, storageConnection, storageConnectState, storedFile } from "@/server/db/schema";
 import { AppError } from "@/server/errors";
 import { requireFeature } from "@/server/authz/features";
 import { canCreateMapInProject } from "@/server/authz/permissions";
 import { getProjectRole } from "@/server/services/projects";
 import { open, seal } from "@/server/crypto/secretBox";
-import { authUrl, ensureFolder, exchangeCode, revoke } from "./google";
+import { authUrl, ensureFolder, exchangeCode } from "./google";
 
 /** Connecting a Google Drive (spec 2026-12-15-external-storage 4.3, 4.4, 4.9): our own OAuth round trip with PKCE. */
 
@@ -32,6 +32,8 @@ async function manageableProject(db: DB, u: SessionUser, projectId: string): Pro
 export async function startConnect(db: DB, u: SessionUser, purpose: ConnectPurpose): Promise<string> {
   await requireFeature(db, u.id, "storage");
   if (purpose.kind === "project") await manageableProject(db, u, purpose.projectId);
+  // a GET can be hit repeatedly: old round trips go as new ones start
+  await db.delete(storageConnectState).where(lt(storageConnectState.expiresAt, new Date()));
   const verifier = randomBytes(32).toString("base64url");
   const [st] = await db
     .insert(storageConnectState)
@@ -70,7 +72,7 @@ export async function finishConnect(db: DB, u: SessionUser, { state, code }: { s
       ? and(eq(storageConnection.projectId, p.id), ne(storageConnection.status, "retired"))
       : and(eq(storageConnection.ownerUserId, u.id), isNull(storageConnection.projectId), ne(storageConnection.status, "retired"));
     await tx.update(storageConnection).set({ status: "retired" }).where(same);
-    await tx.insert(storageConnection).values({
+    const [made] = await tx.insert(storageConnection).values({
       provider: "google",
       ownerUserId: u.id,
       projectId: p?.id ?? null,
@@ -78,16 +80,27 @@ export async function finishConnect(db: DB, u: SessionUser, { state, code }: { s
       refreshToken: seal(t.refreshToken),
       accessToken: seal(t.accessToken),
       accessExpiresAt: new Date(Date.now() + t.expiresIn * 1000),
+      accountSub: t.sub,
       folderId,
       status: "ok",
-    });
+    }).returning({ id: storageConnection.id });
+    // the same Google account connected again (e.g. after access was removed): its new token reads the files the app
+    // stored before (drive.file follows the account), so they move to the new connection
+    if (p && t.sub) {
+      const earlier = await tx
+        .select({ id: storageConnection.id })
+        .from(storageConnection)
+        .where(and(eq(storageConnection.projectId, p.id), eq(storageConnection.accountSub, t.sub), ne(storageConnection.id, made.id)));
+      if (earlier.length) await tx.update(storedFile).set({ connectionId: made.id }).where(inArray(storedFile.connectionId, earlier.map((e) => e.id)));
+    }
   });
   return { redirect: backTo(purpose) };
 }
 
 /**
- * 「연결 끊기」: a personal connection by its owner. Google's grant is revoked (best effort) and the row retired.
- * (A project's storage is switched back with switchToLocalStorage, which keeps the grant for the files stored through it.)
+ * 「연결 끊기」: a personal connection by its owner; the row is retired. Google's grant is NOT revoked: a revoke ends
+ * every token of the app for that Google account, project storage connections included (spec 4.3: a personal
+ * disconnect never breaks a project). People remove the app's access in their Google account settings.
  */
 export async function disconnect(db: DB, u: SessionUser, connectionId: string): Promise<void> {
   const [c] = await db
@@ -96,6 +109,5 @@ export async function disconnect(db: DB, u: SessionUser, connectionId: string): 
     .where(and(eq(storageConnection.id, connectionId), eq(storageConnection.ownerUserId, u.id), isNull(storageConnection.projectId), ne(storageConnection.status, "retired")))
     .limit(1);
   if (!c) throw new AppError("NOT_FOUND", "저장소 연결을 찾을 수 없어요");
-  await revoke(open(c.refreshToken)).catch((e) => console.warn("[storage] revoke failed", (e as Error).message));
   await db.update(storageConnection).set({ status: "retired" }).where(eq(storageConnection.id, c.id));
 }

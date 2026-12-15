@@ -17,6 +17,7 @@ import { mailEnabled } from "@/server/mail/config";
 import { getMailPrefs } from "@/server/mail/recipients";
 import { isValidContactEmail } from "@/lib/email";
 import { StorageSection } from "./StorageSection";
+import { storageErrorText } from "@/lib/storageErrors";
 import { googleConfigured } from "@/server/storage/google";
 import { personalConnection } from "@/server/storage/connections";
 import { featureOffMessage } from "@/lib/features";
@@ -40,7 +41,7 @@ export default async function MySettingsPage({ searchParams }: { searchParams: P
   const mailPrefs = mailOn ? await getMailPrefs(db, me.id) : { invite: true, digest: true, meeting_report: true, signup: true };
   const google = googleConfigured();
   const conn = google ? await personalConnection(db, me.id) : null;
-  const storageError = (await searchParams).storage_error ?? null;
+  const storageError = storageErrorText((await searchParams).storage_error);
   const feed = fs ? { createdAt: fs.createdAt.toISOString(), lastUsedAt: fs.lastUsedAt?.toISOString() ?? null } : null;
   return (
     <div className="space-y-6">

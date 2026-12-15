@@ -55,7 +55,6 @@ export function authUrl({ state, codeChallenge }: { state: string; codeChallenge
     scope: GOOGLE_SCOPES.join(" "),
     access_type: "offline",
     prompt: "consent",
-    include_granted_scopes: "true",
     state,
     code_challenge: codeChallenge,
     code_challenge_method: "S256",
@@ -77,18 +76,27 @@ async function tokenRequest(params: Record<string, string>) {
   return body;
 }
 
-export async function exchangeCode(code: string, codeVerifier: string): Promise<{ refreshToken: string; accessToken: string; expiresIn: number; email: string | null }> {
+/** The consent screen lets people untick scopes: without drive.file the connection would never work. */
+export const SCOPE_MISSING = "구글 드라이브 접근을 허용해 주세요";
+
+export async function exchangeCode(
+  code: string,
+  codeVerifier: string,
+): Promise<{ refreshToken: string; accessToken: string; expiresIn: number; email: string | null; sub: string | null }> {
   const b = await tokenRequest({ grant_type: "authorization_code", code, code_verifier: codeVerifier, redirect_uri: googleRedirectUri() });
   if (typeof b.refresh_token !== "string" || typeof b.access_token !== "string") throw new GoogleHttpError(400);
+  if (!String(b.scope ?? "").split(" ").includes(GOOGLE_SCOPES[0])) throw new AppError("VALIDATION", SCOPE_MISSING);
   let email: string | null = null;
+  let sub: string | null = null;
   // the id_token came straight from Google's token endpoint over TLS: its payload is read, not verified
   try {
-    const payload = JSON.parse(Buffer.from(String(b.id_token).split(".")[1], "base64url").toString("utf8")) as { email?: unknown };
+    const payload = JSON.parse(Buffer.from(String(b.id_token).split(".")[1], "base64url").toString("utf8")) as { email?: unknown; sub?: unknown };
     if (typeof payload.email === "string") email = payload.email;
+    if (typeof payload.sub === "string") sub = payload.sub;
   } catch {
     email = null;
   }
-  return { refreshToken: b.refresh_token, accessToken: b.access_token, expiresIn: Number(b.expires_in) || 3600, email };
+  return { refreshToken: b.refresh_token, accessToken: b.access_token, expiresIn: Number(b.expires_in) || 3600, email, sub };
 }
 
 export async function refreshAccess(refreshToken: string): Promise<{ accessToken: string; expiresIn: number }> {
