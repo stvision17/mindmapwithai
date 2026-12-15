@@ -119,6 +119,18 @@ describe("the recording download", () => {
     await expect.poll(async () => (await fs.readdir(dirOf)).filter((f) => f.startsWith("job-")), { timeout: 3000 }).toEqual([]);
   });
 
+  it("at most two recording downloads run at once (each holds a copy on disk)", async () => {
+    const id = await withReport();
+    await fs.mkdir(path.join(dir, "meetings", id), { recursive: true });
+    await fs.writeFile(path.join(dir, "meetings", id, "audio.wav"), Buffer.alloc(1000, 1));
+    const a = await openRecording(id);
+    const b = await openRecording(id);
+    await expect(openRecording(id)).rejects.toMatchObject({ code: "RATE_LIMITED" });
+    await a!.stream.cancel();
+    await expect.poll(async () => (await openRecording(id).then(async (r) => (await r!.stream.cancel(), true)).catch(() => false)), { timeout: 3000 }).toBe(true);
+    await b!.stream.cancel();
+  });
+
   it("only a finished meeting offers its recording", async () => {
     const id = await withReport();
     await db.update(meeting).set({ status: "recording" }).where(eq(meeting.id, id));

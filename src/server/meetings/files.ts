@@ -565,18 +565,29 @@ export async function hasAssembledAudio(id: string): Promise<boolean> {
  * The copy is removed once the stream closes.
  */
 export async function openRecording(id: string): Promise<{ stream: ReadableStream<Uint8Array>; size: number } | null> {
-  let copy: string;
+  // each download holds a full copy on disk: a few at a time, whoever asks
+  if (recordingDownloads >= MAX_RECORDING_DOWNLOADS) throw new AppError("RATE_LIMITED", "녹음을 받는 사람이 많아요 — 잠시 뒤 다시 받아 주세요");
+  recordingDownloads++;
+  let copy: string | null = null;
   try {
     copy = await copyForJob(id);
+    const { size } = await fs.stat(copy);
+    const rs = createReadStream(copy);
+    const held = copy;
+    rs.on("close", () => {
+      recordingDownloads--;
+      void removeJobCopy(held);
+    });
+    return { stream: Readable.toWeb(rs) as ReadableStream<Uint8Array>, size };
   } catch (e) {
+    recordingDownloads--;
+    if (copy) await removeJobCopy(copy);
     if (isNotFound(e)) return null;
     throw e;
   }
-  const { size } = await fs.stat(copy);
-  const rs = createReadStream(copy);
-  rs.on("close", () => void removeJobCopy(copy));
-  return { stream: Readable.toWeb(rs) as ReadableStream<Uint8Array>, size };
 }
+const MAX_RECORDING_DOWNLOADS = 2;
+let recordingDownloads = 0;
 
 /** Removes the meeting's whole folder (deleted meeting). Retries briefly; a file still held open throws. */
 export async function removeMeetingFiles(id: string): Promise<void> {
