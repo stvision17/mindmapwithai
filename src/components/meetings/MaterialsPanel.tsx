@@ -3,6 +3,17 @@
 import { useRef, useState } from "react";
 import { Download, FileText, Trash2, Upload } from "lucide-react";
 import type { MaterialDto } from "@/server/meetings/types";
+import { DrivePickerButton } from "@/components/storage/DrivePickerButton";
+
+/** What 「내 드라이브에서」 offers: the upload formats and Google documents/slides (exported to docx/pptx). */
+const DRIVE_TYPES = [
+  "text/markdown",
+  "text/plain",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  "application/vnd.google-apps.document",
+  "application/vnd.google-apps.presentation",
+];
 
 /** Same as the server's MATERIAL_MAX_BYTES (checked again there). */
 const MAX_BYTES = 9_000_000;
@@ -18,11 +29,14 @@ export function MaterialsPanel({
   materials,
   canEdit,
   onChange,
+  driveEnabled = false,
 }: {
   meetingId: string;
   materials: MaterialDto[];
   canEdit: boolean;
   onChange: (materials: MaterialDto[]) => void;
+  /** Google Drive is set up on this server: 「내 드라이브에서」 is offered. */
+  driveEnabled?: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -84,6 +98,21 @@ export function MaterialsPanel({
               <Upload aria-hidden className="size-4" />
               {busy === "upload" ? "올리는 중…" : "자료 올리기"}
             </button>
+            {driveEnabled && (
+              <DrivePickerButton
+                mimeTypes={DRIVE_TYPES}
+                disabled={busy === "upload"}
+                className="h-9 pointer-coarse:h-11"
+                onPick={(fileId) => {
+                  setBusy("upload");
+                  return send(
+                    `/api/meetings/${encodeURIComponent(meetingId)}/materials/import`,
+                    { method: "POST", body: JSON.stringify({ fileId }), headers: { "Content-Type": "application/json" } },
+                    "자료를 가져오지 못했어요",
+                  );
+                }}
+              />
+            )}
             <input
               ref={input}
               type="file"

@@ -30,7 +30,8 @@ export function fakeGoogle() {
     if (url.pathname.startsWith("/upload/drive/v3/files")) {
       const raw = new Uint8Array(await new Response(init?.body as BodyInit).arrayBuffer());
       const text = Buffer.from(raw).toString("latin1");
-      const meta = JSON.parse(/\{[^]*?\}/.exec(text)![0]) as { name: string; parents?: string[] };
+      // the JSON part is UTF-8 (Korean names); the file part may be any bytes
+      const meta = JSON.parse(/\{[^]*?\}/.exec(Buffer.from(raw).toString("utf8"))![0]) as { name: string; parents?: string[] };
       const boundary = /boundary=([^;]+)/.exec(String((init?.headers as Record<string, string>)?.["content-type"] ?? ""))![1];
       const partStart = text.indexOf("\r\n\r\n", text.indexOf(`--${boundary}`, text.indexOf("}"))) + 4;
       const partEnd = text.lastIndexOf(`\r\n--${boundary}--`);

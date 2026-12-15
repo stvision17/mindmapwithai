@@ -19,6 +19,7 @@ export function ReportPanel({
   canSave = false,
   hasRecording = false,
   onMinutes,
+  driveEnabled = false,
 }: {
   meetingId: string;
   interim: MeetingReport | null;
@@ -28,11 +29,13 @@ export function ReportPanel({
   canSave?: boolean;
   hasRecording?: boolean;
   onMinutes?: (list: StoredFileDto[]) => void;
+  driveEnabled?: boolean;
 }) {
   const r = final ?? interim;
   const [saveFormat, setSaveFormat] = useState<(typeof FORMATS)[number][0]>("docx");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [driveLink, setDriveLink] = useState<string | null>(null);
   const errorOf = async (res: Response) => ((await res.json().catch(() => ({}))) as { message?: string }).message ?? "저장하지 못했어요";
 
   async function save() {
@@ -47,6 +50,23 @@ export function ReportPanel({
       if (!res.ok) return setError(await errorOf(res));
       const { file } = (await res.json()) as { file: StoredFileDto };
       onMinutes?.([file, ...minutes]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveToDrive() {
+    setBusy(true);
+    setError("");
+    setDriveLink(null);
+    try {
+      const res = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}/export/drive`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ format: saveFormat }),
+      });
+      if (!res.ok) return setError(await errorOf(res));
+      setDriveLink(((await res.json()) as { webViewLink: string | null }).webViewLink ?? "");
     } finally {
       setBusy(false);
     }
@@ -85,7 +105,7 @@ export function ReportPanel({
       {(final || hasRecording || minutes.length > 0) && (
         <div data-testid="minutes-files" className="space-y-2 border-b border-border px-4 py-3 text-sm">
           <div className="flex flex-wrap items-center gap-2">
-            {final && canSave && (
+            {final && (canSave || driveEnabled) && (
               <>
                 <select
                   aria-label="저장할 형식"
@@ -99,9 +119,16 @@ export function ReportPanel({
                     </option>
                   ))}
                 </select>
-                <button type="button" disabled={busy} onClick={save} className="inline-flex h-11 cursor-pointer items-center rounded-control border border-border px-3 hover:bg-muted disabled:opacity-50">
-                  프로젝트에 저장
-                </button>
+                {canSave && (
+                  <button type="button" disabled={busy} onClick={save} className="inline-flex h-11 cursor-pointer items-center rounded-control border border-border px-3 hover:bg-muted disabled:opacity-50">
+                    프로젝트에 저장
+                  </button>
+                )}
+                {driveEnabled && (
+                  <button type="button" disabled={busy} onClick={saveToDrive} className="inline-flex h-11 cursor-pointer items-center rounded-control border border-border px-3 hover:bg-muted disabled:opacity-50">
+                    내 드라이브에 저장
+                  </button>
+                )}
               </>
             )}
             {hasRecording && (
@@ -111,6 +138,19 @@ export function ReportPanel({
               </a>
             )}
           </div>
+          {driveLink !== null && (
+            <p role="status" className="text-muted-foreground">
+              내 드라이브의 「STVISION 마인드맵 / 내 회의록」에 저장했어요
+              {driveLink && (
+                <>
+                  {" · "}
+                  <a href={driveLink} target="_blank" rel="noopener noreferrer" className="text-primary underline-offset-4 hover:underline">
+                    드라이브에서 열기
+                  </a>
+                </>
+              )}
+            </p>
+          )}
           {error && (
             <p role="alert" className="text-destructive">
               {error}
