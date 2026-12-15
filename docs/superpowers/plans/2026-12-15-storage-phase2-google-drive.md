@@ -128,9 +128,9 @@
   - `openFile` — google 행은 `accessTokenFor(connectionId)` → `openStream`; 연결이 broken/retired여도 토큰이 살아 있으면 받기, 토큰이 죽었으면 CONFLICT `brokenMessage`.
   - `removeFile`/`removeFilesWhere` — google 행은 `trash`(실패는 warn, 행은 지움).
   - `projectUsage` — `driver = 'local'`만 센다.
-  - `projectStorage(db, u, projectId): Promise<{ kind: "local" } | { kind: "google"; email; ownerNickname; status: "ok" | "broken"; canManage }>`; `useLocalStorage(db, u, projectId)` — manage만, 연결을 `retired`로(구글 권한은 건드리지 않음 — 예전 파일 받기용).
+  - `projectStorage(db, u, projectId): Promise<{ kind: "local" } | { kind: "google"; email; ownerNickname; status: "ok" | "broken"; canManage }>`; `switchToLocalStorage(db, u, projectId)` — manage만, 연결을 `retired`로(구글 권한은 건드리지 않음 — 예전 파일 받기용).
   - 「저장소」 카드(프로젝트 설정, `#storage`): 지금 저장소, 연결한 사람·계정, 끊김이면 안내와 「다시 연결」, manage에게 「구글 드라이브로 바꾸기」/「우리 저장소로 되돌리기」; 문구 「바꾼 뒤에 올리는 파일부터 새 저장소에 저장돼요」, 「녹음은 아직 우리 서버에 보관돼요」, 「노드 이미지는 우리 서버에 남아요」. 개인 프로젝트에도 카드를 보인다(개인 프로젝트도 저장소를 바꿀 수 있음).
-- [ ] **Step 1: Failing tests** (가짜 fetch) — 구글 프로젝트에 자료 저장 → 구글 업로드 호출, 행 driver google, 우리 용량 0; 받기 → 구글 스트림; 지우기 → trash 호출; 연결한 사람 묶음 해제 → 새 자료 CONFLICT(닉네임 포함), 우리 디스크에 아무것도 안 생김; refresh `invalid_grant` → 연결 broken, 새 파일 CONFLICT; 「우리 저장소로 되돌리기」 뒤 새 파일은 local, 예전 구글 파일은 여전히 받힘(Review Focus 5); view 접근 `useLocalStorage` → FORBIDDEN.
+- [ ] **Step 1: Failing tests** (가짜 fetch) — 구글 프로젝트에 자료 저장 → 구글 업로드 호출, 행 driver google, 우리 용량 0; 받기 → 구글 스트림; 지우기 → trash 호출; 연결한 사람 묶음 해제 → 새 자료 CONFLICT(닉네임 포함), 우리 디스크에 아무것도 안 생김; refresh `invalid_grant` → 연결 broken, 새 파일 CONFLICT; 「우리 저장소로 되돌리기」 뒤 새 파일은 local, 예전 구글 파일은 여전히 받힘(Review Focus 5); view 접근 `switchToLocalStorage` → FORBIDDEN.
 - [ ] **Step 2: Run, expect FAIL**
 - [ ] **Step 3: Implement** 분기 → 상태·되돌리기 → 카드·머리 한 줄.
 - [ ] **Step 4: Run all unit tests + tsc + e2e(`storage-phase1`, `editor`, `admin`, nobuild config, `--project=desktop`), expect PASS** — e2e는 구글 미설정 환경이라 구글 버튼이 보이지 않는 것까지 확인: `storage-phase1.spec.ts`에 「내 드라이브에서 가져오기」가 없음을 한 줄 추가.

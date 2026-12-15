@@ -39,12 +39,13 @@ test("admin turns a user's paid bundles on and off with the row switches", async
   await expect(ai).toHaveAttribute("aria-checked", "false");
   await expect(row.getByRole("switch", { name: "웹 검색" })).toHaveAttribute("aria-checked", "false");
   await expect(row.getByRole("switch", { name: "회의" })).toHaveAttribute("aria-checked", "false");
+  await expect(row.getByRole("switch", { name: "저장소 연결" })).toHaveAttribute("aria-checked", "false");
 
   await ai.click();
   await expect(ai).toHaveAttribute("aria-checked", "true");
   const stored = async () =>
     (await (await page.request.get(`/api/admin/users?query=${u.username}`)).json()).users.find((x: { id: string }) => x.id === u.id).features;
-  await expect.poll(stored).toEqual({ ai: true, search: false, meeting: false });
+  await expect.poll(stored).toEqual({ ai: true, search: false, meeting: false, storage: false });
 
   // survives a reload; then off again
   await page.reload();
@@ -52,7 +53,7 @@ test("admin turns a user's paid bundles on and off with the row switches", async
   await expect(row.getByRole("switch", { name: "AI 기능" })).toHaveAttribute("aria-checked", "true");
   await row.getByRole("switch", { name: "AI 기능" }).click();
   await expect(row.getByRole("switch", { name: "AI 기능" })).toHaveAttribute("aria-checked", "false");
-  await expect.poll(stored).toEqual({ ai: false, search: false, meeting: false });
+  await expect.poll(stored).toEqual({ ai: false, search: false, meeting: false, storage: false });
 });
 
 test("without the bundles: AI buttons say why and open nothing; 새 회의 is off with the notice", async ({ page, browser }, info) => {
