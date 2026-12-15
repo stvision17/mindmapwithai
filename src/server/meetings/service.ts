@@ -1,4 +1,5 @@
 import { ADOPT_TAKEN, checkAdoptable } from "./adopt";
+import { removeFilesWhere } from "@/server/storage/files";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
@@ -449,6 +450,7 @@ export async function deleteMeeting(db: DB, u: SessionUser, meetingId: string): 
     .where(and(eq(meeting.id, meetingId), isNull(meeting.deletedAt), sql`${meeting.status} <> 'recording'`))
     .returning({ id: meeting.id });
   if (!hidden.length) throw new AppError("CONFLICT", "녹음 중인 회의는 지울 수 없어요");
+  await removeFilesWhere(db, { meetingId });
   // a file still held open (an STT job, ffmpeg) keeps the folder: the queue's maintenance sweep retries it
   await removeMeetingFiles(meetingId).catch((e) =>
     console.warn(`[meetings] ${meetingId} files not removed yet`, (e as Error).message),

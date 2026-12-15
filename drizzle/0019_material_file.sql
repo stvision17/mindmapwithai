@@ -1,0 +1,2 @@
+ALTER TABLE "meeting_material" ADD COLUMN "file_id" text;--> statement-breakpoint
+ALTER TABLE "meeting_material" ADD CONSTRAINT "meeting_material_file_id_stored_file_id_fk" FOREIGN KEY ("file_id") REFERENCES "public"."stored_file"("id") ON DELETE set null ON UPDATE no action;

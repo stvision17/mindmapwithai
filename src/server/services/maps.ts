@@ -18,6 +18,7 @@ import {
 } from "@/server/authz/permissions";
 import type { MeetingBadge } from "@/server/meetings/listing";
 import { removeMeetingFiles } from "@/server/meetings/files";
+import { removeFilesWhere } from "@/server/storage/files";
 import { meetingsEnabled } from "@/server/meetings/flag";
 import { ensurePersonalProject, getProjectRole } from "@/server/services/projects";
 
@@ -542,6 +543,7 @@ export async function purgeMap(db: DB, userId: string, mapId: string): Promise<v
     ? await db.select({ id: meeting.id }).from(meeting).where(and(inArray(meeting.id, hidden), isNotNull(meeting.deletedAt)))
     : [];
   for (const { id } of still) {
+    await removeFilesWhere(db, { meetingId: id });
     // a file still held open keeps the folder: the queue's maintenance sweep retries it
     await removeMeetingFiles(id).catch((e) => console.warn(`[meetings] ${id} files not removed yet`, (e as Error).message));
   }

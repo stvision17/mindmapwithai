@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { FileText, Trash2, Upload } from "lucide-react";
+import { Download, FileText, Trash2, Upload } from "lucide-react";
 import type { MaterialDto } from "@/server/meetings/types";
 
 /** Same as the server's MATERIAL_MAX_BYTES (checked again there). */
@@ -122,6 +122,17 @@ export function MaterialsPanel({
                   </ul>
                 )}
               </div>
+              {m.fileId && (
+                <a
+                  href={`/api/files/${m.fileId}`}
+                  download
+                  aria-label={`${m.name} 원본 받기`}
+                  title="원본 받기"
+                  className="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-control text-muted-foreground hover:bg-accent hover:text-foreground pointer-coarse:size-11"
+                >
+                  <Download aria-hidden className="size-4" />
+                </a>
+              )}
               {canEdit && (
                 <button
                   type="button"

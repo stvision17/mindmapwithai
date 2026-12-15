@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   pgTable, text, timestamp, boolean, integer, date, jsonb, customType, doublePrecision,
-  primaryKey, unique, index, uniqueIndex, bigint,
+  primaryKey, unique, index, uniqueIndex, bigint, type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 
 import type { CompletionState, MeetingReport, ReviewItem, ScheduleCandidate, TermReviewItem } from "@/server/meetings/types";
@@ -299,7 +299,7 @@ export const meetingReport = pgTable("meeting_report", {
   updatedAt: timestamp("updated_at").defaultNow().$onUpdate(() => new Date()).notNull(),
 });
 
-/** Meeting materials (자료): only the converted markdown is kept, never the uploaded file. */
+/** Meeting materials (자료): the converted markdown; the uploaded original is a stored_file (`fileId`, null on older rows). */
 export const meetingMaterial = pgTable("meeting_material", {
   id: id(),
   meetingId: text("meeting_id").notNull().references(() => meeting.id, { onDelete: "cascade" }),
@@ -307,6 +307,7 @@ export const meetingMaterial = pgTable("meeting_material", {
   name: text("name").notNull(),
   format: text("format", { enum: ["md", "txt", "docx", "pptx"] }).notNull(),
   markdown: text("markdown").notNull(),
+  fileId: text("file_id").references((): AnyPgColumn => storedFile.id, { onDelete: "set null" }),
   /** Key terms the AI found (meeting_terms); empty when AI was off or out of credit. */
   terms: jsonb("terms").$type<string[]>().default([]).notNull(),
   uploadedBy: text("uploaded_by").references(() => user.id, { onDelete: "set null" }),

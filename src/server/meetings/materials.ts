@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { removeFile, saveFile } from "@/server/storage/files";
 import { and, asc, count, desc, eq, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DB } from "@/server/db/client";
@@ -103,8 +104,9 @@ const materialCols = {
   chars: sql<number>`char_length(${meetingMaterial.markdown})`.mapWith(Number),
   terms: meetingMaterial.terms,
   createdAt: meetingMaterial.createdAt,
+  fileId: meetingMaterial.fileId,
 };
-const toDto = (r: { id: string; name: string; format: MaterialDto["format"]; chars: number; terms: string[]; createdAt: Date }): MaterialDto => ({
+const toDto = (r: { id: string; name: string; format: MaterialDto["format"]; chars: number; terms: string[]; createdAt: Date; fileId: string | null }): MaterialDto => ({
   ...r,
   createdAt: r.createdAt.toISOString(),
 });
@@ -371,6 +373,10 @@ export async function addMaterial(
   // a UTF-16 length over twice the limit is over it in code points too (checked before spreading a huge string)
   if (markdown.length > 2 * MATERIAL_MAX_TOTAL_CHARS || chars(markdown) > MATERIAL_MAX_TOTAL_CHARS) throw new AppError("VALIDATION", TOO_LONG_MESSAGE);
 
+  const [mt] = await db.select({ projectId: meeting.projectId }).from(meeting).where(eq(meeting.id, meetingId)).limit(1);
+  if (!mt) throw new AppError("NOT_FOUND", "회의를 찾을 수 없습니다");
+  // the original goes to our storage first (quota checked there); a refused material removes it again
+  const kept = await saveFile(db, { projectId: mt.projectId, kind: "material", meetingId, name, bytes: file.bytes, uploadedBy: u.id });
   const { row, billTo } = await db.transaction(async (tx) => {
     const [m] = await tx.select({ createdBy: meeting.createdBy }).from(meeting).where(eq(meeting.id, meetingId)).limit(1).for("update");
     if (!m) throw new AppError("NOT_FOUND", "회의를 찾을 수 없습니다");
@@ -380,8 +386,11 @@ export async function addMaterial(
       .from(meetingMaterial)
       .where(eq(meetingMaterial.meetingId, meetingId));
     if (total + chars(markdown) > MATERIAL_MAX_TOTAL_CHARS) throw new AppError("VALIDATION", TOO_LONG_MESSAGE);
-    const [r] = await tx.insert(meetingMaterial).values({ meetingId, name, format, markdown, uploadedBy: u.id }).returning();
+    const [r] = await tx.insert(meetingMaterial).values({ meetingId, name, format, markdown, fileId: kept.id, uploadedBy: u.id }).returning();
     return { row: r, billTo: m.createdBy };
+  }).catch(async (e) => {
+    await removeFile(db, kept.id);
+    throw e;
   });
 
   let terms: string[] = [];
@@ -391,7 +400,7 @@ export async function addMaterial(
     console.error(`[meetings] ${meetingId} material terms failed`, e);
   }
   if (terms.length) await db.update(meetingMaterial).set({ terms }).where(eq(meetingMaterial.id, row.id));
-  return toDto({ id: row.id, name: row.name, format: row.format, chars: chars(markdown), terms, createdAt: row.createdAt });
+  return toDto({ id: row.id, name: row.name, format: row.format, chars: chars(markdown), terms, createdAt: row.createdAt, fileId: row.fileId });
 }
 
 /** Removes one material of the meeting (manage access, any status). */
@@ -400,6 +409,7 @@ export async function deleteMaterial(db: DB, u: SessionUser, meetingId: string, 
   const r = await db
     .delete(meetingMaterial)
     .where(and(eq(meetingMaterial.id, materialId), eq(meetingMaterial.meetingId, meetingId)))
-    .returning({ id: meetingMaterial.id });
+    .returning({ id: meetingMaterial.id, fileId: meetingMaterial.fileId });
   if (!r.length) throw new AppError("NOT_FOUND", "자료를 찾을 수 없어요");
+  if (r[0].fileId) await removeFile(db, r[0].fileId);
 }
