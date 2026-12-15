@@ -53,6 +53,7 @@
 | `TRUSTED_PROXY_IPS` | 아니오 | 쉼표 구분. 기본 `192.168.0.10`. NAS IP가 바뀌면 함께 바꾼다 |
 | `HOSTNAME_BIND` | 아니오 | 기본 `0.0.0.0` |
 | `UPLOAD_DIR` | 아니오 | 기본 `runtime/uploads` |
+| `FILE_DIR` | 아니오 | 회의 자료 원본·저장한 회의록·노드 첨부. 기본 `runtime/files`. 백업은 6장 |
 | `CLAUDE_CLI_PATH` | 아니오 | `claude.exe` 위치(PATH에서 못 찾을 때) |
 | `AUTH_RATE_LIMIT` | 아니오 | 운영에서는 **넣지 않는다** (`off`는 e2e 전용 — 로그인·가입 제한을 모두 끈다) |
 | `AUTH_SIGNIN_MAX` / `AUTH_SIGNIN_WINDOW_MIN` | 아니오 | 로그인 시도 제한. 기본 클라이언트 IP당 **15분에 10회**(성공 포함). 사내 여러 명이 같은 공인 IP로 보이면(공유기 헤어핀 NAT) 올린다 |
@@ -186,6 +187,13 @@ robocopy E:\webServer\StvisionMindmap\runtime\uploads \\192.168.0.10\backup\mind
 schtasks /Create /TN "Mindmap uploads backup" /SC DAILY /ST 03:30 /TR "robocopy E:\webServer\StvisionMindmap\runtime\uploads \\192.168.0.10\backup\mindmap\uploads /E /XO /R:2 /W:5 /NP"
 ```
 
+`FILE_DIR`(기본 `runtime\files`)도 같은 방식으로 복사한다: 회의 자료 원본, 프로젝트에 저장한 회의록, 노드 첨부가 여기 있고, DB의 `stored_file` 표가 이 파일들을 가리킨다(DB만 복구하면 받기가 404).
+
+```powershell
+robocopy E:\webServer\StvisionMindmap\runtime\files \\192.168.0.10\backup\mindmap\files /E /XO /R:2 /W:5 /NP /LOG+:E:\webServer\StvisionMindmap\runtime\files-backup.log
+schtasks /Create /TN "Mindmap files backup" /SC DAILY /ST 03:40 /TR "robocopy E:\webServer\StvisionMindmap\runtime\files \\192.168.0.10\backup\mindmap\files /E /XO /R:2 /W:5 /NP"
+```
+
 DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가 192.168.0.38의 `~/mindmap-db/backups`를 주기적으로 가져오기).
 
 ## 7. 복구
@@ -197,7 +205,7 @@ DB 덤프도 다른 기계에 한 벌 더 두는 것을 권장한다(예: NAS가
    docker compose exec -T db pg_restore -U mindmap -d mindmap --clean --if-exists < backups/mindmap-YYYYMMDD.dump
    ```
    (컨테이너 안 로컬 소켓은 pg_hba에서 `trust`라 비밀번호 없이 된다. 전체를 새로 만들 때는 `docker compose down` → 볼륨 삭제는 하지 말고, 먼저 덤프 파일이 정상인지 `pg_restore -l`로 확인.)
-3. 업로드 이미지: 백업 위치에서 `runtime\uploads\`로 복사(`robocopy <백업> E:\webServer\StvisionMindmap\runtime\uploads /E`).
+3. 업로드 이미지: 백업 위치에서 `runtime\uploads\`로 복사(`robocopy <백업> E:\webServer\StvisionMindmap\runtime\uploads /E`). 저장 파일도 `runtime\files\`로 같은 방법으로 복사.
 4. 앱 PC에서 `npm.cmd run db:migrate:prod` (덤프가 예전 스키마면 최신으로 올림) → `.\start-prod.cmd`.
 5. 확인: 로그인, 맵 열기, 이미지 표시, 버전 기록.
 
@@ -446,6 +454,7 @@ npm.cmd run build
   `update meeting_report set final_runs = 0 where meeting_id = '<회의 id>';` (회의 id는 회의 주소 `/meetings/<id>`). 사용자가 같은 회의를 계속 다시 만드는 것을 풀어 주는 용도로는 쓰지 않는다
 
 **저장소**
+- [ ] `FILE_DIR` 디스크 여유(프로젝트당 한도 × 프로젝트 수가 상한, 관리자 설정 「프로젝트당 저장 공간」), NAS 백업 예약(6장)
 - [ ] `MEETING_DIR` 디스크 여유(실시간 녹음 1시간 ≈ 230MB(wav + 조각), 업로드는 변환 뒤 원본 삭제로 ≈ 115MB), NAS 백업 예약(13장)
 
 **네트워크**

@@ -406,6 +406,8 @@ export async function moveMapToProject(db: DB, userId: string, mapId: string, ta
     // Schedule items belong to the old project: drop their link to the map that left it.
     await t.update(scheduleItem).set({ mapId: null }).where(eq(scheduleItem.mapId, mapId));
     await t.update(map).set({ projectId: targetProjectId, folderId: null, updatedAt: new Date() }).where(eq(map.id, mapId));
+    // its attachments move with it: they count toward the project that can see them
+    await t.update(storedFile).set({ projectId: targetProjectId }).where(eq(storedFile.mapId, mapId));
   });
   for (const id of affected) emitAccessChanged({ userId: id, mapId });
 }

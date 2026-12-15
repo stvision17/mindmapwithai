@@ -344,7 +344,8 @@ export async function getMeetingDetail(db: DB, u: SessionUser, meetingId: string
     canAddSchedule: await canAddSchedule(db, u.id, m.projectId),
     materials: await listMaterials(db, meetingId),
     minutes: await listFiles(db, meetingId, "minutes"),
-    hasRecording: await hasAssembledAudio(meetingId),
+    // a finished meeting only: before that audio.wav may still be re-assembled
+    hasRecording: m.status === "done" && (await hasAssembledAudio(meetingId)),
   };
 }
 

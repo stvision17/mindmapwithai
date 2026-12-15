@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import type { DB } from "@/server/db/client";
 import type { SessionUser } from "@/server/auth/session";
-import { meetingReport, projectMember } from "@/server/db/schema";
+import { meeting, meetingReport, projectMember } from "@/server/db/schema";
+import { eq } from "drizzle-orm";
 import { createMeeting, getMeetingDetail } from "@/server/meetings/service";
 import { exportMeeting, saveMinutes } from "@/server/meetings/report-export";
 import { openRecording } from "@/server/meetings/files";
@@ -50,6 +51,7 @@ beforeEach(async () => {
 async function withReport() {
   const m = await createMeeting(db, owner, { projectId, title: "주간 회의", source: "live", attendees: [] });
   await db.insert(meetingReport).values({ meetingId: m.id, final: { summary: ["요약"], decisions: [], todos: [] } });
+  await db.update(meeting).set({ status: "done" }).where(eq(meeting.id, m.id));
   return m.id;
 }
 
@@ -100,5 +102,28 @@ describe("the recording download", () => {
     expect(r?.size).toBe(8);
     expect((await read(r!.stream)).toString()).toBe("RIFFxxxx");
     expect((await getMeetingDetail(db, viewer, id)).hasRecording).toBe(true);
+  });
+
+  it("a download in flight never holds audio.wav open: a re-assembly can rename over it", async () => {
+    const id = await withReport();
+    const dirOf = path.join(dir, "meetings", id);
+    await fs.mkdir(dirOf, { recursive: true });
+    await fs.writeFile(path.join(dirOf, "audio.wav"), Buffer.alloc(200_000, 1));
+    const r = await openRecording(id);
+    const reader = r!.stream.getReader();
+    await reader.read(); // the download has started
+    await fs.writeFile(path.join(dirOf, "new.wav"), Buffer.from("RIFFnew"));
+    await fs.rename(path.join(dirOf, "new.wav"), path.join(dirOf, "audio.wav"));
+    while (!(await reader.read()).done);
+    // the copy goes once the stream closes (asynchronously)
+    await expect.poll(async () => (await fs.readdir(dirOf)).filter((f) => f.startsWith("job-")), { timeout: 3000 }).toEqual([]);
+  });
+
+  it("only a finished meeting offers its recording", async () => {
+    const id = await withReport();
+    await db.update(meeting).set({ status: "recording" }).where(eq(meeting.id, id));
+    await fs.mkdir(path.join(dir, "meetings", id), { recursive: true });
+    await fs.writeFile(path.join(dir, "meetings", id, "audio.wav"), Buffer.from("RIFFxxxx"));
+    expect((await getMeetingDetail(db, viewer, id)).hasRecording).toBe(false);
   });
 });

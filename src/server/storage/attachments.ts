@@ -13,7 +13,8 @@ import { removeFile, saveFile, type StoredFileDto } from "./files";
  */
 
 export const ORPHAN_KEEP_MS = 30 * 86_400_000;
-const SWEEP_EVERY_MS = 24 * 60 * 60_000;
+// hourly: a removed attachment stops counting toward the quota within the hour
+const SWEEP_EVERY_MS = 60 * 60_000;
 const FIRST_SWEEP_MS = 5 * 60_000;
 
 /** Edit access to the map, checked before an upload body is read. */
@@ -83,7 +84,7 @@ export function mapNodesReader(db: DB, liveState: (mapId: string) => Uint8Array 
   };
 }
 
-/** Starts the daily sweep (first run a few minutes after start). */
+/** Starts the hourly sweep (first run a few minutes after start). */
 export function startAttachmentSweep(db: DB, liveState: (mapId: string) => Uint8Array | null | undefined): () => void {
   const run = () =>
     void sweepOrphanAttachments(db, mapNodesReader(db, liveState)).catch((e) => console.warn("[storage] attachment sweep failed", (e as Error).message));
