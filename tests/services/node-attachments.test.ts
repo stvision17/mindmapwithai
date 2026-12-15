@@ -8,7 +8,8 @@ import type { SessionUser } from "@/server/auth/session";
 import type { NodeData } from "@/lib/mindmap/doc";
 import { projectMember, storedFile } from "@/server/db/schema";
 import { createMap, moveMapToProject, purgeMap, softDeleteMap } from "@/server/services/maps";
-import { openFile, projectUsage } from "@/server/storage/files";
+import { openFile, projectUsage, QUOTA_FULL_MESSAGE, STORAGE_QUOTA_KEY } from "@/server/storage/files";
+import { setSetting } from "@/server/services/settings";
 import { localOpen } from "@/server/storage/local";
 import { ORPHAN_KEEP_MS, saveAttachment, sweepOrphanAttachments } from "@/server/storage/attachments";
 import { createTestDb } from "../helpers/testDb";
@@ -108,13 +109,24 @@ describe("node attachments", () => {
     expect(await rowOf(used.id)).toBeTruthy();
   });
 
-  it("an attachment no node uses stops counting toward the quota once the sweep marks it", async () => {
+  it("an unused attachment keeps counting toward the quota until the sweep removes it", async () => {
     const mapId = await newMap();
-    const f = await saveAttachment(db, owner.id, mapId, "a.bin", bytes("abcdef"));
+    await saveAttachment(db, owner.id, mapId, "a.bin", bytes("abcdef"));
+    const t0 = new Date("2026-12-01T00:00:00Z");
+    await sweepOrphanAttachments(db, async () => [node(null)], t0);
     expect(await projectUsage(db, projectId)).toBe(6);
-    await sweepOrphanAttachments(db, async () => [node(null)], new Date());
+    await sweepOrphanAttachments(db, async () => [node(null)], new Date(t0.getTime() + ORPHAN_KEEP_MS + 1));
     expect(await projectUsage(db, projectId)).toBe(0);
-    await sweepOrphanAttachments(db, async () => [node(f.id)], new Date());
+  });
+
+  it("moving a map into a project without room for its attachments is refused", async () => {
+    const mapId = await newMap();
+    await saveAttachment(db, owner.id, mapId, "a.bin", bytes("abcdef"));
+    const target = (await createProjectFor(db, owner.id, "S")).id;
+    const other = (await createMap(db, owner.id, { projectId: target, title: "맵", templateKey: "blank" })).id;
+    await saveAttachment(db, owner.id, other, "b.bin", bytes("1234"));
+    await setSetting(db, STORAGE_QUOTA_KEY, 8);
+    await expect(moveMapToProject(db, owner.id, mapId, target)).rejects.toThrow(QUOTA_FULL_MESSAGE);
     expect(await projectUsage(db, projectId)).toBe(6);
   });
 

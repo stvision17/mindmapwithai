@@ -18,7 +18,7 @@ import {
 } from "@/server/authz/permissions";
 import type { MeetingBadge } from "@/server/meetings/listing";
 import { removeMeetingFiles } from "@/server/meetings/files";
-import { removeFilesWhere } from "@/server/storage/files";
+import { projectQuota, projectUsage, QUOTA_FULL_MESSAGE, removeFilesWhere } from "@/server/storage/files";
 import { localRemove } from "@/server/storage/local";
 import { meetingsEnabled } from "@/server/meetings/flag";
 import { ensurePersonalProject, getProjectRole } from "@/server/services/projects";
@@ -399,8 +399,16 @@ export async function moveMapToProject(db: DB, userId: string, mapId: string, ta
   if (m.projectId === targetProjectId) return;
 
   let affected: string[] = [];
+  const quota = await projectQuota(db);
   await db.transaction(async (tx) => {
     const t = tx as unknown as DB;
+    // the map's attachments move with it: the target project must have room (same lock as saveFile)
+    await t.select({ id: project.id }).from(project).where(eq(project.id, targetProjectId)).for("update");
+    const [{ moving }] = await t
+      .select({ moving: sql<number>`coalesce(sum(${storedFile.size}), 0)`.mapWith(Number) })
+      .from(storedFile)
+      .where(eq(storedFile.mapId, mapId));
+    if (moving > 0 && (await projectUsage(t, targetProjectId)) + moving > quota) throw new AppError("VALIDATION", QUOTA_FULL_MESSAGE);
     affected = await accessUserIds(t, mapId, m.projectId);
     await t.delete(mapMember).where(eq(mapMember.mapId, mapId));
     // Schedule items belong to the old project: drop their link to the map that left it.
