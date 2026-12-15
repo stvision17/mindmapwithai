@@ -53,6 +53,8 @@
 | `TRUSTED_PROXY_IPS` | 아니오 | 쉼표 구분. 기본 `192.168.0.10`. NAS IP가 바뀌면 함께 바꾼다 |
 | `HOSTNAME_BIND` | 아니오 | 기본 `0.0.0.0` |
 | `UPLOAD_DIR` | 아니오 | 기본 `runtime/uploads` |
+| `GOOGLE_CLIENT_ID` · `GOOGLE_CLIENT_SECRET` · `GOOGLE_API_KEY` · `GOOGLE_APP_ID` | 아니오 | 구글 드라이브 저장소. 넷 다 있어야 구글 버튼이 보인다. 리디렉트 주소 `<APP_URL>/api/storage/google/callback` |
+| `STORAGE_SECRET` | 구글 쓸 때 | 저장소 토큰 암호화 키(긴 무작위 문자열). 바꾸면 모든 저장소 연결이 끊긴다 |
 | `FILE_DIR` | 아니오 | 회의 자료 원본·저장한 회의록·노드 첨부. 기본 `runtime/files`. 백업은 6장 |
 | `CLAUDE_CLI_PATH` | 아니오 | `claude.exe` 위치(PATH에서 못 찾을 때) |
 | `AUTH_RATE_LIMIT` | 아니오 | 운영에서는 **넣지 않는다** (`off`는 e2e 전용 — 로그인·가입 제한을 모두 끈다) |

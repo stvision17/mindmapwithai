@@ -400,7 +400,9 @@ export const storedFile = pgTable("stored_file", {
   mapId: text("map_id").references(() => map.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   size: bigint("size", { mode: "number" }).notNull(),
-  driver: text("driver", { enum: ["local"] }).notNull(),
+  driver: text("driver", { enum: ["local", "google"] }).notNull(),
+  /** The outside storage connection holding the file (driver google); null for our storage. */
+  connectionId: text("connection_id").references((): AnyPgColumn => storageConnection.id, { onDelete: "set null" }),
   ref: text("ref").notNull(),
   uploadedBy: text("uploaded_by").references(() => user.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
@@ -411,3 +413,35 @@ export const storedFile = pgTable("stored_file", {
   index("stored_file_meeting_idx").on(t.meetingId),
   index("stored_file_map_idx").on(t.mapId),
 ]);
+
+/**
+ * A connection to an outside storage (spec 2026-12-15-external-storage 4.3/4.4): personal (projectId null) or a
+ * project's storage. Tokens are sealed (src/server/crypto/secretBox.ts). A replaced or abandoned connection is kept
+ * as `retired` so files stored through it can still be downloaded.
+ */
+export const storageConnection = pgTable("storage_connection", {
+  id: id(),
+  provider: text("provider", { enum: ["google"] }).notNull(),
+  ownerUserId: text("owner_user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  projectId: text("project_id").references(() => project.id, { onDelete: "cascade" }),
+  accountEmail: text("account_email"),
+  refreshToken: text("refresh_token").notNull(),
+  accessToken: text("access_token"),
+  accessExpiresAt: timestamp("access_expires_at"),
+  /** The project's folder in the owner's drive (project connections). */
+  folderId: text("folder_id"),
+  status: text("status", { enum: ["ok", "broken", "retired"] }).notNull(),
+  createdAt: timestamp("created_at").defaultNow().notNull(),
+}, (t) => [
+  uniqueIndex("storage_connection_personal_uq").on(t.ownerUserId, t.provider).where(sql`${t.projectId} is null and ${t.status} <> 'retired'`),
+  uniqueIndex("storage_connection_project_uq").on(t.projectId).where(sql`${t.projectId} is not null and ${t.status} <> 'retired'`),
+]);
+
+/** One OAuth round trip in flight (10 minutes, used once): who started it, for what, and the PKCE verifier (sealed). */
+export const storageConnectState = pgTable("storage_connect_state", {
+  id: id(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  purpose: jsonb("purpose").$type<{ kind: "personal" } | { kind: "project"; projectId: string }>().notNull(),
+  verifier: text("verifier").notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+});
