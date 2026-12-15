@@ -15,6 +15,8 @@ export type NodeData = {
   link: string | null;
   /** PC or NAS path, copied as text on click (browsers cannot open it). Unset on new nodes, read as null. */
   path: string | null;
+  /** A file attached to the node (stored_file in our storage); downloaded through /api/files/{id}. Unset on new nodes. */
+  file: NodeFile | null;
   imageUrl: string | null;
   checked: boolean | null;
   /** Last editor (server-written stamp; see src/server/collab/stamps.ts). */
@@ -30,6 +32,7 @@ export type NodeData = {
   meetingSpan: { startMs: number; endMs: number } | null;
 };
 
+export type NodeFile = { id: string; name: string; size: number };
 export type EditKind = "human" | "ai";
 export type LayoutKind = "both" | "right" | "fishbone" | "org" | "radial" | "flow";
 export const LAYOUT_KINDS: readonly LayoutKind[] = ["both", "right", "fishbone", "org", "radial", "flow"];
@@ -37,7 +40,7 @@ export const LAYOUT_KINDS: readonly LayoutKind[] = ["both", "right", "fishbone",
 /** Stamp keys, written only by the server. */
 export const STAMP_KEYS = ["editedBy", "editedKind", "editedAt"] as const;
 /** Node keys whose change (or the node's creation) gets a new stamp. */
-export const STAMPED_KEYS = ["text", "note", "path", "parentId", "order"] as const;
+export const STAMPED_KEYS = ["text", "note", "path", "file", "parentId", "order"] as const;
 /**
  * Transient node key: set in the same transaction by a client's AI apply; the server stamps
  * the node kind "ai" and deletes the key.
@@ -54,7 +57,7 @@ const MEETING_KEYS: readonly string[] = [FLAG_KEY, SPAN_KEY];
 export type TreeNode = NodeData & { children: TreeNode[] };
 
 /** Keys a new node is created with. Stamps, layout and the meeting keys are left unset (read as null). */
-type CreatedNode = Omit<NodeData, (typeof STAMP_KEYS)[number] | "layout" | "path" | "flag" | "meetingSpan">;
+type CreatedNode = Omit<NodeData, (typeof STAMP_KEYS)[number] | "layout" | "path" | "file" | "flag" | "meetingSpan">;
 const NODE_KEYS: (keyof CreatedNode)[] = [
   "id",
   "parentId",
@@ -149,6 +152,7 @@ function readNode(key: string, m: Y.Map<unknown>): NodeData {
     note: str(m.get("note"), ""),
     link: strOrNull(m.get("link")),
     path: typeof m.get("path") === "string" ? cleanPath(m.get("path") as string) : null,
+    file: fileOrNull(m.get("file")),
     imageUrl: strOrNull(m.get("imageUrl")),
     checked: typeof checked === "boolean" ? checked : null,
     editedBy: strOrNull(m.get("editedBy")),
@@ -161,6 +165,15 @@ function readNode(key: string, m: Y.Map<unknown>): NodeData {
         ? { startMs: span.startMs, endMs: span.endMs }
         : null,
   };
+}
+
+const FILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function fileOrNull(v: unknown): NodeFile | null {
+  if (!v || typeof v !== "object") return null;
+  const f = v as { id?: unknown; name?: unknown; size?: unknown };
+  if (typeof f.id !== "string" || !FILE_ID.test(f.id) || typeof f.name !== "string" || !f.name) return null;
+  if (typeof f.size !== "number" || !Number.isInteger(f.size) || f.size < 0) return null;
+  return { id: f.id, name: f.name, size: f.size };
 }
 
 function compareNodes(a: NodeData, b: NodeData): number {

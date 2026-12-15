@@ -10,6 +10,7 @@ import {
   ListTree,
   LoaderCircle,
   Network,
+  Paperclip,
   Palette,
   Shapes,
   Smile,
@@ -21,7 +22,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { LayoutKind, NodeData } from "@/lib/mindmap/doc";
+import type { LayoutKind, NodeData, NodeFile } from "@/lib/mindmap/doc";
 import { NODE_COLORS, NODE_EMOJI, NODE_ICONS, colorVar, safeImage, safeLink } from "./nodeVisuals";
 import { PATH_MAX, cleanPath } from "@/lib/mindmap/links";
 
@@ -218,6 +219,7 @@ export function NodeToolbar({
             <>
               <LinkEditor key={node.id} value={node.link} onSave={(link) => onPatch({ link })} />
               <PathEditor key={`p${node.id}`} value={node.path} onSave={(path) => onPatch({ path })} />
+              <AttachmentEditor key={`f${node.id}`} mapId={mapId} value={node.file} onSave={(file) => onPatch({ file })} />
             </>
           )}
           {open === "layout" && layout && (
@@ -573,6 +575,76 @@ function ImageEditor({ mapId, value, onSave }: { mapId: string; value: string | 
         )}
       </div>
       <p className="mt-2 text-xs text-muted-foreground">PNG · JPEG · GIF · WebP, 10MB까지</p>
+      {err && <p className="mt-1.5 text-sm text-destructive">{err}</p>}
+    </div>
+  );
+}
+
+/** Same as the server's attachment limit (Next's proxy buffer). */
+const MAX_ATTACHMENT = 9_000_000;
+const sizeText = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1000))}KB`);
+
+/** 「파일 첨부」: one file per node, kept in the project's storage and downloaded from the node. */
+function AttachmentEditor({ mapId, value, onSave }: { mapId: string; value: NodeFile | null; onSave: (v: NodeFile | null) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function upload(file: File) {
+    setErr(null);
+    if (file.size > MAX_ATTACHMENT) return setErr("파일이 너무 커요 (최대 9MB)");
+    if (!file.size) return setErr("빈 파일은 첨부할 수 없어요");
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/maps/${encodeURIComponent(mapId)}/files?name=${encodeURIComponent(file.name)}`, { method: "PUT", body: file });
+      const body = (await res.json().catch(() => ({}))) as { file?: NodeFile; message?: string };
+      if (!res.ok || !body.file) return setErr(body.message ?? "파일을 올리지 못했어요");
+      onSave(body.file);
+    } catch {
+      setErr("네트워크 오류로 올리지 못했어요");
+    } finally {
+      setBusy(false);
+      if (input.current) input.current.value = "";
+    }
+  }
+
+  return (
+    <div className="mt-4">
+      <SectionTitle>파일 첨부</SectionTitle>
+      {value && (
+        <a href={`/api/files/${value.id}`} download className="mb-2 flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm hover:bg-accent">
+          <Paperclip aria-hidden className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{value.name}</span>
+          <span className="shrink-0 text-xs text-muted-foreground">{sizeText(value.size)}</span>
+        </a>
+      )}
+      <input
+        ref={input}
+        type="file"
+        className="sr-only"
+        aria-label="첨부할 파일"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void upload(f);
+        }}
+      />
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => input.current?.click()}
+          className={cn(smallBtn, "gap-2 bg-primary-soft text-primary-soft-foreground disabled:opacity-60")}
+        >
+          {busy ? <LoaderCircle aria-hidden className="size-4 animate-spin" /> : <Paperclip aria-hidden className="size-4" />}
+          {value ? "다른 파일로" : "파일 첨부"}
+        </button>
+        {value && (
+          <button type="button" onClick={() => onSave(null)} className={cn(smallBtn, "text-muted-foreground hover:bg-accent")}>
+            첨부 빼기
+          </button>
+        )}
+      </div>
+      <p className="mt-2 text-xs text-muted-foreground">9MB까지 · 프로젝트 저장 공간에 보관돼요</p>
       {err && <p className="mt-1.5 text-sm text-destructive">{err}</p>}
     </div>
   );

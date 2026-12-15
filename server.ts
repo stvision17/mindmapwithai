@@ -20,6 +20,7 @@ import { generateFinalReport, reorganizeMeeting } from "./src/server/meetings/ai
 import { applyTermInMap, renameSpeakersInMap, revertTermInMap } from "./src/server/meetings/map-writer";
 import { pathOf } from "./src/server/requestPath";
 import { startMailWorker } from "./src/server/mail/worker";
+import { startAttachmentSweep } from "./src/server/storage/attachments";
 
 loadEnv({ path: path.resolve(process.cwd(), process.env.ENV_FILE ?? ".env") });
 
@@ -103,6 +104,8 @@ app.prepare().then(() => {
   getAi(); // starts the hourly AI credit recheck (not with AI_FAKE=1)
   // email alerts: null (no loop) until SMTP_HOST and MAIL_FROM are set; independent of the meetings flag
   runtime.mailWorker = startMailWorker(runtime.db);
+  // node attachments no node points at for 30 days (spec 2026-12-15-external-storage 4.10)
+  startAttachmentSweep(runtime.db, (mapId) => getRuntime().collab?.getLiveState(mapId));
 
   // Served before Next: proxy.ts (middleware) never sees /mcp, so Bearer-only requests are not sent to /login.
   const mcp = createMcpHandler({ db: runtime.db, getCollab: () => getRuntime().collab, writeQueue: mapWrites });

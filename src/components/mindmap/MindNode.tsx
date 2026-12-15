@@ -2,7 +2,7 @@
 
 import { memo, useLayoutEffect, useRef, useState } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
-import { Check, ExternalLink, FolderOpen, StickyNote } from "lucide-react";
+import { Check, ExternalLink, FolderOpen, Paperclip, StickyNote } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { resolveKey } from "@/lib/mindmap/keyboard";
 import type { Side } from "@/lib/mindmap/layouts";
@@ -178,6 +178,19 @@ function MindNodeImpl({ id, data }: NodeProps<MindFlowNode>) {
         >
           <FolderOpen aria-hidden className="size-4" />
         </button>
+      )}
+      {n.file && (
+        <a
+          href={`/api/files/${n.file.id}`}
+          download
+          title={`${n.file.name} 받기`}
+          aria-label={`첨부 파일 ${n.file.name} 받기`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
+          className="relative shrink-0 rounded-sm opacity-75 before:absolute before:-inset-x-1 before:-inset-y-3 before:content-[''] hover:opacity-100"
+        >
+          <Paperclip aria-hidden className="size-4" />
+        </a>
       )}
 
       {childCount > 0 && !isRoot && editable && (
