@@ -76,6 +76,8 @@ export type MaterialDto = {
   chars: number;
   terms: string[];
   createdAt: string;
+  /** The kept original (stored_file); null for materials uploaded before originals were kept. */
+  fileId: string | null;
 };
 
 /** One exact text change, recorded so 되돌리기 restores only what is still as written. key: segment seq | report path ("summary.0", "todos.2.task") | `${nodeId}:text|note`. */

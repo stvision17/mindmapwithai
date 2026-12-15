@@ -1,4 +1,8 @@
 import { EventEmitter } from "node:events";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { vi } from "vitest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import type { DB } from "@/server/db/client";
@@ -6,7 +10,13 @@ import type { SessionUser } from "@/server/auth/session";
 import type { AiClient } from "@/server/ai/client";
 import { createAuth } from "@/server/auth/auth";
 import { createActiveUser } from "@/server/services/accounts";
-import { aiCallLog, meeting, meetingMaterial } from "@/server/db/schema";
+import { aiCallLog, meeting, meetingMaterial, storedFile } from "@/server/db/schema";
+import { openFile, QUOTA_FULL_MESSAGE, STORAGE_QUOTA_KEY } from "@/server/storage/files";
+import * as local from "@/server/storage/local";
+import { setSetting } from "@/server/services/settings";
+import { deleteMeeting } from "@/server/meetings/service";
+import { purgeMap, softDeleteMap } from "@/server/services/maps";
+import { ensureMeetingMap } from "@/server/meetings/map";
 import { getMeetingDetail, createMeeting } from "@/server/meetings/service";
 import {
   addMaterial,
@@ -29,6 +39,19 @@ import { createProjectFor, grantFeatures } from "../helpers/fixtures";
 import { meetingFixture, newMeeting, scripted } from "../helpers/meetings";
 
 const TOO_BIG = "파일이 너무 커요 (최대 9MB)";
+
+// material originals go to our storage (spec 2026-12-15-external-storage): never into the repo's runtime/files
+let fileDir: string;
+const savedFileDir = process.env.FILE_DIR;
+beforeAll(async () => {
+  fileDir = await fs.mkdtemp(path.join(os.tmpdir(), "materials-"));
+  process.env.FILE_DIR = fileDir;
+});
+afterAll(async () => {
+  if (savedFileDir === undefined) delete process.env.FILE_DIR;
+  else process.env.FILE_DIR = savedFileDir;
+  await fs.rm(fileDir, { recursive: true, force: true });
+});
 const utf8 = (s: string) => new TextEncoder().encode(s);
 const file = (name: string, text: string) => ({ name, bytes: utf8(text) });
 
@@ -219,7 +242,7 @@ describe("meeting materials (service)", () => {
     const b = await addMaterial(db, ai, owner, id, file("b.md", "둘째 자료"));
     const detail = await getMeetingDetail(db, viewer, id);
     expect(detail.materials.map((m) => m.name)).toEqual(["a.md", "b.md"]);
-    expect(detail.materials[0]).toEqual({ id: a.id, name: "a.md", format: "md", chars: 4, terms: [], createdAt: a.createdAt });
+    expect(detail.materials[0]).toEqual({ id: a.id, name: "a.md", format: "md", chars: 4, terms: [], createdAt: a.createdAt, fileId: a.fileId });
     expect(JSON.stringify(detail.materials)).not.toContain("첫 자료");
 
     await expect(deleteMaterial(db, viewer, id, a.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -379,3 +402,72 @@ describe("meeting materials (routes)", () => {
     expect(r.status).toBe(400);
   });
 });
+
+describe("material originals (our storage)", () => {
+  let db: DB;
+  let owner: SessionUser;
+  let editor: SessionUser;
+  let viewer: SessionUser;
+  let projectId: string;
+  const noAi = { api: null, cli: null };
+  const read = async (st: ReadableStream<Uint8Array>) => new TextDecoder().decode(await new Response(st).arrayBuffer());
+  const filesOf = (meetingId: string) => db.select().from(storedFile).where(eq(storedFile.meetingId, meetingId));
+
+  beforeEach(async () => {
+    db = await createTestDb();
+    ({ owner, editor, viewer, projectId } = await meetingFixture(db));
+  });
+
+  it("keeps the uploaded file; a project viewer downloads the same bytes", async () => {
+    const id = await newMeeting(db, owner, projectId);
+    const dto = await addMaterial(db, noAi, editor, id, file("안건.md", "# 안건 원본"));
+    expect(dto.fileId).toBeTruthy();
+    expect((await listMaterials(db, id))[0].fileId).toBe(dto.fileId);
+    const got = await openFile(db, viewer, dto.fileId!);
+    expect(got.name).toBe("안건.md");
+    expect(await read(got.stream)).toBe("# 안건 원본");
+  });
+
+  it("a file that can't be converted stores nothing", async () => {
+    const id = await newMeeting(db, owner, projectId);
+    await expect(addMaterial(db, noAi, editor, id, file("x.pdf", "%PDF"))).rejects.toThrow();
+    expect(await filesOf(id)).toHaveLength(0);
+  });
+
+  it("a full project storage refuses the material and stores no row", async () => {
+    await setSetting(db, STORAGE_QUOTA_KEY, 5);
+    const id = await newMeeting(db, owner, projectId);
+    await expect(addMaterial(db, noAi, editor, id, file("a.md", "123456"))).rejects.toThrow(QUOTA_FULL_MESSAGE);
+    expect(await rowsOf(db, id)).toHaveLength(0);
+    expect(await filesOf(id)).toHaveLength(0);
+  });
+
+  it("deleting a material removes its original, even when the disk refuses", async () => {
+    const id = await newMeeting(db, owner, projectId);
+    const a = await addMaterial(db, noAi, editor, id, file("a.md", "aaa"));
+    const b = await addMaterial(db, noAi, editor, id, file("b.md", "bbb"));
+    await deleteMaterial(db, editor, id, a.id);
+    expect((await filesOf(id)).map((f) => f.id)).toEqual([b.fileId]);
+    const spy = vi.spyOn(local, "localRemove").mockRejectedValueOnce(new Error("locked"));
+    await deleteMaterial(db, editor, id, b.id);
+    spy.mockRestore();
+    expect(await filesOf(id)).toHaveLength(0);
+  });
+
+  it("deleting a meeting for good, or purging its map, removes its files", async () => {
+    const hidden = await newMeeting(db, owner, projectId, { status: "done" });
+    await addMaterial(db, noAi, editor, hidden, file("a.md", "aaa"));
+    await deleteMeeting(db, owner, hidden);
+    expect(await filesOf(hidden)).toHaveLength(0);
+
+    const withMap = await newMeeting(db, owner, projectId, { status: "done" });
+    await addMaterial(db, noAi, editor, withMap, file("b.md", "bbb"));
+    const mapId = await ensureMeetingMap(db, withMap);
+    await softDeleteMap(db, owner.id, mapId!);
+    expect(await filesOf(withMap)).toHaveLength(1);
+    await purgeMap(db, owner.id, mapId!);
+    expect(await filesOf(withMap)).toHaveLength(0);
+  });
+});
+
+const rowsOf = (db: DB, id: string) => db.select().from(meetingMaterial).where(eq(meetingMaterial.meetingId, id));
