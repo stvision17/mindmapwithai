@@ -33,7 +33,7 @@ export function MapCards({
   meeting?: MeetingAvailability;
 }) {
   return (
-    <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+    <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 min-[1700px]:grid-cols-4">
       {mergeMeetingRows(maps, meetingOnly).map((x) => {
         if ("meeting" in x) return <MeetingOnlyRows key={x.meeting.id} rows={[x.meeting]} view="cards" showProject={showProject} />;
         const m = x.map;

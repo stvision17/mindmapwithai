@@ -44,7 +44,7 @@ export default async function MySettingsPage({ searchParams }: { searchParams: P
   const storageError = storageErrorText((await searchParams).storage_error);
   const feed = fs ? { createdAt: fs.createdAt.toISOString(), lastUsedAt: fs.lastUsedAt?.toISOString() ?? null } : null;
   return (
-    <div className="space-y-6">
+    <div className="max-w-6xl space-y-6">
       <header>
         <h1 className="text-[1.75rem]">내 설정</h1>
         <p className="mt-1 text-muted-foreground">이름과 연락처, 화면 테마를 바꿀 수 있어요.</p>

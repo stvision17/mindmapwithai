@@ -46,7 +46,7 @@ export default async function NewMeetingPage({ searchParams }: PageProps<"/meeti
   // from a map row's 음성회의로 전환 (?map=): preselected when it is one of the first project's maps
   const initialMapId = typeof sp.map === "string" && UUID.test(sp.map) ? sp.map : undefined;
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
+    <div className="max-w-2xl space-y-6">
       <header>
         <p className="text-sm font-medium text-muted-foreground">
           <Link href="/maps" className="inline-flex min-h-11 items-center hover:underline">

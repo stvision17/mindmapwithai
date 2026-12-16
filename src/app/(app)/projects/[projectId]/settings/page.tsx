@@ -38,7 +38,7 @@ export default async function ProjectSettingsPage({ params, searchParams }: Page
   );
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-4xl space-y-6">
       <header>
         <p className="text-sm font-medium text-muted-foreground">
           <Link href={`/projects/${p.id}`} className="inline-flex min-h-11 items-center hover:underline">
