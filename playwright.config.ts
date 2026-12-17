@@ -9,6 +9,8 @@ export default defineConfig({
   // one server and one DB for all workers: more than 4 on this PC (12 by default) makes the tests time out en masse.
   // `--workers=<n>` on the command line still overrides it.
   workers: 4,
+  // 4 workers share one server; heavy meeting tests (ffmpeg, AI loops) can stretch a page load past the 5 s default.
+  expect: { timeout: 10_000 },
   reporter: "list",
   globalSetup: "./tests/e2e/global-setup.ts",
   globalTeardown: "./tests/e2e/global-teardown.ts",
