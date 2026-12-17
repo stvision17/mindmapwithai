@@ -6,6 +6,7 @@ import { LAYOUT_KINDS, addChild, getTree, updateNode, type LayoutKind, type Tree
 import { fromOutline } from "@/lib/mindmap/outline";
 import { BASE, nodeTypography } from "@/lib/mindmap/nodeMetrics";
 import { MAX_PAGE_SIDE, mapToPdf, pdfLayout, textRuns } from "@/server/export/pdf";
+import { brand } from "@/brand";
 
 const HAS_MALGUN = existsSync("C:/Windows/Fonts/malgun.ttf");
 const LONG = "아주 긴 가지 글: ".concat("가나다라마바사 ABC xyz 0123 ".repeat(9)).slice(0, 199).concat("끝");
@@ -135,7 +136,7 @@ describe("mapToPdf", () => {
     expect(lay.page.width).toBeCloseTo(lay.bounds.w + 96, 1);
     expect(lay.page.scale).toBe(1);
     expect(p.title).toBe("내 맵 제목");
-    expect(p.author).toBe("STvision Mindmap");
+    expect(p.author).toBe(brand.exportAuthor);
   });
 
   it("draws emoji/漢字/₩ text without crashing and without emoji", async () => {

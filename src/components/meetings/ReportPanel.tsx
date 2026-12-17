@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Download, Trash2 } from "lucide-react";
 import type { MeetingReport } from "@/server/meetings/types";
 import type { StoredFileDto } from "@/server/storage/files";
+import { brand } from "@/brand";
 
 /** The AI report: the final one once written, else the latest interim one (every few minutes while recording). */
 const FORMATS = [
@@ -140,7 +141,7 @@ export function ReportPanel({
           </div>
           {driveLink !== null && (
             <p role="status" className="text-muted-foreground">
-              내 드라이브의 「생각지도 / 내 회의록」에 저장했어요
+              내 드라이브의 「{brand.driveFolder} / 내 회의록」에 저장했어요
               {driveLink && (
                 <>
                   {" · "}

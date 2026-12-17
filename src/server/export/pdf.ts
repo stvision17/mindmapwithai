@@ -7,6 +7,7 @@ import { layoutMap, pathD, routeOf, sideMid, spineD, type EdgeSpec, type Point, 
 import { BASE, NODE_EXTRA, TEXT_SLACK, nodeTypography } from "@/lib/mindmap/nodeMetrics";
 import { safeLink } from "@/lib/mindmap/links";
 import { MAP_THEME, clean, oneLine } from "./common";
+import { brand } from "@/brand";
 
 /**
  * Vector PDF of the whole map: the editor's layout (same `layoutMap`, white theme), with real
@@ -322,7 +323,7 @@ export function mapToPdf(title: string, tree: TreeNode): Promise<Buffer> {
 async function renderPdf(title: string, tree: TreeNode): Promise<Buffer> {
   const fs = fonts();
   const lay = pdfLayout(tree);
-  const doc = new PDFDocument({ autoFirstPage: false, info: { Title: oneLine(title), Author: "STvision Mindmap" } });
+  const doc = new PDFDocument({ autoFirstPage: false, info: { Title: oneLine(title), Author: brand.exportAuthor } });
   const chunks: Buffer[] = [];
   const done = new Promise<Buffer>((resolve, reject) => {
     doc.on("data", (c: Buffer) => chunks.push(c));

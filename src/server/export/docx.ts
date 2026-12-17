@@ -1,6 +1,7 @@
 import { AlignmentType, Document, HeadingLevel, LevelFormat, Packer, Paragraph, TextRun } from "docx";
 import type { TreeNode } from "@/lib/mindmap/doc";
 import { THEME, nodeLabel, noteLines, oneLine } from "./common";
+import { brand } from "@/brand";
 
 const FONT = "Malgun Gothic";
 const HEADINGS = [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3];
@@ -50,7 +51,7 @@ export async function mapToDocx(title: string, tree: TreeNode): Promise<Buffer> 
     style: { paragraph: { indent: { left: 720 * (level + 1), hanging: 360 } } },
   }));
   const doc = new Document({
-    creator: "STvision Mindmap",
+    creator: brand.exportAuthor,
     title: oneLine(title),
     numbering: { config: [{ reference: "bullets", levels: bulletLevels }] },
     styles: { default: { document: { run: { font: FONT, size: 22 } } } },

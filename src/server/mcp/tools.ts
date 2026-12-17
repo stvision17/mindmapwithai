@@ -27,6 +27,7 @@ import {
   type FlatNode,
   type Snapshot,
 } from "./mapOps";
+import { brand } from "@/brand";
 
 export const DELETE_VERSION_LABEL = "Claude 삭제 전";
 /** A delete_branch within this window reuses the map's last "Claude 삭제 전" version. */
@@ -179,7 +180,7 @@ export function buildMcpServer(ctx: McpContext): McpServer {
     { name: "stvision-mindmap", version: "1.0.0" },
     {
       instructions:
-        "생각지도(마인드맵)를 읽고 고치는 도구입니다. 권한은 토큰 주인과 같습니다. 가지를 고치기 전에 read_map으로 id를 확인하세요. " +
+        `${brand.name}(마인드맵)를 읽고 고치는 도구입니다. 권한은 토큰 주인과 같습니다. 가지를 고치기 전에 read_map으로 id를 확인하세요. ` +
         "map_changes는 이 토큰이 마지막으로 읽은 뒤 바뀐 모든 가지를 줍니다. 이 토큰으로 한 편집도 포함되며 editedKind \"ai\"로 보이고, " +
         "사람이 고친 것은 editedKind \"human\"입니다. update_branch에는 읽었을 때의 글을 expectedText로 주는 것을 권장합니다(그 사이 사람이 고쳤으면 거절). " +
         "개요(outline)는 '- 글' 한 줄에 가지 하나, 한 단계마다 공백 두 칸 들여쓰기입니다.",

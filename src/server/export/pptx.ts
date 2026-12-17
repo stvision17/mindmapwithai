@@ -1,6 +1,7 @@
 import PptxGenJS from "pptxgenjs";
 import type { TreeNode } from "@/lib/mindmap/doc";
 import { THEME, nodeLabel, noteLines, oneLine } from "./common";
+import { brand } from "@/brand";
 
 const FONT = "Malgun Gothic";
 const MAX_LINES = 12; // bullets per slide before continuing on the next one
@@ -23,7 +24,7 @@ export async function mapToPptx(title: string, tree: TreeNode): Promise<Buffer> 
   const pptx = new PptxGenJS();
   pptx.layout = "LAYOUT_WIDE"; // 13.33 x 7.5 in
   pptx.title = oneLine(title);
-  pptx.author = "STvision Mindmap";
+  pptx.author = brand.exportAuthor;
 
   const cover = pptx.addSlide();
   cover.background = { color: THEME.primary };

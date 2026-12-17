@@ -2,15 +2,17 @@ import type { Metadata, Viewport } from "next";
 import { headers } from "next/headers";
 import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 import "./globals.css";
+import "@/brand/theme.css";
 import { cache } from "react";
 import { getSessionUser } from "@/server/auth/session";
+import { brand } from "@/brand";
 
 /** One session lookup per request, shared by generateViewport and the layout. */
 const getMe = cache(async () => getSessionUser(await headers()).catch(() => null));
 
 export const metadata: Metadata = {
-  title: { default: "생각지도", template: "%s · 생각지도" },
-  description: "함께 그리는 마인드맵",
+  title: { default: brand.name, template: `%s · ${brand.name}` },
+  description: brand.description,
 };
 
 /** Browser chrome colour per theme: the page background of that theme. */

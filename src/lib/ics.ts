@@ -1,3 +1,4 @@
+import { brand } from "@/brand";
 /** Minimal RFC 5545 writer for all-day events (pure, no I/O). */
 
 export interface IcsEvent {
@@ -66,7 +67,7 @@ export function buildCalendar(events: IcsEvent[]): string {
     "PRODID:-//STVISION//Mindmap//KO",
     "CALSCALE:GREGORIAN",
     "METHOD:PUBLISH",
-    "X-WR-CALNAME:생각지도 일정",
+    `X-WR-CALNAME:${brand.calendarName}`,
     "X-WR-TIMEZONE:Asia/Seoul",
   ];
   for (const e of events) {

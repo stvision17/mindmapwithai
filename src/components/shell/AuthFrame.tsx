@@ -1,3 +1,4 @@
+import { brand } from "@/brand";
 import { Logo } from "./Logo";
 
 /** Logged-out pages: brand illustration beside a form card (stacked on narrow screens). */
@@ -9,11 +10,14 @@ export function AuthFrame({ children }: { children: React.ReactNode }) {
         <MindmapIllustration />
         <div>
           <p className="text-[1.75rem] leading-snug font-bold tracking-tight text-primary-soft-foreground">
-            떠오른 생각을 펼치고,
+            {brand.loginHeadline[0]}
             <br />
-            함께 정리해요.
+            {brand.loginHeadline[1]}
           </p>
-          <p className="mt-3 max-w-sm text-primary-soft-foreground/80">회사 동료와도, 가족과도. 하나의 맵을 같이 그려요.</p>
+          <p className="mt-3 max-w-md text-primary-soft-foreground/80">{brand.loginTags}</p>
+          {brand.company && (
+            <p className="mt-8 text-xs font-semibold tracking-[0.14em] text-primary-soft-foreground/70">{brand.company}</p>
+          )}
         </div>
       </aside>
       <div className="flex items-center justify-center px-4 py-10 sm:px-8">
@@ -31,9 +35,9 @@ export function AuthFrame({ children }: { children: React.ReactNode }) {
 const NODES = [
   { x: 330, y: 70, w: 112, label: "회의 안건", b: 1 },
   { x: 360, y: 160, w: 100, label: "아이디어", b: 4 },
-  { x: 330, y: 250, w: 112, label: "가족 여행", b: 2 },
+  { x: 330, y: 250, w: 112, label: "할 일", b: 2 },
   { x: 40, y: 95, w: 92, label: "일정", b: 6 },
-  { x: 30, y: 225, w: 100, label: "숙제", b: 3 },
+  { x: 30, y: 225, w: 100, label: "회의록", b: 3 },
 ];
 
 function MindmapIllustration() {
@@ -60,7 +64,7 @@ function MindmapIllustration() {
       })}
       <rect x={cx - 66} y={cy - 26} width="132" height="52" rx="26" fill="var(--primary)" />
       <text x={cx} y={cy + 6} textAnchor="middle" fontSize="17" fontWeight="700" fill="var(--primary-foreground)">
-        우리의 생각
+        오늘 회의
       </text>
       {NODES.map((n) => (
         <g key={n.label}>

@@ -15,6 +15,7 @@ import {
 } from "@/server/mail/outbox";
 import { getMailPrefs, setMailPrefs } from "@/server/mail/recipients";
 import { notifyInvite } from "@/server/mail/notify";
+import { brand } from "@/brand";
 
 let db: DB;
 let n = 0;
@@ -286,7 +287,7 @@ describe("invite hook", () => {
     expect(r[0].dedupeKey).toBe(`invite:map:${m.id}:${u}:2026-11-30`);
     const t = stub();
     await runOutboxOnce(db, t, now);
-    expect(t.sent[0].subject).toBe("[생각지도] 주인님이 a Bcc: x@y에 초대했어요");
+    expect(t.sent[0].subject).toBe(`${brand.mailPrefix}주인님이 a Bcc: x@y에 초대했어요`);
     expect(t.sent[0].subject).not.toMatch(/[\r\n]/);
     expect(t.sent[0].text).toContain(`https://mind.example.com/maps/${m.id}`);
   });
