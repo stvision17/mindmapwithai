@@ -88,6 +88,29 @@ describe("collab server", () => {
     expect(acts).toHaveLength(1);
   }, 20_000);
 
+  it("a failed save is retried: closing the tab after a database blip does not lose the edit", async () => {
+    await env.close();
+    let failNext = true;
+    const flaky = new Proxy(db, {
+      get(target, prop, recv) {
+        if (prop === "update" && failNext) {
+          failNext = false;
+          return () => {
+            throw new Error("db blip");
+          };
+        }
+        return Reflect.get(target, prop, recv);
+      },
+    });
+    env = await startCollab({ db: flaky, auth, debounceMs: 200 });
+    const c = env.connect(tokenFor(editor.id), mapId);
+    await synced(c);
+    addChild(c.doc, rootOf(c.doc), "after-blip");
+    await waitFor(() => !failNext, 8000, "first save attempted (and failed)");
+    c.destroy();
+    await waitFor(async () => (await storedTexts(db, mapId)).includes("after-blip"), 8000, "edit stored on retry");
+  }, 20_000);
+
   it("viewer connection is read-only", async () => {
     const v = env.connect(tokenFor(viewer.id), mapId);
     const e = env.connect(tokenFor(editor.id), mapId);
