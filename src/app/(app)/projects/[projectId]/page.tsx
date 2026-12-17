@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { projectStorage } from "@/server/storage/project";
+import { serverExtensions } from "@/extensions/server";
 import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { Settings } from "lucide-react";
@@ -34,7 +34,6 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
   const [p, role] = await Promise.all([getActiveProject(db, projectId), getProjectRole(db, me.id, projectId)]);
   if (!p || (!role && me.role !== "admin")) notFound();
   const sp = await searchParams;
-  const storage = await projectStorage(db, me, projectId);
   const [everything, folders] = await Promise.all([listMaps(db, me.id, { projectId, sort: "updated" }), listFolders(db, me.id, projectId)]);
   const filters = parseFilters(sp);
   // 🎙 on meeting maps; this project's meetings with no visible map are rows of their own
@@ -63,14 +62,7 @@ export default async function ProjectPage({ params, searchParams }: PageProps<"/
             <span className="truncate">{p.name}</span>
             {role && <Badge tone="primary">{p.isPersonal ? "개인" : ROLE_LABEL[role]}</Badge>}
           </h1>
-          {storage?.kind === "google" && (
-            <Link
-              href={`/projects/${p.id}/settings#storage`}
-              className={storage.status === "broken" ? "text-sm text-destructive hover:underline" : "text-sm text-muted-foreground hover:underline"}
-            >
-              {storage.status === "broken" ? "저장소 연결이 끊겼어요 — 설정에서 다시 연결해 주세요" : `구글 드라이브에 저장 중 · ${storage.ownerNickname}님 계정`}
-            </Link>
-          )}
+          {await serverExtensions.ProjectStorageNote({ me, projectId })}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {role && (

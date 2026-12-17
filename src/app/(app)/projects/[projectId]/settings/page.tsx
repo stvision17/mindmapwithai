@@ -9,12 +9,8 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { ProjectSettings } from "@/components/projects/ProjectSettings";
 import { ROLE_LABEL } from "@/lib/format";
-import { StorageCard } from "@/components/projects/StorageCard";
 import { storageErrorText } from "@/lib/storageErrors";
-import { projectStorage } from "@/server/storage/project";
-import { googleConfigured } from "@/server/storage/google";
-import { getFeatures } from "@/server/authz/features";
-import { featureOffMessage } from "@/lib/features";
+import { serverExtensions } from "@/extensions/server";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "프로젝트 설정" };
@@ -27,15 +23,7 @@ export default async function ProjectSettingsPage({ params, searchParams }: Page
   const [p, role] = await Promise.all([getActiveProject(db, projectId), getProjectRole(db, me.id, projectId)]);
   if (!p || !role) notFound();
   const storageError = (await searchParams).storage_error;
-  const storageCard = (
-    <StorageCard
-      projectId={p.id}
-      storage={await projectStorage(db, me, p.id)}
-      googleEnabled={googleConfigured()}
-      connectOff={featureOffMessage(await getFeatures(db, me.id), "storage")}
-      error={storageErrorText(storageError)}
-    />
-  );
+  const storageCard = await serverExtensions.ProjectStorageCard({ me, projectId: p.id, error: storageErrorText(storageError) });
 
   return (
     <div className="max-w-4xl space-y-6">

@@ -117,7 +117,7 @@ export interface MapEditorProps {
    */
   features?: Features | null;
   /** Google Drive is set up on this server (node attachments from my drive). */
-  driveEnabled?: boolean;
+  storageEnabled?: boolean;
 }
 
 export function MapEditor(props: MapEditorProps) {
@@ -237,7 +237,7 @@ type BoxState = {
 
 const RECENT_KEY = "mindmap.recentEdits";
 
-function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin = false, embedded = false, features: givenFeatures, driveEnabled = false, collab }: MapEditorProps & { collab: CollabDoc }) {
+function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin = false, embedded = false, features: givenFeatures, storageEnabled = false, collab }: MapEditorProps & { collab: CollabDoc }) {
   const { doc, status, readOnly, awareness, unsynced } = collab;
   const features = useFeatures(givenFeatures);
   const editable = !readOnly;
@@ -1467,7 +1467,7 @@ function Editor({ mapId, title, projectName, backHref, me, canModerate, isAdmin 
                   key={`${sel}:${decor?.id === sel ? decor.nonce : 0}`}
                   node={selInfo.node}
                   mapId={mapId}
-                  driveEnabled={driveEnabled}
+                  storageEnabled={storageEnabled}
                   isRoot={sel === rootId}
                   initialSection={decor?.id === sel ? decor.section : null}
                   onPatch={(p) => patchNode(sel, p)}
