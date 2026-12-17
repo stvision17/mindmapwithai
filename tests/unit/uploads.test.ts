@@ -44,6 +44,8 @@ describe("per-map image space", () => {
       await saveImage("capmap", new Uint8Array(600), png, 1000);
       await expect(saveImage("capmap", new Uint8Array(600), png, 1000)).rejects.toMatchObject({ code: "TOO_LARGE" });
       await expect(saveImage("othermap", new Uint8Array(600), png, 1000)).resolves.toMatch(/^\/api\/uploads\/othermap\//);
+      // a disk below its reserve refuses every map, however many maps there are
+      await expect(saveImage("thirdmap", new Uint8Array(10), png, 1000, Number.MAX_SAFE_INTEGER)).rejects.toMatchObject({ code: "TOO_LARGE" });
     } finally {
       process.env.UPLOAD_DIR = prev;
       await rm(dir, { recursive: true, force: true });
