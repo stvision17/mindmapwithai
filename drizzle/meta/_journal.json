@@ -162,6 +162,13 @@
       "when": 1797311849969,
       "tag": "0022_connection_account_sub",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797484119469,
+      "tag": "0023_perf_indexes",
+      "breakpoints": true
     }
   ]
 }

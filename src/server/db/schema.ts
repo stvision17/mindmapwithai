@@ -112,7 +112,7 @@ export const map = pgTable("map", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   deletedAt: timestamp("deleted_at"),
   ydoc: bytea("ydoc"),
-});
+}, (t) => [index("map_project_idx").on(t.projectId)]);
 
 export const mapMember = pgTable("map_member", {
   mapId: text("map_id").notNull().references(() => map.id, { onDelete: "cascade" }),
@@ -147,7 +147,7 @@ export const mapVersion = pgTable("map_version", {
   createdAt: timestamp("created_at").defaultNow().notNull(),
   label: text("label"),
   snapshot: bytea("snapshot").notNull(),
-});
+}, (t) => [index("map_version_map_idx").on(t.mapId, t.createdAt)]);
 
 export const comment = pgTable("comment", {
   id: id(),
@@ -157,7 +157,7 @@ export const comment = pgTable("comment", {
   body: text("body").notNull(),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   resolvedAt: timestamp("resolved_at"),
-});
+}, (t) => [index("comment_map_idx").on(t.mapId)]);
 
 export const scheduleItem = pgTable("schedule_item", {
   id: id(),
