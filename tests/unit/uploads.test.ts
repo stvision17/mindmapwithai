@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import path from "node:path";
-import { isUploadName, sniffImage, uploadPath, uploadRoot } from "@/server/uploads/images";
+import { isUploadName, saveImage, sniffImage, uploadPath, uploadRoot } from "@/server/uploads/images";
 
 const bytes = (...b: number[]) => new Uint8Array([...b, ...new Array(16).fill(0)]);
 
@@ -29,5 +29,24 @@ describe("upload image checks", () => {
     expect(uploadPath("map-1", "0123456789abcdef0123456789abcdef.webp")).toBe(
       path.join(uploadRoot(), "map-1", "0123456789abcdef0123456789abcdef.webp"),
     );
+  });
+});
+
+describe("per-map image space", () => {
+  it("refuses an image that would push the map's folder past its cap", async () => {
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const os = await import("node:os");
+    const dir = await mkdtemp(path.join(os.tmpdir(), "uploads-cap-"));
+    const prev = process.env.UPLOAD_DIR;
+    process.env.UPLOAD_DIR = dir;
+    try {
+      const png = { ext: "png" as const, mime: "image/png" };
+      await saveImage("capmap", new Uint8Array(600), png, 1000);
+      await expect(saveImage("capmap", new Uint8Array(600), png, 1000)).rejects.toMatchObject({ code: "TOO_LARGE" });
+      await expect(saveImage("othermap", new Uint8Array(600), png, 1000)).resolves.toMatch(/^\/api\/uploads\/othermap\//);
+    } finally {
+      process.env.UPLOAD_DIR = prev;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
