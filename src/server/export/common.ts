@@ -1,4 +1,5 @@
 import type { TreeNode } from "@/lib/mindmap/doc";
+import { brand } from "@/brand";
 
 /** Largest map the exporters accept (keeps memory and generation time bounded). */
 export const MAX_EXPORT_NODES = 2000;
@@ -43,7 +44,7 @@ export const MAP_THEME = {
   card: "#ffffff",
   text: "#1d2433",
   muted: "#5b6475",
-  primary: "#2f5bd3",
+  primary: brand.exportPrimary,
   onPrimary: "#ffffff",
   border: "#dde2ec",
   input: "#c3cad8",

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { addDays, buildCalendar, escapeText, foldLine, type IcsEvent } from "@/lib/ics";
+import { brand } from "@/brand";
 
 const unfold = (s: string) => s.replace(/\r\n /g, "");
 const octets = (s: string) => Buffer.byteLength(s, "utf8");
@@ -73,7 +74,7 @@ describe("buildCalendar", () => {
     expect(out.startsWith("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//STVISION//Mindmap//KO\r\n")).toBe(true);
     expect(out).toContain("\r\nCALSCALE:GREGORIAN\r\n");
     expect(out).toContain("\r\nMETHOD:PUBLISH\r\n");
-    expect(out).toContain("\r\nX-WR-CALNAME:생각지도 일정\r\n");
+    expect(out).toContain(`\r\nX-WR-CALNAME:${brand.calendarName}\r\n`);
     expect(out).toContain("\r\nX-WR-TIMEZONE:Asia/Seoul\r\n");
     expect(out.endsWith("END:VCALENDAR\r\n")).toBe(true);
     expect(out.replace(/\r\n/g, "")).not.toMatch(/[\r\n]/);

@@ -1,9 +1,10 @@
+import { brand } from "@/brand";
 /**
  * Pure mail builders: subject, plain text and simple HTML. Titles and links only — never note / memo text, node text,
  * report bodies or transcripts (contact addresses are unverified). No DB, no Yjs, no nodemailer.
  */
 
-export const SUBJECT_PREFIX = "[생각지도] ";
+export const SUBJECT_PREFIX = brand.mailPrefix;
 export const SUBJECT_MAX = 120;
 
 export interface Mail {
