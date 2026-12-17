@@ -57,6 +57,7 @@ export default async function ProjectSettingsPage({ params, searchParams }: Page
           projectName={p.name}
           meId={me.id}
           myRole={role}
+          isAdmin={me.role === "admin"}
           members={(await listMembers(db, p.id)).map((m) => ({
             userId: m.userId,
             username: m.username ?? "",

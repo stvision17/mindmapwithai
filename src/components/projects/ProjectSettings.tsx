@@ -43,12 +43,15 @@ export function ProjectSettings({
   meId,
   myRole,
   members,
+  isAdmin = false,
 }: {
   projectId: string;
   projectName: string;
   meId: string;
   myRole: Role;
   members: Member[];
+  /** Signup links make active accounts without approval, so only admins see them. */
+  isAdmin?: boolean;
 }) {
   const router = useRouter();
   const isOwner = myRole === "owner";
@@ -135,7 +138,7 @@ export function ProjectSettings({
       </div>
 
       <div className="space-y-6">
-        {isOwner && <SignupLink projectId={projectId} />}
+        {isOwner && isAdmin && <SignupLink projectId={projectId} />}
         {isOwner && (
           <TransferOwnership
             candidates={sorted.filter((m) => m.userId !== meId)}
