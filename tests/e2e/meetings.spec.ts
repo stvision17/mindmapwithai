@@ -48,7 +48,8 @@ async function openMeeting(page: Page, id: string) {
 
 const status = (page: Page) => page.getByTestId("meeting-status");
 const pane = (page: Page) => page.getByTestId("meeting-map-pane");
-const mapNode = (page: Page, text: string | RegExp) => pane(page).getByTestId("mind-node").filter({ hasText: text });
+// Match the node's own text, not the whole node: a parent's fold button adds "−" to its textContent.
+const mapNode = (page: Page, text: string | RegExp) => pane(page).getByTestId("mind-node").filter({ has: page.getByText(text) });
 
 async function startRecording(page: Page) {
   await page.getByRole("button", { name: "녹음 시작" }).click();
