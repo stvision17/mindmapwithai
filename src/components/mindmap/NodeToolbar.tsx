@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 import type { LayoutKind, NodeData, NodeFile } from "@/lib/mindmap/doc";
 import { NODE_COLORS, NODE_EMOJI, NODE_ICONS, colorVar, safeImage, safeLink } from "./nodeVisuals";
 import { PATH_MAX, cleanPath } from "@/lib/mindmap/links";
-import { DrivePickerButton } from "@/components/storage/DrivePickerButton";
+import { clientExtensions } from "@/extensions/client";
 
 type Patch = Partial<Omit<NodeData, "id" | "parentId">>;
 export type Section = "color" | "emoji" | "icon" | "note" | "link" | "image" | "layout";
@@ -67,7 +67,7 @@ export function NodeToolbar({
   node,
   mapId,
   isRoot,
-  driveEnabled = false,
+  storageEnabled = false,
   initialSection = null,
   onPatch,
   onDelete,
@@ -82,7 +82,7 @@ export function NodeToolbar({
   mapId: string;
   isRoot: boolean;
   /** Google Drive is set up on this server: 「내 드라이브에서」 for attachments. */
-  driveEnabled?: boolean;
+  storageEnabled?: boolean;
   initialSection?: Section | null;
   onPatch: (p: Patch) => void;
   onDelete?: () => void;
@@ -223,7 +223,7 @@ export function NodeToolbar({
             <>
               <LinkEditor key={node.id} value={node.link} onSave={(link) => onPatch({ link })} />
               <PathEditor key={`p${node.id}`} value={node.path} onSave={(path) => onPatch({ path })} />
-              <AttachmentEditor key={`f${node.id}`} mapId={mapId} value={node.file} driveEnabled={driveEnabled} onSave={(file) => onPatch({ file })} />
+              <AttachmentEditor key={`f${node.id}`} mapId={mapId} value={node.file} storageEnabled={storageEnabled} onSave={(file) => onPatch({ file })} />
             </>
           )}
           {open === "layout" && layout && (
@@ -593,12 +593,12 @@ function AttachmentEditor({
   mapId,
   value,
   onSave,
-  driveEnabled,
+  storageEnabled,
 }: {
   mapId: string;
   value: NodeFile | null;
   onSave: (v: NodeFile | null) => void;
-  driveEnabled: boolean;
+  storageEnabled: boolean;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -652,29 +652,10 @@ function AttachmentEditor({
           {busy ? <LoaderCircle aria-hidden className="size-4 animate-spin" /> : <Paperclip aria-hidden className="size-4" />}
           {value ? "다른 파일로" : "파일 첨부"}
         </button>
-        {driveEnabled && (
-          <DrivePickerButton
-            disabled={busy}
-            onPick={async (fileId) => {
-              setErr(null);
-              setBusy(true);
-              try {
-                const res = await fetch(`/api/maps/${encodeURIComponent(mapId)}/files/import`, {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: JSON.stringify({ fileId }),
-                });
-                const body = (await res.json().catch(() => ({}))) as { file?: NodeFile; message?: string };
-                if (!res.ok || !body.file) setErr(body.message ?? "파일을 가져오지 못했어요");
-                else onSave(body.file);
-              } catch {
-                setErr("네트워크 오류로 가져오지 못했어요");
-              } finally {
-                setBusy(false);
-              }
-            }}
-          />
-        )}
+        {storageEnabled &&
+          clientExtensions.AttachmentImport.map((Import, i) => (
+            <Import key={i} mapId={mapId} disabled={busy} setBusy={setBusy} setErr={setErr} onSave={onSave} />
+          ))}
         {value && (
           <button type="button" onClick={() => onSave(null)} className={cn(smallBtn, "text-muted-foreground hover:bg-accent")}>
             첨부 빼기
