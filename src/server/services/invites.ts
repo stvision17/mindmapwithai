@@ -119,16 +119,14 @@ export async function createSignupInvite(
   const days = o.expiresInDays ?? 7;
   if (!Number.isFinite(days) || days <= 0 || days > 365) throw new AppError("VALIDATION", "유효기간이 올바르지 않습니다");
 
+  // A signup link makes an active account without approval, so only admins issue it (signup stays admin-approved).
+  const [a] = await db.select({ role: user.role }).from(user).where(eq(user.id, actorId)).limit(1);
   if (o.projectId) {
     const [p] = await db.select().from(project).where(eq(project.id, o.projectId)).limit(1);
-    const pr = await getProjectRole(db, actorId, o.projectId);
-    if (!p || !pr) throw new AppError("NOT_FOUND", "프로젝트를 찾을 수 없습니다");
-    if (pr !== "owner") throw new AppError("FORBIDDEN", "소유자만 할 수 있습니다");
+    if (!p || p.deletedAt) throw new AppError("NOT_FOUND", "프로젝트를 찾을 수 없습니다");
     if (p.isPersonal) throw new AppError("PERSONAL_PROJECT", "개인 프로젝트에는 초대할 수 없습니다");
-  } else {
-    const [a] = await db.select({ role: user.role }).from(user).where(eq(user.id, actorId)).limit(1);
-    if (a?.role !== "admin") throw new AppError("FORBIDDEN", "관리자만 할 수 있습니다");
   }
+  if (a?.role !== "admin") throw new AppError("FORBIDDEN", "관리자만 할 수 있습니다");
 
   const token = randomBytes(32).toString("base64url");
   await db.insert(signupInvite).values({
@@ -141,7 +139,7 @@ export async function createSignupInvite(
   return { token, url: `${process.env.APP_URL ?? ""}/invite/${token}` };
 }
 
-/** Unused, unexpired invite whose creator is still allowed to issue it (active, not banned, owner of the project or admin). */
+/** Unused, unexpired invite whose creator is still an active, unbanned admin (and its project still exists). */
 async function issuerStillValid(db: DB, token: string): Promise<boolean> {
   if (typeof token !== "string" || !token) return false;
   const [r] = await db
@@ -155,16 +153,10 @@ async function issuerStillValid(db: DB, token: string): Promise<boolean> {
     .innerJoin(user, eq(user.id, signupInvite.createdBy))
     .where(and(eq(signupInvite.token, token), isNull(signupInvite.usedAt), gt(signupInvite.expiresAt, new Date())))
     .limit(1);
-  if (!r || r.status !== "active" || r.banned) return false;
-  if (!r.projectId) return r.userRole === "admin";
-  const [pm] = await db
-    .select({ role: projectMember.role })
-    .from(signupInvite)
-    .innerJoin(projectMember, and(eq(projectMember.projectId, signupInvite.projectId), eq(projectMember.userId, signupInvite.createdBy)))
-    .innerJoin(project, eq(project.id, signupInvite.projectId))
-    .where(and(eq(signupInvite.token, token), isNull(project.deletedAt)))
-    .limit(1);
-  return pm?.role === "owner";
+  if (!r || r.status !== "active" || r.banned || r.userRole !== "admin") return false;
+  if (!r.projectId) return true;
+  const [p] = await db.select({ id: project.id }).from(project).where(and(eq(project.id, r.projectId), isNull(project.deletedAt))).limit(1);
+  return !!p;
 }
 
 /** Pre-check before creating an account. */

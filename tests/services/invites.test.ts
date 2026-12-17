@@ -129,7 +129,7 @@ describe("invites", () => {
 
 describe("signup invites", () => {
   it("signup invite activates account and joins project", async () => {
-    const owner = await createUser(db, { username: "si_owner" });
+    const owner = await createUser(db, { username: "si_owner", role: "admin" });
     const p = await createProjectFor(db, owner.id, "P");
     const { token, url } = await createSignupInvite(db, owner.id, { projectId: p.id, role: "viewer" });
     expect(Buffer.from(token, "base64url")).toHaveLength(32);
@@ -177,13 +177,27 @@ describe("signup invites", () => {
     await expect(createSignupInvite(db, u.id, { projectId: p.id })).rejects.toMatchObject({ code: "PERSONAL_PROJECT" });
   });
 
-  it("invite from an owner who was later demoted is rejected and leaves no account", async () => {
-    const owner = await createUser(db, { username: "dm_owner" });
+  it("only admins issue signup links: a project owner who is not an admin is refused (signup stays admin-approved)", async () => {
+    const owner = await createUser(db, { username: "oa_owner" });
+    const p = await createProjectFor(db, owner.id, "P");
+    await expect(createSignupInvite(db, owner.id, { projectId: p.id })).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
+  it("a link an owner issued before the rule changed is rejected and leaves no account", async () => {
+    const owner = await createUser(db, { username: "ol_owner" });
+    const p = await createProjectFor(db, owner.id, "P");
+    await db.insert(signupInvite).values({ token: "old-owner-token", createdBy: owner.id, projectId: p.id, role: "editor", expiresAt: new Date(Date.now() + 86_400_000) });
+    await expect(signUp(db, auth, { ...pw, username: "ol_new", inviteToken: "old-owner-token" })).rejects.toMatchObject({ code: "INVITE_INVALID" });
+    expect(await db.select().from(user).where(eq(user.username, "ol_new"))).toHaveLength(0);
+  });
+
+  it("invite from an admin who was later demoted is rejected and leaves no account", async () => {
+    const owner = await createUser(db, { username: "dm_owner", role: "admin" });
     const other = await createUser(db, { username: "dm_other" });
     const p = await createProjectFor(db, owner.id, "P");
     await inviteToProject(db, owner.id, p.id, "dm_other", "owner");
     const { token } = await createSignupInvite(db, owner.id, { projectId: p.id });
-    await db.update(projectMember).set({ role: "editor" }).where(and(eq(projectMember.projectId, p.id), eq(projectMember.userId, owner.id)));
+    await db.update(user).set({ role: "user" }).where(eq(user.id, owner.id));
     await expect(signUp(db, auth, { ...pw, username: "dm_new", inviteToken: token })).rejects.toMatchObject({
       code: "INVITE_INVALID",
     });
