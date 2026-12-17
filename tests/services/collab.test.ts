@@ -111,6 +111,30 @@ describe("collab server", () => {
     await waitFor(async () => (await storedTexts(db, mapId)).includes("after-blip"), 8000, "edit stored on retry");
   }, 20_000);
 
+  it("a store that keeps failing backs off instead of hitting the database every debounce", async () => {
+    await env.close();
+    let attempts = 0;
+    const broken = new Proxy(db, {
+      get(target, prop, recv) {
+        if (prop === "update") {
+          return () => {
+            attempts++;
+            throw new Error("db down");
+          };
+        }
+        return Reflect.get(target, prop, recv);
+      },
+    });
+    env = await startCollab({ db: broken, auth, debounceMs: 100 });
+    const c = env.connect(tokenFor(editor.id), mapId);
+    await synced(c);
+    addChild(c.doc, rootOf(c.doc), "x");
+    await waitFor(() => attempts > 0, 8000, "first attempt");
+    await new Promise((r) => setTimeout(r, 2_500));
+    expect(attempts).toBeLessThanOrEqual(3); // 0 s, 2 s (then 4 s ...) — not every 100 ms
+    c.destroy();
+  }, 20_000);
+
   it("viewer connection is read-only", async () => {
     const v = env.connect(tokenFor(viewer.id), mapId);
     const e = env.connect(tokenFor(editor.id), mapId);

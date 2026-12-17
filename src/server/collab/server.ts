@@ -124,6 +124,8 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
 
   // Revocations bump `seq`; a connection whose authentication started before its user's
   // latest revocation is cut in `connected` (closes the auth-in-flight race).
+  /** Documents whose last store failed: when the next DB attempt may run. */
+  const storeRetry = new Map<string, { failures: number; next: number }>();
   let seq = 0;
   const revokedAt = new Map<string, number>();
 
@@ -206,18 +208,27 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
     },
 
     async onStoreDocument(payload) {
+      const name = payload.documentName;
+      // Hocuspocus keeps a document whose store failed but never stores it again, and unloads it unsaved once the
+      // last tab closes. A failed store re-arms the (debounced) store, which also keeps the document loaded; the DB
+      // is retried with backoff (2 s .. 60 s) and the waits in between skip the write quietly.
+      const retry = () => setTimeout(() => void hocuspocus.storeDocumentHooks(payload.document, payload), 0).unref?.();
+      const r = storeRetry.get(name);
+      if (r && now() < r.next) return void retry();
       try {
-        await store(payload.documentName, payload.document);
+        await store(name, payload.document);
+        storeRetry.delete(name);
       } catch (e) {
-        // Hocuspocus keeps the document but never stores it again, and unloads it unsaved once the last tab
-        // closes: schedule another (debounced) store so the edit is not lost.
-        setTimeout(() => void hocuspocus.storeDocumentHooks(payload.document, payload), 0);
+        const failures = (r?.failures ?? 0) + 1;
+        storeRetry.set(name, { failures, next: now() + Math.min(2_000 * 2 ** (failures - 1), 60_000) });
+        retry();
         throw e;
       }
     },
 
     async afterUnloadDocument({ documentName }) {
       docStates.delete(documentName);
+      storeRetry.delete(documentName);
     },
   });
 
