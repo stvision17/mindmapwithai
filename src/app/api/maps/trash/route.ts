@@ -1,5 +1,5 @@
 import { requireUser } from "@/server/auth/session";
-import { errorResponse, readJson } from "@/server/api";
+import { errorResponse } from "@/server/api";
 import { getRuntime } from "@/server/runtime";
 import { listTrash } from "@/server/services/maps";
 
