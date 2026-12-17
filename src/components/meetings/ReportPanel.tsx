@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Download, Trash2 } from "lucide-react";
 import type { MeetingReport } from "@/server/meetings/types";
 import type { StoredFileDto } from "@/server/storage/files";
@@ -36,6 +36,7 @@ export function ReportPanel({
   const [saveFormat, setSaveFormat] = useState<(typeof FORMATS)[number][0]>("docx");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState<ReactNode | null>(null);
   const errorOf = async (res: Response) => ((await res.json().catch(() => ({}))) as { message?: string }).message ?? "저장하지 못했어요";
 
   async function save() {
@@ -109,7 +110,7 @@ export function ReportPanel({
                 )}
                 {storageEnabled &&
                   clientExtensions.ReportSave.map((Save, i) => (
-                    <Save key={i} meetingId={meetingId} format={saveFormat} busy={busy} setBusy={setBusy} setError={setError} />
+                    <Save key={i} meetingId={meetingId} format={saveFormat} busy={busy} setBusy={setBusy} setError={setError} setNotice={setNotice} />
                   ))}
               </>
             )}
@@ -120,6 +121,11 @@ export function ReportPanel({
               </a>
             )}
           </div>
+          {notice && (
+            <p role="status" className="text-muted-foreground">
+              {notice}
+            </p>
+          )}
           {error && (
             <p role="alert" className="text-destructive">
               {error}
