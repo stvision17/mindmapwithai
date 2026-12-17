@@ -388,6 +388,8 @@ export async function moveMapToFolder(db: DB, userId: string, mapId: string, fol
  */
 export async function moveMapToProject(db: DB, userId: string, mapId: string, targetProjectId: string): Promise<void> {
   const access = await requireAccess(db, userId, mapId, "moveMap");
+  // Leaving the project takes the map (and its files) away from the project's members: owner or admin only.
+  if (!access.isAdmin && access.projectRole !== "owner") throw forbidden();
   const targetRole = await getProjectRole(db, userId, targetProjectId);
   if (!canCreateMapInProject(access.isAdmin, targetRole)) throw forbidden();
   const [target] = await db.select({ deletedAt: project.deletedAt }).from(project).where(eq(project.id, targetProjectId)).limit(1);
