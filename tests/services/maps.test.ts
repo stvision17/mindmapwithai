@@ -247,6 +247,18 @@ describe("maps service", () => {
     await expect(moveMapToProject(db, ed.id, m.id, mine.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
 
+  it("a project editor cannot move a project's map out to their own project; the project owner can", async () => {
+    const owner = await mk("po");
+    const ed = await mk("pe");
+    const p = await createProjectFor(db, owner.id, "Company");
+    await addPM(p.id, ed.id, "editor");
+    const mine = await createProjectFor(db, ed.id, "Mine");
+    const m = await createMap(db, owner.id, { projectId: p.id, title: "m", templateKey: "blank" });
+    await expect(moveMapToProject(db, ed.id, m.id, mine.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const other = await createProjectFor(db, owner.id, "Other");
+    await expect(moveMapToProject(db, owner.id, m.id, other.id)).resolves.toBeUndefined();
+  });
+
   it("moveMapToProject removes map invites and emits accessChanged for each removed user", async () => {
     const owner = await mk("o");
     const g1 = await mk("g1");
