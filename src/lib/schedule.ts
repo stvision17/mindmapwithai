@@ -27,20 +27,10 @@ export function daysWithin(item: DayItem, from: string, to: string): string[] {
   return out;
 }
 
-/** "5월 3일" or "5월 3일 ~ 5월 9일" (same-day items show one date). */
-export function periodLabel(startDate: string, endDate: string): string {
-  const f = (d: string) => `${Number(d.slice(5, 7))}월 ${Number(d.slice(8))}일`;
-  return startDate === endDate ? f(startDate) : `${f(startDate)} ~ ${f(endDate)}`;
-}
-
 export type ScheduleSort = "start" | "end" | "title" | "status";
 
 export function parseSort(raw: string | undefined | null): ScheduleSort {
   return raw === "end" || raw === "title" || raw === "status" ? raw : "start";
-}
-
-export function parseStatusFilter(raw: string | undefined | null): ScheduleStatus | undefined {
-  return raw === "planned" || raw === "in_progress" || raw === "done" ? raw : undefined;
 }
 
 export function sortItems<T extends { title: string; startDate: string; endDate: string; status: ScheduleStatus }>(items: T[], sort: ScheduleSort): T[] {

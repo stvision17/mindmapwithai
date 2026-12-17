@@ -13,11 +13,6 @@ export function relativeTime(d: Date, now = new Date()): string {
   return d.toLocaleDateString("ko-KR", { timeZone: KST, year: sameYear ? undefined : "numeric", month: "long", day: "numeric" });
 }
 
-/** "11월 27일 목요일" in KST. */
-export function todayLabel(now = new Date()): string {
-  return now.toLocaleDateString("ko-KR", { timeZone: KST, month: "long", day: "numeric", weekday: "long" });
-}
-
 export const ROLE_LABEL = { owner: "소유자", editor: "편집자", viewer: "보기 전용" } as const;
 
 /** "11월 27일 14:05" in KST (year added when it is not the current one). */

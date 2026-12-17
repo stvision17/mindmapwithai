@@ -17,8 +17,7 @@ function orgBlock(n: TreeNode, ctx: Ctx, depth: number): RegionBox {
   const row = h + gap + Math.max(...blocks.map(lift));
   const anchors: Rect[] = [];
   let x = 0;
-  kids.forEach((c, i) => {
-    const cb = blocks[i];
+  blocks.forEach((cb) => {
     anchors.push(b.place(cb, x, row - lift(cb)));
     x += bw(cb) + gap;
   });
