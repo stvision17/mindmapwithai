@@ -31,6 +31,8 @@ export interface ReportSaveProps {
   busy: boolean;
   setBusy(busy: boolean): void;
   setError(message: string): void;
+  /** Shows a notice under the saved-minutes row (null clears it). */
+  setNotice(notice: ReactNode | null): void;
 }
 
 export interface ClientExtensions {

@@ -8,6 +8,8 @@ export interface Brand {
   loginHeadline: [string, string];
   /** The small line under the login headline. */
   loginTags: string;
+  /** Login illustration: the centre node and the five branch labels (top-right, right, bottom-right, top-left, bottom-left). */
+  loginArt: { center: string; labels: [string, string, string, string, string] };
   /** Company line under the login copy; null shows none. */
   company: string | null;
   /** Mail subject prefix, with its trailing space. */

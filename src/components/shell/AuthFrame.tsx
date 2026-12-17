@@ -33,11 +33,11 @@ export function AuthFrame({ children }: { children: React.ReactNode }) {
 }
 
 const NODES = [
-  { x: 330, y: 70, w: 112, label: "회의 안건", b: 1 },
-  { x: 360, y: 160, w: 100, label: "아이디어", b: 4 },
-  { x: 330, y: 250, w: 112, label: "할 일", b: 2 },
-  { x: 40, y: 95, w: 92, label: "일정", b: 6 },
-  { x: 30, y: 225, w: 100, label: "회의록", b: 3 },
+  { x: 330, y: 70, w: 112, label: 0, b: 1 },
+  { x: 360, y: 160, w: 100, label: 1, b: 4 },
+  { x: 330, y: 250, w: 112, label: 2, b: 2 },
+  { x: 40, y: 95, w: 92, label: 3, b: 6 },
+  { x: 30, y: 225, w: 100, label: 4, b: 3 },
 ];
 
 function MindmapIllustration() {
@@ -64,14 +64,14 @@ function MindmapIllustration() {
       })}
       <rect x={cx - 66} y={cy - 26} width="132" height="52" rx="26" fill="var(--primary)" />
       <text x={cx} y={cy + 6} textAnchor="middle" fontSize="17" fontWeight="700" fill="var(--primary-foreground)">
-        오늘 회의
+        {brand.loginArt.center}
       </text>
       {NODES.map((n) => (
         <g key={n.label}>
           <rect x={n.x} y={n.y} width={n.w} height="36" rx="12" fill="var(--card)" stroke={`var(--branch-${n.b})`} strokeWidth="2" />
           <circle cx={n.x + 16} cy={n.y + 18} r="4.5" fill={`var(--branch-${n.b})`} />
           <text x={n.x + 28} y={n.y + 23} fontSize="14" fontWeight="600" fill="var(--foreground)">
-            {n.label}
+            {brand.loginArt.labels[n.label]}
           </text>
         </g>
       ))}
