@@ -205,8 +205,15 @@ export function createCollabServer(deps: CollabServerDeps): CollabHandle {
       st.editStart ??= now();
     },
 
-    async onStoreDocument({ documentName, document }) {
-      await store(documentName, document);
+    async onStoreDocument(payload) {
+      try {
+        await store(payload.documentName, payload.document);
+      } catch (e) {
+        // Hocuspocus keeps the document but never stores it again, and unloads it unsaved once the last tab
+        // closes: schedule another (debounced) store so the edit is not lost.
+        setTimeout(() => void hocuspocus.storeDocumentHooks(payload.document, payload), 0);
+        throw e;
+      }
     },
 
     async afterUnloadDocument({ documentName }) {
