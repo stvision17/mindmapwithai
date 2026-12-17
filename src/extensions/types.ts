@@ -3,7 +3,7 @@ import type { SessionUser } from "@/server/auth/session";
 import type { NodeFile } from "@/lib/mindmap/doc";
 
 /**
- * Slots where shared screens show external-storage features (spec 2026-12-17-public-private-split, 4.4b).
+ * Slots where shared screens show external-storage features.
  * The build fills them in src/extensions/{flags.ts,client.tsx,server.tsx}; shared code only imports those three.
  */
 
